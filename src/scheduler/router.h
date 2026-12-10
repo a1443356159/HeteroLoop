@@ -1,0 +1,25 @@
+#pragma once
+#include "runtime/types.h"
+
+namespace heteroloop {
+struct RouterInput {
+    unsigned position=0;
+    AgentStage stage=AgentStage::PLANNING;
+    Features features;
+    QoS qos=QoS::GREEN;
+    double pending_debt=0,overlap=0,future_demand_probability=1;
+    std::array<double,4> decode_ms{17.17,35.45,53.0,70.81};
+    std::array<double,4> exit_risk{1,0.4,0.1,0};
+    double repair_round_ms=17.17,risk_lambda=10;
+};
+struct ExitDecision {unsigned target_out_depth=4,target_kv_depth=4;bool chunk_lock=false;bool decode_allowed=true;};
+class DebtAwareChunkRouter {
+public:
+    static constexpr unsigned W_chunk=16;
+    double Cost(unsigned depth,const RouterInput &) const;
+    ExitDecision Decide(const RouterInput &);
+private:
+    unsigned depth_=4,calm_=0,risky_=0,last_position_=0,lock_until_=0;
+    AgentStage stage_=AgentStage::PLANNING;bool started_=false;
+};
+} // namespace heteroloop

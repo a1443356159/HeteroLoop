@@ -1,0 +1,86 @@
+#pragma once
+#include <array>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace heteroloop {
+constexpr unsigned kRounds = 4, kPhysicalLayers = 24, kContextLimit = 2048;
+constexpr uint64_t MiB = 1024ULL * 1024;
+enum class AgentStage { PLANNING, TOOL_CALL, TOOL_WAIT, RESULT_REASONING, FINAL_RESPONSE };
+enum class QoS { GREEN, YELLOW, RED, URGENT };
+enum class ApproxQualityClass { EXACT_PREFIX, BOUNDED_WINDOW, REUSE_APPROX };
+enum class NumericClass { HTP_REFERENCE, CROSS_BACKEND_FP16 };
+enum class ReadMode { STRICT_RECOVERY, BOUNDED_APPROX, BEST_AVAILABLE };
+enum class BackendStatus { OK, SYNC_FAIL, TIMEOUT, STALE_GENERATION, CANCELLED, UNAVAILABLE, BACKPRESSURE, INVALID };
+struct SpanKVVersion {
+    unsigned token_begin = 0, token_end = 0;
+    unsigned completed_depth = 0, target_depth = 4;
+    bool exact_dependency = false;
+    ApproxQualityClass quality_class = ApproxQualityClass::REUSE_APPROX;
+    uint64_t prefix_epoch = 1, commit_seq = 0;
+};
+struct Features {
+    unsigned observed_position = 0, computed_depth = 1;
+    double logits_entropy = 0.2, top1_top2_margin = 0.8, exit_gate_prob = 0.99, far_attention_mass = 0.0;
+    bool valid = true, calibrated_low_risk = false, protected_slot = false;
+};
+struct Slot {
+    bool valid = false, computed = false, exact_dependency = false;
+    unsigned materialized_from = 0;
+    NumericClass numeric = NumericClass::HTP_REFERENCE;
+    ApproxQualityClass quality = ApproxQualityClass::REUSE_APPROX;
+    uint64_t version = 0, epoch = 1;
+    // Inherited approximation must not become exact just because the token ages.
+    unsigned oldest_approx = kContextLimit, max_round_gap = 0;
+};
+struct Snapshot {
+    unsigned length = 0;
+    uint64_t prefix_epoch = 1, commit_seq = 0;
+    std::vector<std::array<Slot, kRounds>> slots;
+    std::array<unsigned, kRounds> exact_prefix{};
+};
+struct ReadStamp { unsigned position = 0, round = 1; uint64_t version = 0; };
+struct GraphRequest {
+    uint64_t id = 0, revision = 1, device_generation = 1;
+    unsigned begin = 0, end = 1, r_begin = 0, r_end = 4;
+    bool recovery = false, skip_tok_embd = false, skip_lm_head = false, export_hidden = true, export_features = false;
+    bool idle_evidence = false, allow_b8 = false;
+    std::vector<int32_t> tokens;
+    std::vector<float> hidden;
+    Snapshot snapshot;
+    std::vector<ReadStamp> read_set, target_set;
+};
+struct KVSlice {
+    unsigned position = 0, round = 1;
+    // FP16 payload, [physical layer][K/V][channel]. Host mock uses a reduced width.
+    std::vector<uint16_t> data;
+};
+struct StagedResult {
+    BackendStatus status = BackendStatus::OK;
+    GraphRequest request;
+    NumericClass numeric = NumericClass::HTP_REFERENCE;
+    bool exact_dependency = false, staging_visible = false;
+    double elapsed_ms = 0;
+    std::vector<KVSlice> slices;
+    std::vector<float> hidden, logits;
+    Features features;
+};
+inline void validate_graph(const GraphRequest & r, bool gpu = false) {
+    const unsigned b = r.end - r.begin;
+    if (r.end <= r.begin || r.end > kContextLimit || r.r_begin >= r.r_end || r.r_end > 4 ||
+        (b != 1 && b != 2 && b != 4 && !(b == 8 && gpu && r.allow_b8 && r.idle_evidence)))
+        throw std::invalid_argument("invalid graph shape");
+    if (r.recovery) {
+        if (!r.skip_tok_embd || !r.skip_lm_head || r.hidden.empty() || r.r_begin == 0 || r.export_features)
+            throw std::invalid_argument("recovery must resume a loop boundary and skip embedding/head");
+    } else if (r.r_begin != 0 || r.tokens.size() != b || r.skip_tok_embd || r.skip_lm_head) {
+        throw std::invalid_argument("decode requires token inputs and an output head");
+    }
+}
+inline bool strict_slot(const Slot & s) {
+    return s.valid && s.computed && s.exact_dependency && s.quality == ApproxQualityClass::EXACT_PREFIX &&
+           s.numeric == NumericClass::HTP_REFERENCE;
+}
+} // namespace heteroloop

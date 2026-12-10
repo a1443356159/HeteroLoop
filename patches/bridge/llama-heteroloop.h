@@ -1,0 +1,55 @@
+#pragma once
+// Internal C++ extension for the inspected llama.cpp fork; no HTP/OpenCL kernel changes.
+#include "llama.h"
+#include "ggml-backend.h"
+#include <array>
+#include <cstdint>
+#include <vector>
+#include <string>
+
+struct llama_model;
+struct llama_hl_plane {
+    // [2048, capacity] FP16, untransposed, independent for each logical layer.
+    ggml_tensor * k=nullptr;
+    ggml_tensor * v=nullptr;
+};
+struct llama_hl_request {
+    unsigned begin=0,batch=1,r_begin=0,r_end=4;
+    bool skip_tok_embd=false,skip_lm_head=false,export_features=false;
+    std::vector<llama_token> tokens;
+    // Normalized Ouro loop boundary, [batch,2048] float32 transfer representation.
+    std::vector<float> hidden;
+};
+struct llama_hl_slice {
+    unsigned position=0,round=1;
+    // [24][K then V][2048], FP16; round numbers in [1,4].
+    std::vector<uint16_t> data;
+};
+struct llama_hl_result {
+    std::vector<float> hidden,logits;
+    std::vector<llama_hl_slice> slices;
+    double entropy=0,margin=0,exit_gate_prob=0,far_attention_mass=0;
+};
+struct llama_hl_geometry {
+    unsigned physical_layers=24,loop_count=4,logical_layers=96;
+    unsigned hidden_dim=2048,kv_heads=16,head_dim=128;
+    uint64_t bytes_per_token_round=196608;
+};
+// Explicit backend ownership includes model initialization in the caller's factory.
+// Bind/unbind on the owner thread, after all fences before unbinding.
+LLAMA_API bool llama_hl_bind_owner(ggml_backend_t);
+LLAMA_API bool llama_hl_unbind_owner(ggml_backend_t);
+LLAMA_API bool llama_hl_is_owner(ggml_backend_t);
+LLAMA_API bool llama_hl_model_geometry(const llama_model &,llama_hl_geometry &);
+// Includes every field that changes graph topology; deployment caches must also key model/layout/backend.
+LLAMA_API std::string llama_hl_graph_key(const llama_hl_request &);
+// Caller owns graph admission, single submission thread, frozen inputs and private KV planes.
+// Decode [0,d), d=1..4 gives the fused-1..4 static topology family.
+// Recovery [r_begin,r_end) requires hidden and skips both embedding and LM head.
+LLAMA_API ggml_status llama_hl_run(const llama_model &,ggml_backend_t,
+    const std::array<llama_hl_plane,96> &,const llama_hl_request &,llama_hl_result &);
+// Layer/round slice access: caller must fence before transfer and serialize authoritative writes.
+LLAMA_API bool llama_hl_slice_io(const llama_hl_plane &,unsigned position,bool write,
+    uint16_t * k,uint16_t * v);
+LLAMA_API bool llama_hl_materialize(const llama_hl_plane & source,
+    const llama_hl_plane & target,unsigned begin,unsigned end);

@@ -1,0 +1,388 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1360 780" width="1360" height="780" role="img" aria-label="HeteroLoop V1.0 System Method Overview">
+  <defs>
+    <style>
+      .title-sans { font-family: Inter, "Segoe UI", Arial, sans-serif; font-weight: 700; }
+      .body-sans  { font-family: Inter, "Segoe UI", Arial, sans-serif; font-weight: 500; }
+      .mono       { font-family: "JetBrains Mono", Consolas, "Courier New", monospace; }
+    </style>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#059669"/>
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#7C3AED"/>
+    </marker>
+    <marker id="arrow-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#E11D48"/>
+    </marker>
+    <pattern id="debt-hatch" width="6" height="6" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse">
+      <rect width="6" height="6" fill="#FEF3C7"/>
+      <line x1="0" y1="0" x2="0" y2="6" stroke="#D97706" stroke-width="2.5"/>
+    </pattern>
+  </defs>
+
+  <!-- Crisp Academic Paper Background -->
+  <rect x="0" y="0" width="1360" height="780" fill="#FFFFFF"/>
+
+  <!-- ========================================================= -->
+  <!-- TOP BANNER: AGENT STREAM + FOREGROUND TELEMETRY           -->
+  <!-- ========================================================= -->
+  <g id="layer-top-banner">
+    <!-- Left: On-Device Agent Stage Stream -->
+    <rect x="24" y="14" width="652" height="88" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+    <text x="40" y="35" font-size="13" fill="#0F172A" class="title-sans">On-Device Agent Workload &amp; Stage Stream</text>
+    <text x="660" y="35" font-size="12" text-anchor="end" fill="#475569" class="body-sans">Dynamic Depth + Opportunistic Windows</text>
+
+    <!-- 5 Stage Chips -->
+    <rect x="38" y="47" width="108" height="42" rx="6" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.2"/>
+    <text x="92" y="64" font-size="12" text-anchor="middle" fill="#1E3A8A" class="title-sans">Planning</text>
+    <text x="92" y="81" font-size="12" text-anchor="middle" fill="#1D4ED8" class="body-sans">(R4 Strict)</text>
+
+    <line x1="146" y1="68" x2="160" y2="68" stroke="#64748B" stroke-width="1.5" marker-end="url(#arrow-slate)"/>
+
+    <rect x="162" y="47" width="108" height="42" rx="6" fill="#E0F2FE" stroke="#0284C7" stroke-width="1.2"/>
+    <text x="216" y="64" font-size="12" text-anchor="middle" fill="#0C4A6E" class="title-sans">Tool Call</text>
+    <text x="216" y="81" font-size="12" text-anchor="middle" fill="#0369A1" class="body-sans">(R2 + Guard)</text>
+
+    <line x1="270" y1="68" x2="284" y2="68" stroke="#64748B" stroke-width="1.5" marker-end="url(#arrow-slate)"/>
+
+    <rect x="286" y="47" width="128" height="42" rx="6" fill="#FEF3C7" stroke="#D97706" stroke-width="1.5" stroke-dasharray="4 2"/>
+    <text x="350" y="64" font-size="12" text-anchor="middle" fill="#78350F" class="title-sans">Tool-Wait</text>
+    <text x="350" y="81" font-size="12" text-anchor="middle" fill="#B45309" class="body-sans">(Pre-Backfill)</text>
+
+    <line x1="414" y1="68" x2="428" y2="68" stroke="#64748B" stroke-width="1.5" marker-end="url(#arrow-slate)"/>
+
+    <rect x="430" y="47" width="126" height="42" rx="6" fill="#FEE2E2" stroke="#DC2626" stroke-width="1.2"/>
+    <text x="493" y="64" font-size="12" text-anchor="middle" fill="#7F1D1D" class="title-sans">Reasoning</text>
+    <text x="493" y="81" font-size="12" text-anchor="middle" fill="#B91C1C" class="body-sans">(R4 Barrier)</text>
+
+    <line x1="556" y1="68" x2="570" y2="68" stroke="#64748B" stroke-width="1.5" marker-end="url(#arrow-slate)"/>
+
+    <rect x="572" y="47" width="90" height="42" rx="6" fill="#F1F5F9" stroke="#64748B" stroke-width="1.2"/>
+    <text x="617" y="64" font-size="12" text-anchor="middle" fill="#0F172A" class="title-sans">Final</text>
+    <text x="617" y="81" font-size="12" text-anchor="middle" fill="#475569" class="body-sans">(R2 / R3)</text>
+
+    <!-- Right: Foreground App & Shared-DRAM Telemetry -->
+    <rect x="704" y="14" width="632" height="88" rx="10" fill="#FFF1F2" stroke="#FDA4AF" stroke-width="1.5"/>
+    <text x="720" y="35" font-size="13" fill="#881337" class="title-sans">Foreground App &amp; Shared-DRAM Telemetry</text>
+    <text x="1320" y="35" font-size="12" text-anchor="end" fill="#9F1239" class="body-sans">Proxy-Based Control (No HW BW Counter Needed)</text>
+
+    <rect x="718" y="47" width="214" height="42" rx="6" fill="#FFFFFF" stroke="#FB7185" stroke-width="1.2"/>
+    <text x="825" y="64" font-size="12" text-anchor="middle" fill="#881337" class="title-sans">FG Frame Probe</text>
+    <text x="825" y="81" font-size="12" text-anchor="middle" fill="#BE123C" class="body-sans">Scroll / WebGL p95, p99</text>
+
+    <rect x="944" y="47" width="204" height="42" rx="6" fill="#FFFFFF" stroke="#FB7185" stroke-width="1.2"/>
+    <text x="1046" y="64" font-size="12" text-anchor="middle" fill="#881337" class="title-sans">HTP Step Inflation</text>
+    <text x="1046" y="81" font-size="12" text-anchor="middle" fill="#BE123C" class="body-sans">ρ_htp = T_obs / T_base(L)</text>
+
+    <rect x="1160" y="47" width="162" height="42" rx="6" fill="#FFFFFF" stroke="#FB7185" stroke-width="1.2"/>
+    <text x="1241" y="64" font-size="12" text-anchor="middle" fill="#881337" class="title-sans">Mem &amp; Thermal</text>
+    <text x="1241" y="81" font-size="12" text-anchor="middle" fill="#BE123C" class="body-sans">LMK (1.5G) &amp; Thermal</text>
+
+    <!-- Downward Arrows from Top Banner -->
+    <line x1="216" y1="102" x2="216" y2="124" stroke="#2563EB" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+    <line x1="560" y1="102" x2="560" y2="124" stroke="#D97706" stroke-width="1.8" marker-end="url(#arrow-amber)"/>
+    <line x1="1138" y1="102" x2="1138" y2="124" stroke="#E11D48" stroke-width="1.8" marker-end="url(#arrow-rose)"/>
+  </g>
+
+  <!-- ========================================================= -->
+  <!-- MIDDLE TIER: THREE COUPLED METHODS                        -->
+  <!-- ========================================================= -->
+
+  <!-- METHOD 1 -->
+  <g id="layer-method-1">
+    <rect x="24" y="126" width="398" height="372" rx="10" fill="#EFF6FF" stroke="#2563EB" stroke-width="2"/>
+    <path d="M 24 136 Q 24 126 34 126 L 412 126 Q 422 126 422 136 L 422 172 L 24 172 Z" fill="#DBEAFE"/>
+    <line x1="24" y1="172" x2="422" y2="172" stroke="#93C5FD" stroke-width="1.2"/>
+    <text x="223" y="147" font-size="14" text-anchor="middle" fill="#1E3A8A" class="title-sans">Method 1: Debt-Aware Chunk Iteration</text>
+    <text x="223" y="164" font-size="12" text-anchor="middle" fill="#1D4ED8" class="body-sans">Decides Output Depth d_i &amp; Guards Reasoning Quality</text>
+
+    <!-- L1 -->
+    <rect x="38" y="180" width="370" height="44" rx="6" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.2"/>
+    <text x="50" y="198" font-size="12" fill="#1E3A8A" class="title-sans">L1 · Agent Stage Prior</text>
+    <text x="50" y="216" font-size="12" fill="#334155" class="body-sans">Maps stage → [d_min, d_max] &amp; KV barrier policy</text>
+
+    <!-- L2 -->
+    <rect x="38" y="232" width="370" height="72" rx="6" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.4"/>
+    <text x="50" y="250" font-size="12" fill="#1E3A8A" class="title-sans">L2 · Debt-Aware Chunk Router (W_chunk = 16)</text>
+    <text x="50" y="268" font-size="12" fill="#334155" class="body-sans">Causal z_j: R1 entropy, margin, far-attn, QoS, η̂_ovlp</text>
+    <text x="50" y="290" font-size="12" fill="#1D4ED8" class="mono">J(d) = T̂_dec(d) + λR̂_exit + (1−η̂)Ĉ_repair</text>
+
+    <!-- L3 -->
+    <rect x="38" y="312" width="370" height="46" rx="6" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.2"/>
+    <text x="50" y="330" font-size="12" fill="#1E3A8A" class="title-sans">L3 · Token Safety Guard + Hysteresis</text>
+    <text x="50" y="348" font-size="12" fill="#334155" class="body-sans">Fast-up (→R4 on low margin) | Slow-down (8-tok win)</text>
+
+    <!-- Embedded 2D Elastic Compute Mini-Grid -->
+    <rect x="38" y="366" width="370" height="122" rx="6" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.2"/>
+    <text x="50" y="384" font-size="12" fill="#0F172A" class="title-sans">2D Elastic Loop Compute Space (Tokens t1..t8)</text>
+
+    <!-- Y-Axis Labels -->
+    <text x="64" y="404" font-size="12" text-anchor="end" fill="#475569" class="mono">R4</text>
+    <text x="64" y="421" font-size="12" text-anchor="end" fill="#475569" class="mono">R3</text>
+    <text x="64" y="438" font-size="12" text-anchor="end" fill="#475569" class="mono">R2</text>
+    <text x="64" y="455" font-size="12" text-anchor="end" fill="#475569" class="mono">R1</text>
+
+    <!-- 8 Columns x 4 Rows (x start=74, w=36, gap=4 => 8*40-4=316 -> 74..390) -->
+    <!-- t1: d=4, r=4 -->
+    <rect x="74" y="393" width="36" height="13" rx="2" fill="#2563EB"/>
+    <rect x="74" y="410" width="36" height="13" rx="2" fill="#2563EB"/>
+    <rect x="74" y="427" width="36" height="13" rx="2" fill="#2563EB"/>
+    <rect x="74" y="444" width="36" height="13" rx="2" fill="#2563EB"/>
+    <!-- t2: d=4, r=4 -->
+    <rect x="114" y="393" width="36" height="13" rx="2" fill="#2563EB"/>
+    <rect x="114" y="410" width="36" height="13" rx="2" fill="#2563EB"/>
+    <rect x="114" y="427" width="36" height="13" rx="2" fill="#2563EB"/>
+    <rect x="114" y="444" width="36" height="13" rx="2" fill="#2563EB"/>
+    <!-- t3: d=2, r=4 (debt R3, R4) -->
+    <rect x="154" y="393" width="36" height="13" rx="2" fill="url(#debt-hatch)" stroke="#D97706" stroke-width="1"/>
+    <rect x="154" y="410" width="36" height="13" rx="2" fill="url(#debt-hatch)" stroke="#D97706" stroke-width="1"/>
+    <rect x="154" y="427" width="36" height="13" rx="2" fill="#2563EB"/>
+    <rect x="154" y="444" width="36" height="13" rx="2" fill="#2563EB"/>
+    <!-- t4: d=2, r=4 (debt R3, R4) -->
+    <rect x="194" y="393" width="36" height="13" rx="2" fill="url(#debt-hatch)" stroke="#D97706" stroke-width="1"/>
+    <rect x="194" y="410" width="36" height="13" rx="2" fill="url(#debt-hatch)" stroke="#D97706" stroke-width="1"/>
+    <rect x="194" y="427" width="36" height="13" rx="2" fill="#2563EB"/>
+    <rect x="194" y="444" width="36" height="13" rx="2" fill="#2563EB"/>
+    <!-- t5: d=2, r=4 (debt R3, R4) -->
+    <rect x="234" y="393" width="36" height="13" rx="2" fill="url(#debt-hatch)" stroke="#D97706" stroke-width="1"/>
+    <rect x="234" y="410" width="36" height="13" rx="2" fill="url(#debt-hatch)" stroke="#D97706" stroke-width="1"/>
+    <rect x="234" y="427" width="36" height="13" rx="2" fill="#2563EB"/>
+    <rect x="234" y="444" width="36" height="13" rx="2" fill="#2563EB"/>
+    <!-- t6: d=2, r=2 (omitted R3, R4) -->
+    <rect x="274" y="393" width="36" height="13" rx="2" fill="#F1F5F9" stroke="#94A3B8" stroke-dasharray="3 2"/>
+    <rect x="274" y="410" width="36" height="13" rx="2" fill="#F1F5F9" stroke="#94A3B8" stroke-dasharray="3 2"/>
+    <rect x="274" y="427" width="36" height="13" rx="2" fill="#2563EB"/>
+    <rect x="274" y="444" width="36" height="13" rx="2" fill="#2563EB"/>
+    <!-- t7: d=2, r=2 (omitted R3, R4) -->
+    <rect x="314" y="393" width="36" height="13" rx="2" fill="#F1F5F9" stroke="#94A3B8" stroke-dasharray="3 2"/>
+    <rect x="314" y="410" width="36" height="13" rx="2" fill="#F1F5F9" stroke="#94A3B8" stroke-dasharray="3 2"/>
+    <rect x="314" y="427" width="36" height="13" rx="2" fill="#2563EB"/>
+    <rect x="314" y="444" width="36" height="13" rx="2" fill="#2563EB"/>
+    <!-- t8: d=3, r=4 (debt R4) -->
+    <rect x="354" y="393" width="36" height="13" rx="2" fill="url(#debt-hatch)" stroke="#D97706" stroke-width="1"/>
+    <rect x="354" y="410" width="36" height="13" rx="2" fill="#2563EB"/>
+    <rect x="354" y="427" width="36" height="13" rx="2" fill="#2563EB"/>
+    <rect x="354" y="444" width="36" height="13" rx="2" fill="#2563EB"/>
+
+    <!-- Legend -->
+    <rect x="48" y="468" width="12" height="12" rx="2" fill="#2563EB"/>
+    <text x="65" y="479" font-size="12" fill="#334155" class="body-sans">Exec d_i</text>
+
+    <rect x="128" y="468" width="12" height="12" rx="2" fill="url(#debt-hatch)" stroke="#D97706"/>
+    <text x="145" y="479" font-size="12" fill="#334155" class="body-sans">Debt r_i−d_i</text>
+
+    <rect x="232" y="468" width="12" height="12" rx="2" fill="#F1F5F9" stroke="#94A3B8" stroke-dasharray="2 1"/>
+    <text x="249" y="479" font-size="12" fill="#334155" class="body-sans">Reuse</text>
+
+    <text x="398" y="479" font-size="12" text-anchor="end" fill="#1E3A8A" class="mono">d ≤ c ≤ r ≤ K</text>
+  </g>
+
+  <!-- Causal Connector M1 -> M2 -->
+  <g id="layer-conn-m1-m2">
+    <line x1="422" y1="295" x2="471" y2="295" stroke="#475569" stroke-width="2.2" marker-end="url(#arrow-slate)"/>
+    <rect x="415" y="256" width="66" height="32" rx="5" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+    <text x="448" y="270" font-size="12" text-anchor="middle" fill="#0F172A" class="title-sans">KV Debt</text>
+    <text x="448" y="284" font-size="12" text-anchor="middle" fill="#475569" class="body-sans">+ Hidden</text>
+  </g>
+
+  <!-- METHOD 2 -->
+  <g id="layer-method-2">
+    <rect x="474" y="126" width="414" height="372" rx="10" fill="#FFFBEB" stroke="#D97706" stroke-width="2"/>
+    <path d="M 474 136 Q 474 126 484 126 L 878 126 Q 888 126 888 136 L 888 172 L 474 172 Z" fill="#FEF3C7"/>
+    <line x1="474" y1="172" x2="888" y2="172" stroke="#FCD34D" stroke-width="1.2"/>
+    <text x="681" y="147" font-size="14" text-anchor="middle" fill="#78350F" class="title-sans">Method 2: Dependency-Aware KV Recovery</text>
+    <text x="681" y="164" font-size="12" text-anchor="middle" fill="#B45309" class="body-sans">Causal Closure, Span Debt Queue &amp; Demand-Driven Barrier</text>
+
+    <!-- Sub-box 1: Span Debt Queue -->
+    <rect x="488" y="180" width="386" height="108" rx="6" fill="#FFFFFF" stroke="#FCD34D" stroke-width="1.2"/>
+    <text x="500" y="198" font-size="12" fill="#78350F" class="title-sans">1. Coalesced Span Debt Queue &amp; Causal Closure</text>
+    <text x="500" y="216" font-size="12" fill="#334155" class="body-sans">Coalesce early exits into Spans (W_span ∈ [4, 16])</text>
+    <text x="500" y="233" font-size="12" fill="#334155" class="body-sans">Enforce Left-to-Right Monotonic Closure</text>
+    <text x="500" y="250" font-size="12" fill="#B45309" class="body-sans">(Avoids 96.5%–98.1% sparse closure blowup)</text>
+
+    <!-- State pills -->
+    <rect x="498" y="259" width="84" height="22" rx="4" fill="#F1F5F9" stroke="#94A3B8"/>
+    <text x="540" y="274" font-size="12" text-anchor="middle" fill="#334155" class="body-sans">DORMANT</text>
+    <text x="589" y="274" font-size="12" text-anchor="middle" fill="#64748B" class="body-sans">⇄</text>
+    <rect x="596" y="259" width="76" height="22" rx="4" fill="#FEF3C7" stroke="#D97706"/>
+    <text x="634" y="274" font-size="12" text-anchor="middle" fill="#92400E" class="body-sans">READY</text>
+    <text x="679" y="274" font-size="12" text-anchor="middle" fill="#64748B" class="body-sans">→</text>
+    <rect x="686" y="259" width="90" height="22" rx="4" fill="#DBEAFE" stroke="#2563EB"/>
+    <text x="731" y="274" font-size="12" text-anchor="middle" fill="#1E40AF" class="body-sans">DISPATCH</text>
+    <text x="783" y="274" font-size="12" text-anchor="middle" fill="#64748B" class="body-sans">→</text>
+    <rect x="790" y="259" width="74" height="22" rx="4" fill="#DCFCE7" stroke="#16A34A"/>
+    <text x="827" y="274" font-size="12" text-anchor="middle" fill="#166534" class="body-sans">EXACT</text>
+
+    <!-- Sub-box 2: Demand-Driven Causal Barrier -->
+    <rect x="488" y="296" width="386" height="128" rx="6" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.4"/>
+    <text x="500" y="314" font-size="12" fill="#78350F" class="title-sans">2. Demand-Driven Causal Barrier (Replaces Lag=4)</text>
+
+    <rect x="498" y="323" width="366" height="28" rx="4" fill="#FEF2F2" stroke="#EF4444"/>
+    <text x="506" y="341" font-size="12" fill="#991B1B" class="title-sans">STRICT:</text>
+    <text x="562" y="341" font-size="12" fill="#7F1D1D" class="body-sans">c(t)≥r &amp; exact_dep=true (120ms HTP catch-up)</text>
+
+    <rect x="498" y="356" width="366" height="28" rx="4" fill="#FFFBEB" stroke="#F59E0B"/>
+    <text x="506" y="374" font-size="12" fill="#92400E" class="title-sans">BOUNDED:</text>
+    <text x="576" y="374" font-size="12" fill="#78350F" class="body-sans">Calibrated slack L≤4 + max debt ≤ 16 loops</text>
+
+    <rect x="498" y="389" width="366" height="28" rx="4" fill="#F1F5F9" stroke="#94A3B8"/>
+    <text x="506" y="407" font-size="12" fill="#1E293B" class="title-sans">BEST-AVAIL:</text>
+    <text x="588" y="407" font-size="12" fill="#334155" class="body-sans">0 stall, K̃^(r) = K^(min(r, c_i(t)))</text>
+
+    <!-- Sub-box 3: SpanKVVersion Metadata -->
+    <rect x="488" y="432" width="386" height="56" rx="6" fill="#FFFFFF" stroke="#FCD34D" stroke-width="1.2"/>
+    <text x="500" y="450" font-size="12" fill="#78350F" class="title-sans">3. SpanKVVersion Metadata (Semantic Provenance)</text>
+    <rect x="498" y="458" width="366" height="23" rx="4" fill="#FEF3C7"/>
+    <text x="681" y="474" font-size="12" text-anchor="middle" fill="#78350F" class="mono">completed_d | exact_dep | prefix_epoch | commit_seq</text>
+  </g>
+
+  <!-- Causal Connector M2 -> M3 -->
+  <g id="layer-conn-m2-m3">
+    <line x1="888" y1="295" x2="937" y2="295" stroke="#475569" stroke-width="2.2" marker-end="url(#arrow-slate)"/>
+    <rect x="881" y="256" width="66" height="32" rx="5" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+    <text x="914" y="270" font-size="12" text-anchor="middle" fill="#0F172A" class="title-sans">Ready</text>
+    <text x="914" y="284" font-size="12" text-anchor="middle" fill="#475569" class="body-sans">Spans</text>
+  </g>
+
+  <!-- METHOD 3 -->
+  <g id="layer-method-3">
+    <rect x="940" y="126" width="396" height="372" rx="10" fill="#ECFDF5" stroke="#059669" stroke-width="2"/>
+    <path d="M 940 136 Q 940 126 950 126 L 1326 126 Q 1336 126 1336 136 L 1336 172 L 940 172 Z" fill="#D1FAE5"/>
+    <line x1="940" y1="172" x2="1336" y2="172" stroke="#6EE7B7" stroke-width="1.2"/>
+    <text x="1138" y="147" font-size="14" text-anchor="middle" fill="#064E3B" class="title-sans">Method 3: Resource-Aware Hetero. Scheduler</text>
+    <text x="1138" y="164" font-size="12" text-anchor="middle" fill="#047857" class="body-sans">Two-Timescale Admission, QoS Control &amp; Device Affinity</text>
+
+    <!-- Sub-box 1: Two-Timescale Loop -->
+    <rect x="954" y="180" width="368" height="64" rx="6" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.2"/>
+    <text x="966" y="198" font-size="12" fill="#064E3B" class="title-sans">1. Two-Timescale Elastic Control</text>
+    <rect x="964" y="207" width="168" height="28" rx="4" fill="#EFF6FF" stroke="#93C5FD"/>
+    <text x="1048" y="225" font-size="12" text-anchor="middle" fill="#1E40AF" class="body-sans">Fast: Step/Chunk (&lt;0.5ms)</text>
+    <rect x="1142" y="207" width="170" height="28" rx="4" fill="#ECFDF5" stroke="#34D399"/>
+    <text x="1227" y="225" font-size="12" text-anchor="middle" fill="#065F46" class="body-sans">Epoch: 20ms/Evt (&lt;1.0ms)</text>
+
+    <!-- Sub-box 2: 4-Tier QoS Monitor & Batch Guard -->
+    <rect x="954" y="252" width="368" height="118" rx="6" fill="#FFFFFF" stroke="#10B981" stroke-width="1.4"/>
+    <text x="966" y="270" font-size="12" fill="#064E3B" class="title-sans">2. 4-Tier QoS Monitor &amp; Batch Guard (Hysteresis)</text>
+
+    <rect x="964" y="280" width="168" height="36" rx="4" fill="#DCFCE7" stroke="#16A34A"/>
+    <text x="1048" y="295" font-size="12" text-anchor="middle" fill="#14532D" class="title-sans">GREEN (Idle)</text>
+    <text x="1048" y="310" font-size="12" text-anchor="middle" fill="#166534" class="body-sans">B∈{4,8} · Drain Debt</text>
+
+    <rect x="1142" y="280" width="170" height="36" rx="4" fill="#FEF9C3" stroke="#CA8A04"/>
+    <text x="1227" y="295" font-size="12" text-anchor="middle" fill="#713F12" class="title-sans">YELLOW (Active FG)</text>
+    <text x="1227" y="310" font-size="12" text-anchor="middle" fill="#854D0E" class="body-sans">B∈{1,2,4} + Cooldown</text>
+
+    <rect x="964" y="324" width="168" height="36" rx="4" fill="#FEE2E2" stroke="#DC2626"/>
+    <text x="1048" y="339" font-size="12" text-anchor="middle" fill="#7F1D1D" class="title-sans">RED (FG Jank/ρ≥1.25)</text>
+    <text x="1048" y="354" font-size="12" text-anchor="middle" fill="#991B1B" class="body-sans">Pause GPU (100–600ms)</text>
+
+    <rect x="1142" y="324" width="170" height="36" rx="4" fill="#FFE4E6" stroke="#9F1239"/>
+    <text x="1227" y="339" font-size="12" text-anchor="middle" fill="#881337" class="title-sans">URGENT (LMK/Therm≥4)</text>
+    <text x="1227" y="354" font-size="12" text-anchor="middle" fill="#9F1239" class="body-sans">HTP-Only · Release GPU</text>
+
+    <!-- Sub-box 3: Bidirectional Affinity -->
+    <rect x="954" y="378" width="368" height="110" rx="6" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.2"/>
+    <text x="966" y="396" font-size="12" fill="#064E3B" class="title-sans">3. Bidirectional Affinity Routing (Utility Max)</text>
+    <text x="966" y="414" font-size="12" fill="#047857" class="mono">U = Ĝ_qual − λM̂_dram − μT̂_stall − νÎ_fg</text>
+
+    <rect x="964" y="424" width="168" height="24" rx="4" fill="#CCFBF1" stroke="#0D9488"/>
+    <text x="1048" y="440" font-size="12" text-anchor="middle" fill="#115E59" class="title-sans">GPU_BACKFILL</text>
+
+    <rect x="1142" y="424" width="170" height="24" rx="4" fill="#E0E7FF" stroke="#4F46E5"/>
+    <text x="1227" y="440" font-size="12" text-anchor="middle" fill="#312E81" class="title-sans">HTP_REPAIR (Tail/RED)</text>
+
+    <rect x="964" y="454" width="168" height="24" rx="4" fill="#FEF3C7" stroke="#D97706"/>
+    <text x="1048" y="470" font-size="12" text-anchor="middle" fill="#92400E" class="title-sans">DEFER_HOLD (Save BW)</text>
+
+    <rect x="1142" y="454" width="170" height="24" rx="4" fill="#F1F5F9" stroke="#64748B"/>
+    <text x="1227" y="470" font-size="12" text-anchor="middle" fill="#334155" class="title-sans">DROP_TO_REUSE</text>
+  </g>
+
+  <!-- ========================================================= -->
+  <!-- CLOSED-LOOP FEEDBACK RAIL (BETWEEN MIDDLE & BOTTOM TIERS) -->
+  <!-- ========================================================= -->
+  <g id="layer-feedback-rail">
+    <path d="M 1030 498 L 1030 518 L 280 518 L 280 500" fill="none" stroke="#059669" stroke-width="2" stroke-dasharray="6 3" marker-end="url(#arrow-emerald)"/>
+    <rect x="466" y="505" width="428" height="24" rx="12" fill="#FFFFFF" stroke="#059669" stroke-width="1.2"/>
+    <text x="680" y="521" font-size="12" text-anchor="middle" fill="#065F46" class="title-sans">Feedback: QoS Tier + Est. Overlap η̂_overlap + Debt Pressure</text>
+
+    <!-- Execution Dispatch Arrows (Middle -> Bottom) -->
+    <line x1="140" y1="498" x2="140" y2="536" stroke="#2563EB" stroke-width="2" marker-end="url(#arrow-blue)"/>
+    <line x1="681" y1="498" x2="681" y2="536" stroke="#7C3AED" stroke-width="2" marker-end="url(#arrow-purple)"/>
+    <line x1="1220" y1="498" x2="1220" y2="536" stroke="#0D9488" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+  </g>
+
+  <!-- ========================================================= -->
+  <!-- BOTTOM TIER: EXECUTION PLANE & MEMORY/DATA PLANE          -->
+  <!-- ========================================================= -->
+  <g id="layer-exec-memory">
+    <!-- Left: Single HTP Submission Owner -->
+    <rect x="24" y="538" width="398" height="198" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.8"/>
+    <path d="M 24 548 Q 24 538 34 538 L 412 538 Q 422 538 422 548 L 422 574 L 24 574 Z" fill="#E2E8F0"/>
+    <line x1="24" y1="574" x2="422" y2="574" stroke="#CBD5E1" stroke-width="1.2"/>
+    <text x="223" y="561" font-size="13" text-anchor="middle" fill="#0F172A" class="title-sans">Single HTP Owner (Hexagon v81 · Thread 2)</text>
+
+    <text x="40" y="598" font-size="12" fill="#1E293B" class="body-sans">• Sole FastRPC owner (fixes DSP response-queue race)</text>
+    <text x="40" y="622" font-size="12" fill="#1E293B" class="body-sans">• Critical-path Decode(d_i) &amp; fallback HTP_REPAIR</text>
+    <text x="40" y="646" font-size="12" fill="#1E293B" class="body-sans">• Contiguous KV read via acquire(commit_seq)</text>
+    <text x="40" y="670" font-size="12" fill="#1E293B" class="body-sans">• Zero custom HTP Attention kernel modifications</text>
+
+    <rect x="38" y="694" width="370" height="30" rx="5" fill="#E2E8F0"/>
+    <text x="223" y="714" font-size="12" text-anchor="middle" fill="#334155" class="mono">SM8850 Verified: Q4_0 ~746 MiB · Decode 76.95 ms (L=512)</text>
+
+    <!-- Center: Unified Memory & Asymmetric Data Plane -->
+    <rect x="474" y="538" width="414" height="198" rx="10" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.8"/>
+    <path d="M 474 548 Q 474 538 484 538 L 878 538 Q 888 538 888 548 L 888 574 L 474 574 Z" fill="#EDE9FE"/>
+    <line x1="474" y1="574" x2="888" y2="574" stroke="#C4B5FD" stroke-width="1.2"/>
+    <text x="681" y="561" font-size="13" text-anchor="middle" fill="#4C1D95" class="title-sans">Unified Memory &amp; Asymmetric Data Plane</text>
+
+    <rect x="488" y="582" width="386" height="44" rx="6" fill="#FFFFFF" stroke="#C4B5FD"/>
+    <text x="500" y="600" font-size="12" fill="#4C1D95" class="title-sans">Paged-Contiguous KV Planes (R1..R4)</text>
+    <text x="500" y="617" font-size="12" fill="#475569" class="body-sans">256-tok lazy pages (prevents 6.0 GiB OOM) + copy-on-reuse</text>
+
+    <rect x="488" y="632" width="386" height="36" rx="6" fill="#FFFFFF" stroke="#C4B5FD"/>
+    <text x="500" y="655" font-size="12" fill="#4C1D95" class="title-sans">Hidden State Pool:</text>
+    <text x="616" y="655" font-size="12" fill="#475569" class="body-sans">~64 MiB ring buffer for depth d_i resume</text>
+
+    <rect x="488" y="674" width="188" height="50" rx="6" fill="#FFFFFF" stroke="#8B5CF6"/>
+    <text x="582" y="693" font-size="12" text-anchor="middle" fill="#5B21B6" class="title-sans">DMA-BUF Prefix Mirror</text>
+    <text x="582" y="712" font-size="12" text-anchor="middle" fill="#475569" class="body-sans">≥2 MiB · 4.74 GB/s</text>
+
+    <rect x="686" y="674" width="188" height="50" rx="6" fill="#FFFFFF" stroke="#8B5CF6"/>
+    <text x="780" y="693" font-size="12" text-anchor="middle" fill="#5B21B6" class="title-sans">Staging KV Writeback</text>
+    <text x="780" y="712" font-size="12" text-anchor="middle" fill="#475569" class="body-sans">B=4 (786 KiB) 0.25–0.55 ms</text>
+
+    <!-- Memory Bus Arrows (HTP <-> Memory <-> GPU) -->
+    <line x1="422" y1="636" x2="471" y2="636" stroke="#7C3AED" stroke-width="2" marker-start="url(#arrow-purple)" marker-end="url(#arrow-purple)"/>
+    <line x1="888" y1="636" x2="937" y2="636" stroke="#7C3AED" stroke-width="2" marker-start="url(#arrow-purple)" marker-end="url(#arrow-purple)"/>
+
+    <!-- Right: Adreno GPU Recovery Worker -->
+    <rect x="940" y="538" width="396" height="198" rx="10" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.8"/>
+    <path d="M 940 548 Q 940 538 950 538 L 1326 538 Q 1336 538 1336 548 L 1336 574 L 940 574 Z" fill="#CCFBF1"/>
+    <line x1="940" y1="574" x2="1336" y2="574" stroke="#5EEAD4" stroke-width="1.2"/>
+    <text x="1138" y="561" font-size="13" text-anchor="middle" fill="#134E4A" class="title-sans">GPU Recovery Worker (Adreno 840 · Thread 3)</text>
+
+    <text x="956" y="598" font-size="12" fill="#1E293B" class="body-sans">• Async FP16 recovery (B ∈ {1,2,4}, 8 idle; .cl_cache)</text>
+    <text x="956" y="622" font-size="12" fill="#1E293B" class="body-sans">• Preempt cleanly at Batch boundary on QoS = RED</text>
+    <text x="956" y="646" font-size="12" fill="#1E293B" class="body-sans">• Atomic release(commit_seq) after staging sync</text>
+    <text x="956" y="670" font-size="12" fill="#1E293B" class="body-sans">• Dynamic OpenCL workspace release on URGENT</text>
+
+    <rect x="954" y="694" width="368" height="30" rx="5" fill="#CCFBF1"/>
+    <text x="1138" y="714" font-size="12" text-anchor="middle" fill="#115E59" class="mono">No L≥2048 INT4 · Batch-bound avoids 6× Scroll p99</text>
+  </g>
+
+  <!-- Shared Mobile DRAM Footer -->
+  <g id="layer-dram-footer">
+    <rect x="24" y="746" width="1312" height="24" rx="6" fill="#FEF3C7" stroke="#D97706" stroke-width="1.4"/>
+    <text x="680" y="762" font-size="12" text-anchor="middle" fill="#78350F" class="title-sans">Shared Mobile DRAM Bus (SM8850, ~15 GiB) — Contended by Hexagon HTP, Adreno 840 GPU &amp; Foreground Apps (Scroll / WebGL)</text>
+  </g>
+</svg>

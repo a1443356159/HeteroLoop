@@ -1,0 +1,57 @@
+#pragma once
+#include "runtime/adreno_worker.h"
+#include "runtime/session.h"
+#include "scheduler/coordinator.h"
+#include <optional>
+
+namespace heteroloop {
+struct RuntimeConfig {
+    unsigned capacity=2048,words_per_layer=4; // Device adapter sets 4096; host uses reduced deterministic planes.
+    size_t hidden_pool_bytes=64*MiB;
+    uint64_t mem_available=8*1024*MiB;
+    FeatureFlags flags;
+};
+// Coordinator calls are confined to the creating thread. There are exactly two device worker threads.
+class HeteroLoopRuntime {
+public:
+    HeteroLoopRuntime(Profile,std::unique_ptr<ExecutionBackend> htp,std::unique_ptr<ExecutionBackend> gpu,RuntimeConfig={});
+    ~HeteroLoopRuntime();
+    EventDisposition SubmitAgentEvent(const AgentEvent &);
+    StepOutput AdvanceStep(int32_t token,RouterInput input);
+    BarrierDecision EnsureRead(const ReadContract &,double blocked_ms,double hard_deadline_ms=1000);
+    void ObserveResources(const ResourceSample &);
+    void Tick(double now_ms,bool event=false);
+    void Cancel();
+    bool ResetBackend();
+    Snapshot snapshot() const {return kv_->AcquireSnapshot();}
+    uint64_t reserved_bytes() const {return memory_.reserved();}
+    unsigned pending_debt() const {return coordinator_.debt.pending_rounds();}
+    size_t committed_steps() const {return session_->committed_steps();}
+    QoS qos() const {return coordinator_.qos.tier();}
+private:
+    struct Checkpoint {HiddenLease lease;unsigned depth;size_t words;};
+    struct Pending {uint64_t job;unsigned end;MemoryLease memory;std::future<GpuCompletion> future;};
+    struct HtpPending {uint64_t job;unsigned begin,end;std::future<StagedResult> staged;std::optional<std::future<CommitStatus>> committed;};
+    void CheckCoordinator() const;
+    void PollCompletion(bool wait=false);
+    void ReconcileDebt();
+    bool Repair(unsigned begin,unsigned end,bool strict);
+    GraphRequest RecoveryRequest(unsigned begin,unsigned end);
+    GraphRequest RepairRequest(unsigned begin,unsigned end);
+    Profile profile_;RuntimeConfig config_;std::thread::id coordinator_thread_;
+    PhysicalMemoryLedger memory_;
+    std::vector<MemoryLease> resident_;
+    std::unique_ptr<KvStore> kv_;
+    std::unique_ptr<HiddenStatePool> pool_;
+    std::unique_ptr<HtpOwner> htp_;
+    std::unique_ptr<AdrenoWorker> gpu_;
+    std::unique_ptr<InferenceSession> session_;
+    Coordinator coordinator_;
+    std::map<unsigned,Checkpoint> checkpoints_;
+    std::vector<int32_t> tokens_;
+    std::optional<Pending> pending_;
+    std::optional<HtpPending> htp_pending_;
+    std::string session_id_="default";
+    bool cancelled_=false;double now_=0;uint64_t next_job_=1000;
+};
+} // namespace heteroloop

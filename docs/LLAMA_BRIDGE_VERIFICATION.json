@@ -1,0 +1,14 @@
+{
+  "status": "PASS",
+  "mode": "host compile-only; no model/device execution",
+  "translation_units": 3,
+  "patch_lines": 463,
+  "reference_files_sha256": {
+    "src/llama-arch.h": "3c276f5a2429a9094007ba0d36752b21a04db8f6f85fef23ba47b58402194c64",
+    "src/llama-arch.cpp": "e1f7d8657786d7ca69b669d9fe107295d03454107267a1dac2f2471ff6ac9712",
+    "src/llama-model.cpp": "c3f96e757b84c9a551e4e8bdd073e074b67683e370ffcd3688e03afe77c412d2",
+    "src/llama-context.cpp": "ce52b37f9fc8351eac732f16f7312ed2eb25966bf4edffef1ede9cd20730037a",
+    "src/models/models.h": "ad406dcaf58fd46afcee7956ed7a6e6b55b0b2703277ed7cd30d8204e7e81beb",
+    "src/CMakeLists.txt": "3ad358fcd78137c551bdcd0b79698881d1515026ff2585693e898e3b85b3bec3"
+  }
+}

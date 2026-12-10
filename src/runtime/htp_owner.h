@@ -1,0 +1,41 @@
+#pragma once
+#include "runtime/backend.h"
+#include "runtime/kv_store.h"
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <future>
+#include <memory>
+
+namespace heteroloop {
+struct OwnerStats { uint64_t submitted=0, sync_fail=0, timeout=0, generation=1; bool circuit_open=false; };
+class HtpOwner {
+public:
+    HtpOwner(std::unique_ptr<ExecutionBackend>, KvStore &, size_t capacity = 32);
+    ~HtpOwner();
+    HtpOwner(const HtpOwner &) = delete;
+    HtpOwner & operator=(const HtpOwner &) = delete;
+    std::future<StagedResult> Submit(GraphRequest);
+    // One reserved completion slot and one reset/cancel slot cannot be consumed by graph work.
+    std::future<CommitStatus> Commit(StagedResult);
+    std::future<bool> Control(std::function<void(KvStore &)>);
+    std::future<bool> Reset();
+    OwnerStats Stats() const;
+    uint64_t generation() const { return generation_.load(std::memory_order_acquire); }
+    std::thread::id thread_id() const { return thread_.get_id(); }
+private:
+    void Run();
+    struct Task { std::function<void()> run; };
+    std::unique_ptr<ExecutionBackend> backend_;
+    KvStore & store_;
+    size_t capacity_;
+    mutable std::mutex mutex_;
+    std::condition_variable cv_, space_, started_;
+    std::deque<Task> commands_, completions_, controls_;
+    bool stopping_=false, ready_=false, open_=false;
+    uint64_t submitted_=0, sync_fail_=0, timeout_=0;
+    std::atomic<uint64_t> generation_{1};
+    std::exception_ptr startup_error_;
+    std::thread thread_;
+};
+} // namespace heteroloop

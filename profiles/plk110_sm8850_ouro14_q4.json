@@ -1,0 +1,33 @@
+{
+  "schema_version":1,
+  "model":{"name":"Ouro-1.4B","weights":"Q4_0","physical_layers":24,"loop_count":4,"block_count":96,"hidden_dim":2048,"kv_heads":16,"head_dim":128,"kv":"FP16","model_hash":"unknown: supply verified GGUF SHA256 before device admission"},
+  "device":{"name":"PLK110","soc":"SM8850","htp":"v81","gpu":"Adreno 840","android":16},
+  "metadata":{
+    "measurement_date":"2026-12-07",
+    "sources":[
+      "../loop-ar-edge/artifacts/experiments/agent_server_heteroloop_plk110_20261207/batch1_e1_e23_e4/report.md",
+      "../loop-ar-edge/artifacts/experiments/agent_server_heteroloop_plk110_20261207/hw_mech_v1/report.md",
+      "../loop-ar-edge/artifacts/experiments/agent_server_heteroloop_plk110_20261207/agent_server_v1/report.md"
+    ],
+    "supplemental_sources":["../loop-ar-edge/artifacts/experiments/agent_server_heteroloop_plk110_20261207/opt_precision_v1/report.md: KV data path table (small staging 0.25-0.55 ms)"],
+    "measurement_scope":"Historical measurements only. Host replay is a deterministic cost simulation, not measured quality, QoS, or device throughput.",
+    "latency_scope":"M1 single-round median; GPU values are amortized per-token, multiplied by B for graph cost. Not native fused decode timings.",
+    "staging_mid_scope":"0.40 ms is the midpoint of the documented 0.25-0.55 ms small-writeback interval, an interpolation, not an observed sample.",
+    "unprofiled":"Missing shapes return Unknown or reject; no extrapolation beyond L=2048. Model/driver/graph hashes must be frozen for device admission."
+  },
+  "measurements_ms":{
+    "htp_round_L512":17.17,"htp_T2_L512":35.45,"htp_T4_L512":70.81,
+    "htp_round_L2048":31.00,"htp_T2_L2048":63.47,"htp_T4_L2048":126.69,
+    "gpu_B1_per_token_L512":20.55,"gpu_B2_per_token_L512":18.41,"gpu_B4_per_token_L512":9.58,"gpu_B8_per_token_L512":11.69,
+    "gpu_B1_per_token_L2048":50.72,"gpu_B2_per_token_L2048":48.54,"gpu_B4_per_token_L2048":24.57,"gpu_B8_per_token_L2048":19.23,
+    "native_htp_L512":76.56,"native_htp_warm_L512":76.95,
+    "feature_increment_L512":3.618,"feature_increment_L2048":11.785,
+    "staging_small_min":0.25,"staging_small_max":0.55,"staging_small_mid":0.40,
+    "dmabuf_4MiB_roundtrip":1.935,"staging_4MiB_roundtrip":4.711,
+    "dmabuf_16MiB_roundtrip":7.083,"staging_16MiB_roundtrip":16.502
+  },
+  "observed_qos_ms":{"scroll_idle_p99":11.07,"scroll_B4_p99":33.21,"scroll_B8_p99":66.43,"render_idle_p99":22.15,"render_B4_p99":44.28,"render_B8_p99":88.57},
+  "proposed_policy":{"scroll_p95_red_ms":22.14,"webgl_p95_red_ms":33.21,"strict_escalation_ms":120,"bounded_escalation_ms":40,"epoch_ms":20,"mem_floor_MiB":1536,"mem_reopen_MiB":2048,"max_context":2048,"dmabuf_threshold_bytes":2097152,"b8_default":false},
+  "historical_quality":{"sample_per_arm":16,"max_tokens":384,"full_em_percent":81.25,"htp_sync_em_percent":56.25,"adreno_sync_em_percent":56.25,"lag4_em_percent":12.5,"shallow_reuse_em_percent":25.0},
+  "source_map":{"htp_round/gpu_B*":"hw_mech_v1/report.md M1","native_htp":"agent_server_v1/report.md Stage A","feature_increment/observed_qos/historical_quality":"batch1_e1_e23_e4/report.md E1/E2.3/E4","dmabuf/staging_roundtrip":"hw_mech_v1/report.md Part 0"}
+}

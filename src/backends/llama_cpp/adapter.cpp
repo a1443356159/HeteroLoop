@@ -1,0 +1,23 @@
+#include "backends/llama_cpp/adapter.h"
+
+namespace heteroloop {
+LlamaCppAdapter::LlamaCppAdapter(LlamaCppHooks h,bool gpu):hooks_(std::move(h)),gpu_(gpu){
+    if(!hooks_.run||!hooks_.reset)throw std::invalid_argument("llama hooks incomplete");
+}
+void LlamaCppAdapter::AssertOwner() const {if(owner_!=std::this_thread::get_id())throw std::logic_error("llama backend called outside owner");}
+void LlamaCppAdapter::BindOwner(std::thread::id id){
+    if(owner_!=std::thread::id{})throw std::logic_error("llama owner already bound");
+    owner_=id;
+    if(hooks_.initialize)hooks_.initialize();
+}
+StagedResult LlamaCppAdapter::Execute(const GraphRequest & r){
+    AssertOwner();validate_graph(r,gpu_);
+    auto x=hooks_.run(r);
+    if(x.request.id!=r.id||x.request.revision!=r.revision||x.request.device_generation!=r.device_generation)x.status=BackendStatus::STALE_GENERATION;
+    if(x.status==BackendStatus::OK&&!x.staging_visible)x.status=BackendStatus::SYNC_FAIL;
+    x.numeric=gpu_?NumericClass::CROSS_BACKEND_FP16:NumericClass::HTP_REFERENCE;return x;
+}
+bool LlamaCppAdapter::Reset(uint64_t g){AssertOwner();return hooks_.reset(g);}
+void LlamaCppAdapter::ReleaseWorkspace(){AssertOwner();if(hooks_.release_workspace)hooks_.release_workspace();}
+void LlamaCppAdapter::Shutdown(){AssertOwner();if(hooks_.shutdown)hooks_.shutdown();}
+} // namespace heteroloop

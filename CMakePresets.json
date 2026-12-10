@@ -1,0 +1,9 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {"name":"host","generator":"Ninja","binaryDir":"${sourceDir}/build/host","cacheVariables":{"CMAKE_BUILD_TYPE":"Release","BUILD_TESTING":"ON"}},
+    {"name":"android-sm8850","generator":"Ninja","binaryDir":"${sourceDir}/build/android-sm8850","toolchainFile":"${sourceDir}/cmake/android_sm8850.cmake","cacheVariables":{"CMAKE_BUILD_TYPE":"Release","BUILD_TESTING":"OFF","HETEROLOOP_LLAMA":"ON","LLAMA_CPP_DIR":"$env{LLAMA_CPP_DIR}"}}
+  ],
+  "buildPresets":[{"name":"host","configurePreset":"host"},{"name":"android-sm8850","configurePreset":"android-sm8850"}],
+  "testPresets":[{"name":"host","configurePreset":"host","output":{"outputOnFailure":true}}]
+}

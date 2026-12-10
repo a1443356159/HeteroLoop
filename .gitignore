@@ -1,0 +1,7 @@
+/build*/
+/out/
+/artifacts/
+__pycache__/
+*.user
+.vs/
+third_party/llama.cpp/

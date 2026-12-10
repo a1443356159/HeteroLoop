@@ -1,0 +1,26 @@
+#pragma once
+#include "runtime/backend.h"
+#include <functional>
+
+namespace heteroloop {
+// Stable, host-buildable seam. The patched backend is injected, never downloaded at configure time.
+struct LlamaCppHooks {
+    std::function<void()> initialize;
+    std::function<StagedResult(const GraphRequest &)> run;
+    std::function<bool(uint64_t)> reset;
+    std::function<void()> release_workspace,shutdown;
+};
+class LlamaCppAdapter final : public ExecutionBackend {
+public:
+    explicit LlamaCppAdapter(LlamaCppHooks,bool gpu=false);
+protected:
+    void BindOwner(std::thread::id) override;
+    StagedResult Execute(const GraphRequest &) override;
+    bool Reset(uint64_t) override;
+    void ReleaseWorkspace() override;
+    void Shutdown() override;
+private:
+    void AssertOwner() const;
+    LlamaCppHooks hooks_;bool gpu_;std::thread::id owner_{};
+};
+} // namespace heteroloop

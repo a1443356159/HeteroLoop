@@ -1,0 +1,62 @@
+#include "runtime/adreno_worker.h"
+
+namespace heteroloop {
+AdrenoWorker::AdrenoWorker(std::unique_ptr<ExecutionBackend> b,HtpOwner & h,HiddenStatePool & p,size_t c):backend_(std::move(b)),owner_(h),pool_(p),capacity_(c) {
+    if(!backend_||!c)throw std::invalid_argument("GPU worker configuration");
+    auto started=startup_.get_future();
+    thread_=std::thread([this]{Run();});
+    try{started.get();}catch(...){thread_.join();throw;}
+}
+AdrenoWorker::~AdrenoWorker(){ {std::lock_guard<std::mutex> lock(mutex_);stopping_=true;}cv_.notify_all();thread_.join();}
+std::future<GpuCompletion> AdrenoWorker::Submit(GraphRequest r,HiddenLease lease) {
+    auto p=std::make_shared<std::promise<GpuCompletion>>();auto f=p->get_future();
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(stopping_||queue_.size()>=capacity_){GpuCompletion c;c.staged.status=BackendStatus::BACKPRESSURE;p->set_value(c);return f;}
+    pool_.MarkInFlight(lease);queue_.push_back({std::move(r),lease,p});cv_.notify_one();return f;
+}
+void AdrenoWorker::SetQoS(QoS q,bool idle){std::lock_guard<std::mutex> lock(mutex_);qos_=q;idle_=idle;if(q==QoS::URGENT)release_pending_=true;cv_.notify_one();}
+void AdrenoWorker::Cancel(uint64_t id){std::lock_guard<std::mutex> lock(mutex_);cancelled_.insert(id);cv_.notify_one();}
+void AdrenoWorker::Run() {
+    try{backend_->BindOwner(std::this_thread::get_id());if(!backend_->Reset(owner_.generation()))throw std::runtime_error("GPU initialization failed");startup_.set_value();}
+    catch(...){startup_.set_exception(std::current_exception());return;}
+    uint64_t backend_generation=owner_.generation();
+    for(;;) {
+        Work w;bool release=false,skip=false,stop=false;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);cv_.wait(lock,[this]{return stopping_||!queue_.empty()||release_pending_;});
+            release=release_pending_;release_pending_=false;stop=stopping_;
+            if(queue_.empty()) {lock.unlock();if(release)backend_->ReleaseWorkspace();if(stop)break;continue;}
+            w=std::move(queue_.front());queue_.pop_front();
+            // This is the dispatch boundary. No GPU graph can be enqueued after RED is observed.
+            skip=stopping_||circuit_open()||cancelled_.count(w.request.id)||!PolicyGuard::AllowBatch(w.request.end-w.request.begin,qos_,idle_,w.request.allow_b8);
+        }
+        if(release)backend_->ReleaseWorkspace();
+        GpuCompletion c;c.staged.request=w.request;
+        if(skip){c.preempted=true;c.staged.status=BackendStatus::CANCELLED;}
+        else {
+            try{
+                if(w.request.device_generation!=owner_.generation())c.staged.status=BackendStatus::STALE_GENERATION;
+                else {
+                    if(backend_generation!=w.request.device_generation){if(!backend_->Reset(w.request.device_generation))throw std::runtime_error("GPU reset failed");backend_generation=w.request.device_generation;}
+                    c.staged=backend_->Execute(w.request);
+                }
+            }catch(...){c.staged.status=BackendStatus::SYNC_FAIL;}
+            if(c.staged.status==BackendStatus::SYNC_FAIL||c.staged.status==BackendStatus::TIMEOUT)failures_.fetch_add(1,std::memory_order_release);
+            else if(c.staged.status==BackendStatus::OK)failures_.store(0,std::memory_order_release);
+            bool cancelled=false;
+            {std::lock_guard<std::mutex> lock(mutex_);cancelled=stopping_||cancelled_.count(w.request.id);}
+            if(cancelled)c.staged.status=BackendStatus::CANCELLED;
+            if(c.staged.status==BackendStatus::OK&&c.staged.staging_visible) {
+                staged_seq_.fetch_add(1,std::memory_order_release);
+                // Release only publishes a CPU descriptor; backend Execute must have fenced the device.
+                c.commit=owner_.Commit(c.staged).get();
+            }
+        }
+        pool_.Release(w.lease); // transition Live -> Fenced while device reference is held
+        pool_.CompleteFence(w.lease);
+        {std::lock_guard<std::mutex> lock(mutex_);cancelled_.erase(w.request.id);}
+        w.completion->set_value(std::move(c));
+    }
+    try{backend_->Shutdown();}catch(...){/* shutdown cannot unwind the worker */}
+}
+} // namespace heteroloop
