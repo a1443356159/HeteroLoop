@@ -52,3 +52,11 @@ The detailed document lists T1–T6; T7/T8 name the additional router/replay hos
 | D9 full acceptance | Host build/tests and bridge compile record; device batches remain pending |
 
 Batch A still requires real HTP numerical/guard validation. Batch B still requires backend/transport/residency acceptance. Batch C still requires real E5.2 tool-wait comparisons. Batch D still requires matched-quality end-to-end free generation and foreground measurements. No device or remote/GPU run was performed as part of this work.
+
+## Parameterized ablations
+
+`PolicyConfig` now owns the V1 policy defaults, strict typed JSON loading and complete serialization. `RuntimeConfig.policy` connects it to runtime components; the replay CLI accepts every schema field as a hyphenated flag and supports `--config`. See [the independent design/paper audit](DESIGN_ABLATION_AUDIT.md) for the full traceability matrix and [the preset catalog](../configs/README.md) for controlled runs. The original B0–B5 feature table and 31 tests remain intact.
+
+Causal `closed_slot` and native `strict_slot` are distinct. Cross-backend numeric ancestry propagates through subsequent HTP computation until qualified native replay eliminates it. The default barrier retains native Strict; the calibrated GPU experiment requires explicit configuration and per-read evidence. Disabling monotonic scheduling never disables read/transaction validation.
+
+All policy values, including chunk/span sizes, guard/debt/hysteresis controls, four timing choices, read upgrades, resource thresholds, affinity/batch/epoch/utility controls, transport and graph caching, are logged before replay. Graph-cache removal rebuilds ggml graphs while retaining backend binary-cache behavior. Driver transfer and learned-gate integration remain subject to the deployment limits in the audit.

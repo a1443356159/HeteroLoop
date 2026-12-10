@@ -87,10 +87,14 @@ CommitStatus KvStore::CommitRecovery(const StagedResult & result, uint64_t gener
     }
     // Derive closure from authoritative provenance, never trust a backend's 'exact' flag.
     bool closure = true;
+    NumericClass numeric=result.numeric;
     unsigned oldest = kContextLimit, gap = 0;
     for (const auto & stamp : r.read_set) {
         const auto & s = state_.slots[stamp.position][stamp.round-1];
-        if (!strict_slot(s)) {
+        // Causal completeness and numeric ancestry are separate contracts. In particular,
+        // a closed GPU prefix stays causally closed without becoming native HTP state.
+        if(s.numeric==NumericClass::CROSS_BACKEND_FP16)numeric=NumericClass::CROSS_BACKEND_FP16;
+        if (!closed_slot(s)) {
             closure = false; oldest = std::min(oldest, std::min(stamp.position, s.oldest_approx));
             gap = std::max(gap, std::max(s.max_round_gap, stamp.round-s.materialized_from));
         }
@@ -107,7 +111,7 @@ CommitStatus KvStore::CommitRecovery(const StagedResult & result, uint64_t gener
     }
     for (const auto & s : result.slices) {
         auto & slot = state_.slots[s.position][s.round-1];
-        slot = {true, true, closure, s.round, result.numeric,
+        slot = {true, true, closure, s.round, numeric,
                 closure ? ApproxQualityClass::EXACT_PREFIX : ApproxQualityClass::BOUNDED_WINDOW,
                 seq, state_.prefix_epoch, oldest, gap};
     }

@@ -1,0 +1,5 @@
+{
+  "timing_policy": "periodic",
+  "barrier_mode_override": "fixed_lag",
+  "periodic_lag": 4
+}

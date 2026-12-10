@@ -3,6 +3,7 @@
 #include "runtime/session.h"
 #include "scheduler/coordinator.h"
 #include <optional>
+#include "telemetry/emitter.h"
 
 namespace heteroloop {
 struct RuntimeConfig {
@@ -11,6 +12,8 @@ struct RuntimeConfig {
     uint64_t mem_available=8*1024*MiB;
     bool allow_b8=false;
     FeatureFlags flags;
+    PolicyConfig policy;
+    TelemetryEmitter * telemetry=nullptr; // caller retains lifetime; full effective policy emitted at construction
 };
 // Coordinator calls are confined to the creating thread. There are exactly two device worker threads.
 class HeteroLoopRuntime {
@@ -29,11 +32,13 @@ public:
     unsigned pending_debt() const {return coordinator_.debt.pending_rounds();}
     size_t committed_steps() const {return session_->committed_steps();}
     QoS qos() const {return coordinator_.qos.tier();}
+    const PolicyConfig & policy() const {return config_.policy;}
 private:
     struct Checkpoint {HiddenLease lease;unsigned depth;size_t words;};
     struct Pending {uint64_t job;unsigned end;MemoryLease memory;std::future<GpuCompletion> future;};
     struct HtpPending {uint64_t job;unsigned begin,end;std::future<StagedResult> staged;std::optional<std::future<CommitStatus>> committed;};
     void CheckCoordinator() const;
+    static RuntimeConfig Normalize(RuntimeConfig);
     void PollCompletion(bool wait=false);
     void ReconcileDebt();
     bool Repair(unsigned begin,unsigned end,bool strict);
@@ -53,6 +58,6 @@ private:
     std::optional<Pending> pending_;
     std::optional<HtpPending> htp_pending_;
     std::string session_id_="default";
-    bool cancelled_=false,last_idle_=true;double now_=0;uint64_t next_job_=1000;
+    bool cancelled_=false,last_idle_=true,read_demand_=false,read_calibrated_=false,future_deep_=false;double now_=0,next_gpu_ms_=0;uint64_t next_job_=1000;
 };
 } // namespace heteroloop

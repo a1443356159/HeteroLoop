@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime/types.h"
+#include "runtime/policy.h"
 
 namespace heteroloop {
 struct ResourceSample {
@@ -10,9 +11,11 @@ struct ResourceSample {
 };
 class QoSMonitor {
 public:
+    explicit QoSMonitor(PolicyConfig p={}):policy_(std::move(p)){policy_.Validate();}
     QoS Update(const ResourceSample &);
     QoS tier() const {return tier_;}
 private:
+    PolicyConfig policy_;
     QoS tier_=QoS::GREEN;double recovery_since_=-1,last_time_=-1;QoS candidate_=QoS::GREEN;
 };
 } // namespace heteroloop

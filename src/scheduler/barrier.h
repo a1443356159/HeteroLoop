@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime/types.h"
+#include "runtime/policy.h"
 
 namespace heteroloop {
 enum class BarrierAction { Pass, Blocked, HtpCatchUp, StrictTimeout, Conflict };
@@ -12,7 +13,11 @@ struct ReadContract {
 struct BarrierDecision {BarrierAction action=BarrierAction::Blocked;unsigned first_gap=0,debt=0;};
 class DemandDrivenCausalBarrier {
 public:
+    explicit DemandDrivenCausalBarrier(PolicyConfig p={}):policy_(std::move(p)){policy_.Validate();}
+    ReadContract Effective(ReadContract) const;
     // Pure, nonblocking evaluation: the owner never waits for its own queued catch-up.
     BarrierDecision Check(const Snapshot &,const ReadContract &,double blocked_ms=0,double hard_deadline_ms=1000) const;
+private:
+    PolicyConfig policy_;
 };
 } // namespace heteroloop

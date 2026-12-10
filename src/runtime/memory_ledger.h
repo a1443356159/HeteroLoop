@@ -9,7 +9,7 @@ enum class LeaseState { Free, Live, Fenced };
 struct MemoryLease { uint64_t id = 0, bytes = 0; };
 class PhysicalMemoryLedger {
 public:
-    explicit PhysicalMemoryLedger(uint64_t available = 8*1024*MiB, uint64_t budget = 4*1024*MiB);
+    explicit PhysicalMemoryLedger(uint64_t available = 8*1024*MiB, uint64_t budget = 4*1024*MiB,uint64_t floor=1536*MiB);
     std::optional<MemoryLease> Reserve(const std::string & physical_id, uint64_t bytes);
     void Fence(MemoryLease);
     void Release(MemoryLease, bool device_complete);
@@ -23,7 +23,7 @@ private:
     struct Entry { uint64_t bytes; LeaseState state; std::string physical_id; };
     struct Physical {uint64_t bytes;unsigned references=0,fenced_references=0;};
     mutable std::mutex mutex_;
-    uint64_t available_, budget_, next_ = 1, reserved_ = 0, peak_ = 0;
+    uint64_t available_, budget_, floor_, next_ = 1, reserved_ = 0, peak_ = 0;
     std::map<uint64_t, Entry> entries_;
     std::map<std::string,Physical> physical_;
 };

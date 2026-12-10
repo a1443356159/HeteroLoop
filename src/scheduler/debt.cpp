@@ -9,11 +9,11 @@ uint64_t SpanDebtQueue::Register(unsigned p,unsigned c,unsigned t,uint64_t epoch
         if(j.current_depth==c&&j.target_depth==t&&j.policy==mode)return j.id;
         throw std::logic_error("overlapping debt");
     }
-    if(!jobs_.empty()) {
+    if(policy_.span_coalescing&&!jobs_.empty()) {
         auto & j=jobs_.back();
-        if(j.end==p&&j.end-j.begin<16&&j.current_depth==c&&j.target_depth==t&&j.prefix_epoch==epoch&&j.policy==mode&&
-           (j.state==DebtState::REGISTERED||j.state==DebtState::READY_COALESCED||j.state==DebtState::REUSE_DORMANT)&&j.deadline_ms==deadline) {
-            ++j.end;++j.revision;return j.id;
+        if(j.end==p&&j.end-j.begin<policy_.max_span_len&&j.current_depth==c&&j.target_depth==t&&j.prefix_epoch==epoch&&j.policy==mode&&
+           (j.state==DebtState::REGISTERED||j.state==DebtState::READY_COALESCED||j.state==DebtState::REUSE_DORMANT)) {
+            ++j.end;j.deadline_ms=std::min(j.deadline_ms,deadline);++j.revision;return j.id;
         }
     }
     jobs_.push_back({next_++,1,epoch,p,p+1,c,t,mode,deadline,now,1,DebtState::REGISTERED});return jobs_.back().id;
@@ -34,7 +34,7 @@ void SpanDebtQueue::Transition(uint64_t id,DebtState n) {
     j.state=n;++j.revision;
 }
 void SpanDebtQueue::SetDemand(bool deep){for(auto & j:jobs_) {
-    if(deep&&(j.state==DebtState::REUSE_DORMANT||j.state==DebtState::REGISTERED||j.state==DebtState::COMPLETED_APPROX)){j.state=DebtState::READY_COALESCED;++j.revision;}
+    if(deep&&(j.state==DebtState::REUSE_DORMANT||j.state==DebtState::REGISTERED||(j.state==DebtState::COMPLETED_APPROX&&j.policy==ReadMode::STRICT_RECOVERY))){j.state=DebtState::READY_COALESCED;++j.revision;}
     if(!deep&&(j.state==DebtState::REGISTERED||j.state==DebtState::READY_COALESCED)){j.state=DebtState::REUSE_DORMANT;++j.revision;}
 }}
 void SpanDebtQueue::InvalidatePrefix(uint64_t epoch){for(auto & j:jobs_)if(j.prefix_epoch!=epoch){j.state=DebtState::CANCELLED_REUSED;++j.revision;}}
@@ -48,10 +48,10 @@ std::optional<RecoveryJob> SpanDebtQueue::Next(unsigned frontier,double now) con
     std::optional<RecoveryJob> best;double score=-std::numeric_limits<double>::infinity();
     for(const auto & j:jobs_) {
         if(j.state!=DebtState::READY_COALESCED)continue;
-        if(j.policy==ReadMode::STRICT_RECOVERY&&j.begin>frontier)continue;
+        if(policy_.monotonic_closure&&j.policy==ReadMode::STRICT_RECOVERY&&j.begin>frontier)continue;
         const double value=(now>=j.deadline_ms?1e6:0)+j.priority*1000+j.expected_gain*10+(now-j.created_ms)*0.1-j.deadline_ms;
-        const bool strict=j.policy==ReadMode::STRICT_RECOVERY;
-        const bool previous_strict=best&&best->policy==ReadMode::STRICT_RECOVERY;
+        const bool strict=policy_.monotonic_closure&&j.policy==ReadMode::STRICT_RECOVERY;
+        const bool previous_strict=policy_.monotonic_closure&&best&&best->policy==ReadMode::STRICT_RECOVERY;
         if(!best||(strict&&!previous_strict)||(strict&&previous_strict&&(j.begin<best->begin||(j.begin==best->begin&&value>score)))||(!strict&&!previous_strict&&value>score)){best=j;score=value;}
     }return best;
 }

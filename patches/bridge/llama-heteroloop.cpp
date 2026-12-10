@@ -224,7 +224,8 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
             if(!plane_ok(planes[q*L+l],unsigned(padded)))return GGML_STATUS_FAILED;
         const std::string key=cache_key(model,planes,r);
         CachedGraph * g=nullptr;
-        {
+        std::unique_ptr<CachedGraph> transient;
+        if(r.graph_cache_enabled) {
             std::lock_guard<std::mutex> lock(cache_mutex);
             auto & bcache=graph_caches[backend];
             auto it=bcache.find(key);
@@ -283,10 +284,11 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
                 if(gw&&gb){built->t_gate=ggml_sigmoid(c,ggml_add(c,ggml_mul_mat(c,gw,r1_hidden),gb));built->mark_output(built->t_gate);}
             }
             if(!built->allocate(backend))return GGML_STATUS_ALLOC_FAILED;
-            std::lock_guard<std::mutex> lock(cache_mutex);
-            auto [it,inserted]=graph_caches[backend].emplace(key,std::move(built));
-            (void)inserted;
-            g=it->second.get();
+            if(r.graph_cache_enabled) {
+                std::lock_guard<std::mutex> lock(cache_mutex);
+                auto [it,inserted]=graph_caches[backend].emplace(key,std::move(built));
+                (void)inserted;g=it->second.get();
+            } else {transient=std::move(built);g=transient.get();}
         }
         if(resume)ggml_backend_tensor_set(g->t_hidden_in,r.hidden.data(),0,r.hidden.size()*sizeof(float));
         else ggml_backend_tensor_set(g->t_tokens,r.tokens.data(),0,r.tokens.size()*sizeof(llama_token));

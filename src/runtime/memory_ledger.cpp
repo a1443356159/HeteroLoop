@@ -2,7 +2,7 @@
 #include <algorithm>
 
 namespace heteroloop {
-PhysicalMemoryLedger::PhysicalMemoryLedger(uint64_t a, uint64_t b) : available_(a), budget_(b) {}
+PhysicalMemoryLedger::PhysicalMemoryLedger(uint64_t a, uint64_t b,uint64_t floor) : available_(a), budget_(b),floor_(floor) {}
 std::optional<MemoryLease> PhysicalMemoryLedger::Reserve(const std::string & key, uint64_t n) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!n || key.empty()) return {};
@@ -12,7 +12,7 @@ std::optional<MemoryLease> PhysicalMemoryLedger::Reserve(const std::string & key
         const auto id=next_++;entries_.emplace(id,Entry{n,LeaseState::Live,key});
         ++physical->second.references;return MemoryLease{id,n};
     }
-    if (n > budget_ || reserved_ > budget_-n || available_ < safety_floor || n > available_-safety_floor || reserved_ > available_-safety_floor-n) return {};
+    if (n > budget_ || reserved_ > budget_-n || available_ < floor_ || n > available_-floor_ || reserved_ > available_-floor_-n) return {};
     const auto id = next_++; entries_.emplace(id,Entry{n,LeaseState::Live,key});physical_.emplace(key,Physical{n,1,0});
     reserved_ += n; peak_ = std::max(peak_,reserved_); return MemoryLease{id,n};
 }
@@ -33,7 +33,7 @@ void PhysicalMemoryLedger::Release(MemoryLease l, bool complete) {
 void PhysicalMemoryLedger::SetAvailable(uint64_t n) { std::lock_guard<std::mutex> lock(mutex_); available_ = n; }
 uint64_t PhysicalMemoryLedger::reserved() const { std::lock_guard<std::mutex> lock(mutex_); return reserved_; }
 uint64_t PhysicalMemoryLedger::peak() const { std::lock_guard<std::mutex> lock(mutex_); return peak_; }
-bool PhysicalMemoryLedger::urgent() const { std::lock_guard<std::mutex> lock(mutex_); return available_ < safety_floor || reserved_ > available_-safety_floor; }
+bool PhysicalMemoryLedger::urgent() const { std::lock_guard<std::mutex> lock(mutex_); return available_ < floor_ || reserved_ > available_-floor_; }
 uint64_t PhysicalMemoryLedger::KVBytes(unsigned l,unsigned h,unsigned k,unsigned v) {
     if (!l || l > kContextLimit || !h || h > 128 || !k || k > 1024 || !v || v > 1024) throw std::invalid_argument("model KV geometry");
     return uint64_t(l)*4*24*h*(k+v)*2;

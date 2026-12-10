@@ -1,0 +1,4 @@
+{
+  "max_gpu_batch": 8,
+  "allow_b8": true
+}

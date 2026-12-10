@@ -2,8 +2,14 @@
 #include <atomic>
 
 namespace heteroloop {
-TransportMode AsymmetricTransport::Select(TransferDirection d,size_t n,bool verified) {
-    return d==TransferDirection::HTP_TO_GPU_PREFIX_MIRROR && n>=2*MiB && verified ? TransportMode::DMABUF_ZERO_COPY : TransportMode::STAGING_COPY;
+TransportMode AsymmetricTransport::Select(TransferDirection d,size_t n,bool verified,const PolicyConfig & p) {
+    if(p.transport_policy=="staging_only")return TransportMode::STAGING_COPY;
+    if(p.transport_policy=="dmabuf_only") {
+        if(!verified)throw std::runtime_error("dmabuf_only requires verified DMA-BUF support");
+        return TransportMode::DMABUF_ZERO_COPY;
+    }
+    if(p.transport_policy!="asymmetric")throw std::invalid_argument("unknown transport policy");
+    return d==TransferDirection::HTP_TO_GPU_PREFIX_MIRROR && n>=p.dmabuf_threshold_bytes && verified ? TransportMode::DMABUF_ZERO_COPY : TransportMode::STAGING_COPY;
 }
 bool AsymmetricTransport::PublishVisible(StagedResult & r,const std::function<bool()> & fence) {
     if(!fence()) { r.staging_visible=false; r.status=BackendStatus::SYNC_FAIL; return false; }

@@ -8,9 +8,17 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
     LlamaCppHooks h;h.initialize=[binding,factory]{*binding=factory();if(!llama_hl_bind_owner(binding->backend))throw std::runtime_error("llama backend ownership");};
     h.run=[binding](const GraphRequest & r){
         StagedResult x;x.request=r;
+        PolicyConfig policy;policy.transport_policy=r.transport_policy;policy.dmabuf_threshold_bytes=r.dmabuf_threshold_bytes;
+        auto transfer=[&](TransferDirection direction,size_t bytes){
+            const auto mode=AsymmetricTransport::Select(direction,bytes,binding->verified_dmabuf,policy);
+            if(binding->transfer)return binding->transfer(direction,mode,r);
+            return policy.transport_policy=="asymmetric"; // legacy import_snapshot owns the default transport
+        };
+        if(!transfer(TransferDirection::HTP_TO_GPU_PREFIX_MIRROR,size_t(r.begin)*4*24*4096*2)){x.status=BackendStatus::UNAVAILABLE;return x;}
         if(!binding->model||!binding->backend||!binding->import_snapshot||!binding->import_snapshot(r)){x.status=BackendStatus::INVALID;return x;}
         llama_hl_request q;q.begin=r.begin;q.batch=r.end-r.begin;q.r_begin=r.r_begin;q.r_end=r.r_end;
         q.skip_tok_embd=r.skip_tok_embd;q.skip_lm_head=r.skip_lm_head;q.export_features=r.export_features;
+        q.graph_cache_enabled=r.graph_cache_enabled&&binding->graph_cache_enabled;
         q.tokens=r.tokens;q.hidden=r.hidden;
         const auto start=std::chrono::steady_clock::now();
         llama_hl_result y;
@@ -20,6 +28,7 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         x.hidden=std::move(y.hidden);x.logits=std::move(y.logits);
         x.features={r.begin,1,y.entropy,y.margin,y.exit_gate_prob,y.far_attention_mass,r.export_features,false,false};
         for(auto & s:y.slices)x.slices.push_back({s.position,s.round,std::move(s.data)});
+        if(!transfer(TransferDirection::GPU_TO_HTP_WRITEBACK,size_t(r.end-r.begin)*(r.r_end-r.r_begin)*24*4096*2)){x.status=BackendStatus::SYNC_FAIL;return x;}
         // llama_hl_run synchronizes before tensor readback and return.
         x.staging_visible=true;return x;
     };

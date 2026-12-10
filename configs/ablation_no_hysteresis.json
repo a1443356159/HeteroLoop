@@ -1,0 +1,5 @@
+{
+  "adaptive_depth": true,
+  "hysteresis_calm_window": 0,
+  "hysteresis_danger_lock": 0
+}

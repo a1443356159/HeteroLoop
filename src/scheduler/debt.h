@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime/types.h"
+#include "runtime/policy.h"
 #include <optional>
 
 namespace heteroloop {
@@ -14,6 +15,7 @@ struct RecoveryJob {
 };
 class SpanDebtQueue {
 public:
+    explicit SpanDebtQueue(PolicyConfig p={}):policy_(std::move(p)){policy_.Validate();}
     uint64_t Register(unsigned pos,unsigned completed,unsigned target,uint64_t epoch,ReadMode policy,double now,double deadline);
     void SetDemand(bool deep);
     void RequireStrict();
@@ -25,6 +27,7 @@ public:
     void Advance(uint64_t id,unsigned end,bool exact);
     unsigned pending_rounds() const;
 private:
+    PolicyConfig policy_;
     RecoveryJob & Find(uint64_t id);
     uint64_t next_=1;std::vector<RecoveryJob> jobs_;
 };

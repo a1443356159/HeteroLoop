@@ -25,6 +25,17 @@ StagedResult MockBackend::Execute(const GraphRequest & r) {
     if(fault==MockFault::PrefixMutation)++x.request.snapshot.prefix_epoch;
     if(fault==MockFault::EarlyToolReturn)x.status=BackendStatus::CANCELLED;
     const unsigned b=r.end-r.begin;
+    const auto key=std::to_string((r.end+31)/32)+":"+std::to_string(b)+":"+std::to_string(r.r_begin)+":"+std::to_string(r.r_end)+":"+std::to_string(r.export_features);
+    if(r.graph_cache_enabled&&graphs_.count(key))++probe_->graph_hits;
+    else {++probe_->graph_builds;if(r.graph_cache_enabled)graphs_.insert(key);}
+    if(gpu_) {
+        PolicyConfig transport;transport.transport_policy=r.transport_policy;transport.dmabuf_threshold_bytes=r.dmabuf_threshold_bytes;
+        for(auto direction:{TransferDirection::HTP_TO_GPU_PREFIX_MIRROR,TransferDirection::GPU_TO_HTP_WRITEBACK}) {
+            const size_t bytes=direction==TransferDirection::HTP_TO_GPU_PREFIX_MIRROR?size_t(r.begin)*24*4*width_*2:size_t(b)*(r.r_end-r.r_begin)*24*width_*2;
+            if(AsymmetricTransport::Select(direction,bytes,true,transport)==TransportMode::DMABUF_ZERO_COPY)++probe_->dmabuf_transfers;
+            else ++probe_->staging_transfers;
+        }
+    }
     x.elapsed_ms=(gpu_?profile_.GpuBatch(r.snapshot.length,b):profile_.HtpRound(r.snapshot.length)*b)*(r.r_end-r.r_begin);
     if(gpu_)x.elapsed_ms+=profile_.staging_ms();
     for(unsigned p=r.begin;p<r.end;++p) {
@@ -43,7 +54,7 @@ StagedResult MockBackend::Execute(const GraphRequest & r) {
     AsymmetricTransport::PublishVisible(x,[fault]{return fault!=MockFault::EarlyVisibility;});
     return x;
 }
-bool MockBackend::Reset(uint64_t g){AssertOwner();generation_=g;return true;}
-void MockBackend::ReleaseWorkspace(){AssertOwner();++probe_->workspace_releases;}
+bool MockBackend::Reset(uint64_t g){AssertOwner();generation_=g;graphs_.clear();return true;}
+void MockBackend::ReleaseWorkspace(){AssertOwner();graphs_.clear();++probe_->workspace_releases;}
 void MockBackend::Shutdown(){AssertOwner();}
 } // namespace heteroloop

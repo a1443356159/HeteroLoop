@@ -1,0 +1,33 @@
+{
+  "baseline_commit": "26719e6f8e3b99f17b16fc92e042f52ac7c87f34",
+  "references": [
+    {
+      "path": "HeteroLoop/docs/HeteroLoop_V1_Detailed_Design.md",
+      "sha256": "b3e4c6e2b1e3177655d98caf59088da134d6e3e30d3d54b3b44eb783977e09d1"
+    },
+    {
+      "path": "HeteroLoop/docs/HETEROLOOP_V1_SYSTEM_DESIGN.md",
+      "sha256": "aee22a2a93234f6348923bd24c9666ce0e5afae3e1ab4606f6e4a5bf822aa19c"
+    },
+    {
+      "path": "HeteroLoop/docs/figures/heteroloop_method_overview.svg",
+      "sha256": "4646975f6c91f78e115a8a591ef04537a06dd642bc88ed3148db06d78a8839c6"
+    },
+    {
+      "path": "loop-transformer 端侧规划/paper_heteroloop/sections/01_introduction.tex",
+      "sha256": "207ca8e3678c6ad4719e613ffba6ca7b504353c071973ae8c9941b40a562a12e"
+    },
+    {
+      "path": "loop-transformer 端侧规划/paper_heteroloop/sections/03_method.tex",
+      "sha256": "027586c25c7923fdd0c46e767492b0a91ab6087760520b9e77bdbf3666b1d289"
+    },
+    {
+      "path": "loop-transformer 端侧规划/paper_heteroloop/sections/04_evaluation_plan.tex",
+      "sha256": "13a1f3986445673c80c84047cc40a7fe1cd694439d6871b7c27dd7d1840465b8"
+    },
+    {
+      "path": "loop-transformer 端侧规划/HETEROLOOP_BOARD.md",
+      "sha256": "f8e03fa5939075f6af0fe2cf51d7af505155ff2aabf2225ea1ebccf0d785daca"
+    }
+  ]
+}

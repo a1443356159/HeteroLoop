@@ -1,7 +1,9 @@
 #include "runtime/adreno_worker.h"
+#include <chrono>
 
 namespace heteroloop {
-AdrenoWorker::AdrenoWorker(std::unique_ptr<ExecutionBackend> b,HtpOwner & h,HiddenStatePool & p,size_t c):backend_(std::move(b)),owner_(h),pool_(p),capacity_(c) {
+AdrenoWorker::AdrenoWorker(std::unique_ptr<ExecutionBackend> b,HtpOwner & h,HiddenStatePool & p,size_t c,PolicyConfig policy):backend_(std::move(b)),owner_(h),pool_(p),capacity_(c),policy_(std::move(policy)) {
+    policy_.Validate();
     if(!backend_||!c)throw std::invalid_argument("GPU worker configuration");
     auto started=startup_.get_future();
     thread_=std::thread([this]{Run();});
@@ -20,6 +22,7 @@ void AdrenoWorker::Run() {
     try{backend_->BindOwner(std::this_thread::get_id());if(!backend_->Reset(owner_.generation()))throw std::runtime_error("GPU initialization failed");startup_.set_value();}
     catch(...){startup_.set_exception(std::current_exception());return;}
     uint64_t backend_generation=owner_.generation();
+    auto last_completion=std::chrono::steady_clock::time_point::min();
     for(;;) {
         Work w;bool release=false,skip=false,stop=false;
         {
@@ -27,8 +30,12 @@ void AdrenoWorker::Run() {
             release=release_pending_;release_pending_=false;stop=stopping_;
             if(queue_.empty()) {lock.unlock();if(release)backend_->ReleaseWorkspace();if(stop)break;continue;}
             w=std::move(queue_.front());queue_.pop_front();
+            if(qos_==QoS::YELLOW&&policy_.resource_admission&&last_completion!=std::chrono::steady_clock::time_point::min()) {
+                const auto ready=last_completion+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double,std::milli>(policy_.yellow_batch_gap_ms));
+                cv_.wait_until(lock,ready,[&]{return stopping_||qos_>=QoS::RED||cancelled_.count(w.request.id);});
+            }
             // This is the dispatch boundary. No GPU graph can be enqueued after RED is observed.
-            skip=stopping_||circuit_open()||cancelled_.count(w.request.id)||!PolicyGuard::AllowBatch(w.request.end-w.request.begin,qos_,idle_,w.request.allow_b8);
+            skip=stopping_||circuit_open()||cancelled_.count(w.request.id)||w.request.end-w.request.begin>policy_.max_gpu_batch||!PolicyGuard::AllowBatch(w.request.end-w.request.begin,qos_,idle_,w.request.allow_b8);
         }
         if(release)backend_->ReleaseWorkspace();
         GpuCompletion c;c.staged.request=w.request;
@@ -54,6 +61,7 @@ void AdrenoWorker::Run() {
         }
         pool_.Release(w.lease); // transition Live -> Fenced while device reference is held
         pool_.CompleteFence(w.lease);
+        last_completion=std::chrono::steady_clock::now();
         {std::lock_guard<std::mutex> lock(mutex_);cancelled_.erase(w.request.id);}
         w.completion->set_value(std::move(c));
     }

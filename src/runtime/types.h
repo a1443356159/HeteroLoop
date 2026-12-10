@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "runtime/policy.h"
 
 namespace heteroloop {
 constexpr unsigned kRounds = 4, kPhysicalLayers = 24, kContextLimit = 2048;
@@ -47,11 +48,17 @@ struct GraphRequest {
     unsigned begin = 0, end = 1, r_begin = 0, r_end = 4;
     bool recovery = false, skip_tok_embd = false, skip_lm_head = false, export_hidden = true, export_features = false;
     bool idle_evidence = false, allow_b8 = false;
+    bool graph_cache_enabled = true;
+    std::string transport_policy = "asymmetric";
+    size_t dmabuf_threshold_bytes = 2*1024*1024;
     std::vector<int32_t> tokens;
     std::vector<float> hidden;
     Snapshot snapshot;
     std::vector<ReadStamp> read_set, target_set;
 };
+inline void ConfigureGraph(GraphRequest & r,const PolicyConfig & p) {
+    r.graph_cache_enabled=p.graph_cache_enabled;r.transport_policy=p.transport_policy;r.dmabuf_threshold_bytes=p.dmabuf_threshold_bytes;
+}
 struct KVSlice {
     unsigned position = 0, round = 1;
     // FP16 payload, [physical layer][K/V][channel]. Host mock uses a reduced width.
@@ -79,8 +86,10 @@ inline void validate_graph(const GraphRequest & r, bool gpu = false) {
         throw std::invalid_argument("decode requires token inputs and an output head");
     }
 }
+inline bool closed_slot(const Slot & s) {
+    return s.valid && s.computed && s.exact_dependency && s.quality == ApproxQualityClass::EXACT_PREFIX;
+}
 inline bool strict_slot(const Slot & s) {
-    return s.valid && s.computed && s.exact_dependency && s.quality == ApproxQualityClass::EXACT_PREFIX &&
-           s.numeric == NumericClass::HTP_REFERENCE;
+    return closed_slot(s)&&s.numeric==NumericClass::HTP_REFERENCE;
 }
 } // namespace heteroloop

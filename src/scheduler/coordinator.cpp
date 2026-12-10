@@ -10,7 +10,9 @@ FeatureFlags FeatureFlags::Ablation(unsigned b){
     f.demand_admission=b==3||b==5;f.resource_admission=b==4||b==5;f.htp_full=b==0;f.hetero_repair=b>=2;return f;
 }
 ExitDecision Coordinator::PlanStep(const RouterInput & in){
-    if(flags_.htp_full||!flags_.adaptive_depth)return {4,4,false,in.stage!=AgentStage::TOOL_WAIT};
+    if(flags_.htp_full)return {4,4,false,in.stage!=AgentStage::TOOL_WAIT};
+    if(policy_.fixed_output_depth)return {policy_.fixed_output_depth,4,false,in.stage!=AgentStage::TOOL_WAIT};
+    if(!flags_.adaptive_depth)return {4,4,false,in.stage!=AgentStage::TOOL_WAIT};
     return router_.Decide(in);
 }
 Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext & c) const {
@@ -20,7 +22,8 @@ Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext
     if(c.qos==QoS::RED)return c.strict||c.tool_wait?Admission{Affinity::HTP_REPAIR,1,0}:Admission{};
     const unsigned query_len=std::min(kContextLimit,std::max({c.context_length,j.end,1u}));
     // Strict always uses HTP_REFERENCE; GPU closure cannot upgrade its numeric provenance.
-    if(c.strict||!flags_.hetero_repair)return {Affinity::HTP_REPAIR,1,j.expected_gain-profile_.HtpRound(query_len)};
+    const bool gpu_strict=c.strict&&c.calibrated_strict&&policy_.allow_calibrated_gpu_strict;
+    if((c.strict&&!gpu_strict)||!flags_.hetero_repair)return {Affinity::HTP_REPAIR,1,j.expected_gain-profile_.HtpRound(query_len)};
     Admission best;best.utility=-std::numeric_limits<double>::infinity();
     bool found=false;
     const std::string b8_key=std::string("gpu_B8_per_token_L")+(query_len<=512?"512":"2048");
@@ -30,22 +33,25 @@ Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext
         const double rounds=j.target_depth-j.current_depth;
         const double htp=profile_.HtpRound(query_len)*b*rounds;
         for(auto a:{Affinity::GPU_BACKFILL,Affinity::HTP_REPAIR}) {
+            if((a==Affinity::GPU_BACKFILL&&policy_.affinity_mode=="htp_only")||(a==Affinity::HTP_REPAIR&&policy_.affinity_mode=="gpu_only"))continue;
             if(a==Affinity::GPU_BACKFILL) {
-                if(!PolicyGuard::AllowBatch(b,c.qos,c.idle,c.allow_b8))continue;
+                // Legacy callers explicitly admitting B8 keep their contract.
+                const unsigned cap=legacy_batch_override_&&c.allow_b8&&policy_.max_gpu_batch==4?8:policy_.max_gpu_batch;
+                if(b>cap||!PolicyGuard::AllowBatch(b,c.qos,c.idle,c.allow_b8||policy_.allow_b8))continue;
                 if(b==8&&!has_b8_profile)continue;
             } else if(b>4) {
                 continue;
             }
             const double cost=a==Affinity::GPU_BACKFILL?(profile_.GpuBatch(query_len,b)*rounds+profile_.staging_ms()):htp;
             const double exposed=std::max(0.0,cost-c.remaining_window_ms);
-            const double fg=flags_.resource_admission&&c.qos==QoS::YELLOW?(a==Affinity::GPU_BACKFILL?b*10.0:b*2.0):0;
+            const double fg=flags_.resource_admission&&c.qos==QoS::YELLOW?(a==Affinity::GPU_BACKFILL?b*policy_.yellow_gpu_penalty:b*policy_.yellow_htp_penalty):0;
             const double busy=a==Affinity::HTP_REPAIR&&c.htp_busy?cost:0;
-            const double u=j.expected_gain*b-exposed*0.1-cost/(b*10)-fg-busy;
+            const double u=j.expected_gain*b-exposed*policy_.utility_stall_weight-cost/(b*policy_.utility_cost_scale)-fg-busy;
             if(!found||u>best.utility){best={a,b,u};found=true;}
         }
     }
     if(!found)return {Affinity::DEFER_HOLD,1,0};
     return best;
 }
-bool Coordinator::EpochDue(double t,bool event){if(t<last_epoch_)throw std::invalid_argument("epoch clock");if(event||t-last_epoch_>=20){last_epoch_=t;return true;}return false;}
+bool Coordinator::EpochDue(double t,bool event){if(t<last_epoch_)throw std::invalid_argument("epoch clock");if(event||t-last_epoch_>=policy_.epoch_ms){last_epoch_=t;return true;}return false;}
 } // namespace heteroloop

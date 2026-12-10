@@ -1,0 +1,4 @@
+{
+  "timing_policy": "periodic",
+  "periodic_lag": 4
+}

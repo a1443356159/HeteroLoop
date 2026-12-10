@@ -16,6 +16,7 @@ struct llama_hl_plane {
 struct llama_hl_request {
     unsigned begin=0,batch=1,r_begin=0,r_end=4;
     bool skip_tok_embd=false,skip_lm_head=false,export_features=false;
+    bool graph_cache_enabled=true;
     std::vector<llama_token> tokens;
     // Normalized Ouro loop boundary, [batch,2048] float32 transfer representation.
     std::vector<float> hidden;

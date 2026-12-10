@@ -8,7 +8,7 @@ namespace heteroloop {
 struct GpuCompletion { StagedResult staged; CommitStatus commit=CommitStatus::Cancelled; bool preempted=false; };
 class AdrenoWorker {
 public:
-    AdrenoWorker(std::unique_ptr<ExecutionBackend>,HtpOwner &,HiddenStatePool &,size_t capacity=8);
+    AdrenoWorker(std::unique_ptr<ExecutionBackend>,HtpOwner &,HiddenStatePool &,size_t capacity=8,PolicyConfig policy={});
     ~AdrenoWorker();
     std::future<GpuCompletion> Submit(GraphRequest,HiddenLease);
     void SetQoS(QoS,bool idle=false);
@@ -20,6 +20,7 @@ private:
     void Run();
     std::unique_ptr<ExecutionBackend> backend_;
     HtpOwner & owner_;HiddenStatePool & pool_;size_t capacity_;
+    PolicyConfig policy_;
     std::mutex mutex_;std::condition_variable cv_;
     std::deque<Work> queue_;std::set<uint64_t> cancelled_;
     QoS qos_=QoS::GREEN;bool idle_=true,stopping_=false,release_pending_=false;

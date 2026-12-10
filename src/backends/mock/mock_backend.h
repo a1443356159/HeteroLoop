@@ -5,6 +5,7 @@
 #include <functional>
 #include <mutex>
 #include <memory>
+#include <set>
 
 namespace heteroloop {
 enum class MockFault { None, SyncFail, Timeout, StaleGeneration, PrefixMutation, EarlyToolReturn, EarlyVisibility };
@@ -13,6 +14,7 @@ struct MockProbe {
     std::vector<uint64_t> order;
     std::vector<std::thread::id> threads;
     std::atomic<unsigned> active{0}, max_active{0}, workspace_releases{0};
+    std::atomic<unsigned> graph_builds{0},graph_hits{0},dmabuf_transfers{0},staging_transfers{0};
     std::atomic<MockFault> next_fault{MockFault::None};
     std::atomic<unsigned> wall_delay_ms{0};
     std::function<void()> on_execute;
@@ -32,6 +34,7 @@ private:
     void AssertOwner() const;
     Profile profile_;bool gpu_;std::shared_ptr<MockProbe> probe_;unsigned width_;
     std::thread::id owner_{};uint64_t generation_=1;
+    std::set<std::string> graphs_;
 };
 class MockHTPBackend final : public MockBackend {
 public: MockHTPBackend(Profile p,std::shared_ptr<MockProbe> s,unsigned w=4):MockBackend(std::move(p),false,std::move(s),w){}

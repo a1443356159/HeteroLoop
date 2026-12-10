@@ -1,8 +1,15 @@
 {
   "status": "PASS",
   "mode": "host compile-only; no model/device execution",
+  "warning_flags": [
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Werror"
+  ],
+  "graph_cache_toggle": "compiled cached and transient request paths; execution not validated",
   "translation_units": 3,
-  "patch_lines": 539,
+  "patch_lines": 542,
   "reference_files_sha256": {
     "src/llama-arch.h": "3c276f5a2429a9094007ba0d36752b21a04db8f6f85fef23ba47b58402194c64",
     "src/llama-arch.cpp": "e1f7d8657786d7ca69b669d9fe107295d03454107267a1dac2f2471ff6ac9712",

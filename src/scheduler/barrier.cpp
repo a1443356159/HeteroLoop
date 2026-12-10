@@ -2,15 +2,27 @@
 #include <algorithm>
 
 namespace heteroloop {
-BarrierDecision DemandDrivenCausalBarrier::Check(const Snapshot & s,const ReadContract & c,double wait,double hard) const {
+ReadContract DemandDrivenCausalBarrier::Effective(ReadContract c) const {
+    if(policy_.barrier_mode_override=="strict")c.mode=ReadMode::STRICT_RECOVERY;
+    else if(policy_.barrier_mode_override=="bounded"||policy_.barrier_mode_override=="fixed_lag")c.mode=ReadMode::BOUNDED_APPROX;
+    else if(policy_.barrier_mode_override=="best_available")c.mode=ReadMode::BEST_AVAILABLE;
+    // Explicit call-site bounds still work with the V1 default policy.
+    if(c.slack==4)c.slack=policy_.bounded_slack;
+    if(c.max_debt==16)c.max_debt=policy_.bounded_max_debt;
+    if(policy_.barrier_mode_override=="fixed_lag")c.slack=policy_.periodic_lag;
+    return c;
+}
+BarrierDecision DemandDrivenCausalBarrier::Check(const Snapshot & s,const ReadContract & requested,double wait,double hard) const {
+    const auto c=Effective(requested);
     if(!c.round||c.round>4||c.end>s.length||s.prefix_epoch!=c.prefix_epoch||s.commit_seq<c.min_commit_seq)return {BarrierAction::Conflict,0,0};
     if(c.mode!=ReadMode::STRICT_RECOVERY&&!c.low_risk_calibrated)return {BarrierAction::Blocked,0,0};
     unsigned first=c.end,debt=0;bool ok=c.hidden_reference||c.mode!=ReadMode::STRICT_RECOVERY;
-    const unsigned window=std::min(c.slack,4u),old_end=c.end>window?c.end-window:0;
+    const unsigned window=c.slack,old_end=c.end>window?c.end-window:0;
     for(unsigned p=0;p<c.end;++p)for(unsigned q=1;q<=c.round;++q) {
         const auto & slot=s.slots[p][q-1];
         bool valid=slot.valid&&slot.epoch==c.prefix_epoch;
-        if(c.mode==ReadMode::STRICT_RECOVERY)valid=valid&&strict_slot(slot);
+        if(c.mode==ReadMode::STRICT_RECOVERY)valid=valid&&(strict_slot(slot)||
+            (policy_.allow_calibrated_gpu_strict&&c.low_risk_calibrated&&c.allow_cross_backend&&closed_slot(slot)));
         else if(c.mode==ReadMode::BOUNDED_APPROX) {
             valid=valid&&(c.allow_cross_backend||slot.numeric==NumericClass::HTP_REFERENCE);
             if(!strict_slot(slot)) {
@@ -23,7 +35,7 @@ BarrierDecision DemandDrivenCausalBarrier::Check(const Snapshot & s,const ReadCo
     if(c.mode==ReadMode::BOUNDED_APPROX&&debt>c.max_debt)ok=false;
     if(ok)return {BarrierAction::Pass,c.end,debt};
     if(wait>=hard)return {BarrierAction::StrictTimeout,first,debt};
-    if((c.mode==ReadMode::STRICT_RECOVERY&&wait>=120)||(c.mode==ReadMode::BOUNDED_APPROX&&wait>=40))return {BarrierAction::HtpCatchUp,first,debt};
+    if((c.mode==ReadMode::STRICT_RECOVERY&&wait>=policy_.strict_escalation_ms)||(c.mode==ReadMode::BOUNDED_APPROX&&wait>=policy_.bounded_escalation_ms))return {BarrierAction::HtpCatchUp,first,debt};
     return {BarrierAction::Blocked,first,debt};
 }
 } // namespace heteroloop

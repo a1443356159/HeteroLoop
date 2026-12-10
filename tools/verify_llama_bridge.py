@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(prefix="bridge-check-", dir=root / "build") as 
     subprocess.run(["git", "-C", str(fixture), "apply", str(patch)], check=True)
     includes = [fixture / "include", fixture / "src/models", root / "src",
                 reference / "include", reference / "src", reference / "ggml/include"]
-    common = [args.compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-fsyntax-only"]
+    common = [args.compiler, "-std=c++17", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-fsyntax-only"]
     for include in includes:
         common += ["-I", str(include)]
     for source in [fixture / "src/llama-heteroloop.cpp", fixture / "src/models/heteroloop-ouro.cpp",
@@ -41,7 +41,10 @@ with tempfile.TemporaryDirectory(prefix="bridge-check-", dir=root / "build") as 
                          ("heteroloop-ouro.cpp", "src/models/heteroloop-ouro.cpp")]:
         assert (root / "patches/bridge" / name).read_text(encoding="utf-8") == (fixture / target).read_text(encoding="utf-8")
 result = {"status": "PASS", "mode": "host compile-only; no model/device execution",
+          "warning_flags": ["-Wall", "-Wextra", "-Wpedantic", "-Werror"],
+          "graph_cache_toggle": "compiled cached and transient request paths; execution not validated",
           "translation_units": 3, "patch_lines": len(patch.read_text(encoding="utf-8").splitlines()),
           "reference_files_sha256": hashes}
 (root / "build/llama_bridge_verification.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+(root / "docs/LLAMA_BRIDGE_VERIFICATION.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
 print("Patch applies; Ouro loader, ggml graph bridge and device adapter compile with actual fork headers: PASS")

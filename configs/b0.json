@@ -1,0 +1,8 @@
+{
+  "adaptive_depth": false,
+  "demand_admission": false,
+  "resource_admission": false,
+  "hetero_repair": false,
+  "htp_full": true,
+  "profile_only": false
+}

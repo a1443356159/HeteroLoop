@@ -45,7 +45,8 @@ void owner_test(){
 void ordering_test(){
     Rig r;std::vector<std::thread> producers;std::mutex m;std::vector<std::future<StagedResult>> fs;
     for(unsigned t=0;t<4;++t)producers.emplace_back([&,t]{for(unsigned i=0;i<6;++i){GraphRequest q;q.id=t*100+i;q.tokens={1};auto f=r.owner.Submit(r.kv.Freeze(q));std::lock_guard<std::mutex> lock(m);fs.push_back(std::move(f));}});
-    for(auto & t:producers)t.join();for(auto & f:fs)CHECK(f.get().status==BackendStatus::OK);
+    for(auto & t:producers)t.join();
+    for(auto & f:fs)CHECK(f.get().status==BackendStatus::OK);
     CHECK(r.probe->max_active==1);
     for(unsigned t=0;t<4;++t){uint64_t previous=0;bool first=true;for(auto id:r.probe->order)if(id/100==t){CHECK(first||id>previous);first=false;previous=id;}}
 }

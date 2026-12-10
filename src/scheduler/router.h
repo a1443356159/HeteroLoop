@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime/types.h"
+#include "runtime/policy.h"
 
 namespace heteroloop {
 struct RouterInput {
@@ -17,9 +18,11 @@ struct ExitDecision {unsigned target_out_depth=4,target_kv_depth=4;bool chunk_lo
 class DebtAwareChunkRouter {
 public:
     static constexpr unsigned W_chunk=16;
+    explicit DebtAwareChunkRouter(PolicyConfig p={}):policy_(std::move(p)){policy_.Validate();}
     double Cost(unsigned depth,const RouterInput &) const;
     ExitDecision Decide(const RouterInput &);
 private:
+    PolicyConfig policy_;
     unsigned depth_=4,calm_=0,risky_=0,last_position_=0,lock_until_=0;
     AgentStage stage_=AgentStage::PLANNING;bool started_=false;
 };

@@ -6,7 +6,7 @@ The [architecture figure](docs/figures/heteroloop_method_overview.svg), [detaile
 
 ## Host build
 
-Windows: CMake 3.21+, Ninja and either MinGW GCC 13+ or MSVC 2022. Run in a compiler-enabled terminal from this directory. Python 3 is optional; it adds two validation tests. MinGW executables link their runtime statically to avoid conflicting C++ DLLs on PATH. Unicode Windows paths are supported.
+Windows: CMake 3.21+, Ninja and either MinGW GCC 13+ or MSVC 2022. Run in a compiler-enabled terminal from this directory. Python 3 is optional; it adds three validation tests. MinGW executables link their runtime statically to avoid conflicting C++ DLLs on PATH. Unicode Windows paths are supported.
 
 ```powershell
 cmake --preset host
@@ -24,7 +24,7 @@ cmake --build build/host --parallel
 ctest --test-dir build/host --output-on-failure
 ```
 
-The delivered suite has 28 CTest cases when Python is available: 25 C++ contract cases, one 54-run replay matrix, and two Python validators. Release builds retain all test checks. See [host verification record](docs/HOST_VERIFICATION.md) for the observed run and the separate bridge compilation.
+The delivered suite has 41 CTest cases when Python is available: the original 31 cases plus nine C++ parameter-behavior groups and one Python config/preset validator. Release builds retain all test checks. See [host verification record](docs/HOST_VERIFICATION.md) for the observed run and the separate bridge compilation.
 
 ## Replay
 
@@ -46,9 +46,42 @@ Trace A is a calibrated low-risk completion with no later deep read. Trace B has
 | B4 Resource only | 0 | 0 | 1 | 1 | 0 |
 | B5 joint | 0 | 1 | 1 | 1 | 0 |
 
-The B2–B5 matrix freezes the exit table so router behavior does not confound the 2×2 comparison. `adaptive_depth` is enabled by default in the live runtime and can be ablated independently. All six flags can be overridden for a single replay with `--adaptive-depth`, `--demand-admission`, `--resource-admission`, `--hetero-repair`, `--htp-full`, `--profile-only`, each followed by `0` or `1`. `profile_only=1` emits configuration with no execution. Matrix mode rejects overrides to keep the comparison reproducible. Ownership, Strict provenance, RED batch stops and the memory floor apply in every arm.
+The B2–B5 matrix freezes the exit table so router behavior does not confound the 2×2 comparison. `adaptive_depth` is enabled by default in the live runtime and can be ablated independently. All six flags can be overridden for a single replay with `--adaptive-depth`, `--demand-admission`, `--resource-admission`, `--hetero-repair`, `--htp-full`, `--profile-only`, each followed by `0` or `1`. `profile_only=1` emits configuration with no execution. Matrix mode rejects overrides of the six frozen B-arm flags; shared mechanism parameters can be applied to every matrix arm. Ownership, Strict provenance, RED batch stops and the memory floor apply in every arm.
 
 Replay summaries are **host simulations**, not new measurements of device speed, foreground frames, generated-answer quality, or energy. GPU FP16 results remain `CROSS_BACKEND_FP16`; the Strict trace uses HTP reference catch-up even after GPU recovery. Historical measurements and proposed policy thresholds are stored separately in [the profile](profiles/plk110_sm8850_ouro14_q4.json).
+
+## Configured ablations
+
+[The audit](docs/DESIGN_ABLATION_AUDIT.md) maps every design/paper mechanism to its implementation, parameters, tests and remaining device gates. The single typed schema is [policy_fields.inc](src/runtime/policy_fields.inc). All 57 fields accept JSON keys and equivalent hyphenated CLI flags; `--help` prints every field and V1 default.
+
+```powershell
+# Adaptive V1 defaults; CLI overrides JSON regardless of argument order.
+.\build\host\heteroloop_replay.exe --config configs/v1_full.json --trace A --chunk-size 8 --output build/host/full.jsonl
+# E5 timing: repeat with ablation_on_demand.json / ablation_periodic_lag4.json.
+.\build\host\heteroloop_replay.exe --config configs/ablation_immediate.json --trace B --tool-window-ms 400
+.\build\host\heteroloop_replay.exe --trace B --timing-policy demand_aware --tool-window-ms 1000
+# E6: freeze B0–B5 and apply the same mechanism override to all 54 simulations.
+.\build\host\heteroloop_replay.exe --matrix --config configs/ablation_no_coalesce.json --output build/host/uncoalesced.jsonl
+# Method 1: turn off token uncertainty filtering while keeping stage/chunk routing.
+.\build\host\heteroloop_replay.exe --trace A --adaptive-depth 1 --token-safety-guard 0 --chunk-size 16
+# Fixed-depth and synchronous HTP repair controls.
+.\build\host\heteroloop_replay.exe --trace B --fixed-output-depth 1 --timing-policy immediate --affinity-mode htp_only
+# Data-plane and graph-cache controls (host simulation counters).
+.\build\host\heteroloop_replay.exe --ablation B2 --transport-policy staging_only --graph-cache-enabled 0
+python tools/validate_configs.py --replay build/host/heteroloop_replay.exe
+```
+
+Precedence: V1 defaults → selected `--ablation` arm (B5 by default) → JSON files in order → CLI. JSON booleans are `true/false`; CLI also accepts `0/1`. Invalid names, types, enums, ranges and inconsistent threshold ordering fail before output is opened. The [32 presets](configs/) include a full V1 manifest, B0–B5, fixed R1–R4, four timing policies, chunk sizes, R1, guard/debt/stage/hysteresis/closure/coalescing removals, affinity, B1/B8, transport and cache controls. Presets are partial overrides except `v1_full.json`, which enumerates all fields.
+
+Every replay emits `policy_config` and `feature_flags` before execution, followed by dispatch/commit, token and summary records. Summaries add registered spans, remaining native precision gap, mock graph builds/cache hits and selected transport counts. `simulation=true` remains explicit. With read overrides, legacy `strict_pass` records effective-contract success; `native_strict_pass` and `effective_read_mode` distinguish native HTP Strict from diagnostic approximate reads.
+
+Periodic timing uses token-distance `periodic_lag`; `fixed_lag` is a timing alias. A fixed-lag read diagnostic separately sets `barrier_mode_override=fixed_lag`. Demand-aware uses HTP reference pre-backfill in the strict replay workload. The zero-window trace reports catch-up instead of assuming a known future return time. Four timing policies select eligibility, while resource and read safety still apply. Synthetic safe traces do not provoke every risk threshold; the C++ parameter tests supply independent risky, stale, high-debt and resource-pressure inputs to test those controls.
+
+For embedding, load `PolicyConfig::Load(path)` into `RuntimeConfig.policy`. Supply `RuntimeConfig.telemetry` to emit the effective runtime configuration. Existing `RuntimeConfig.flags`, per-step R1/risk overrides, and legacy `Coordinator(Profile, FeatureFlags)` remain supported. Prefer the new policy entry point; legacy nondefault fields override their corresponding policy fields. `fixed_output_depth=0` uses the existing adaptive/frozen behavior; 1–4 are diagnostic fixed-depth controls, with `htp_full` taking precedence.
+
+`affinity_mode` controls optional repair placement; mandatory native Strict and RED/URGENT fallback retain HTP. B8 needs both `max_gpu_batch=8` and `allow_b8=true`, GREEN/idle evidence and a profile. `allow_calibrated_gpu_strict=true` additionally needs explicit per-read calibration/cross-backend permission and closed computed dependencies; it does not change numeric provenance. Forced data-plane modes require a deployment transfer callback; unverified DMA-BUF fails explicitly. `graph_cache_enabled=false` rebuilds/frees each ggml graph after synchronization, but does not disable the OpenCL backend's persistent binary cache.
+
+The [audit](docs/DESIGN_ABLATION_AUDIT.md) explicitly marks the caller-supplied guard versus a future within-token R1/continue pipeline, real DMA-BUF bindings, physical residency accounting, learned gate calibration and Android probes as incomplete/device work. These presets prepare mechanism experiments; they do not supply device-quality results for E1–E6.
 
 ## Module map
 
@@ -69,7 +102,7 @@ For embedding, construct `HeteroLoopRuntime` with two backend objects, then call
 
 ## llama.cpp integration
 
-`third_party/` contains instructions only. The 463-line [patch](patches/llama_cpp_heteroloop.patch) adds the public `llama-heteroloop.h` bridge, an isolated ggml graph builder, and an Ouro loader/full-R4 reference. It registers the existing `edge_ouro` GGUF architecture, aliases 24 physical weight layers over 96 logical KV layers, and uses the actual post-attention/post-FFN RMS norms and per-loop output norm. The inspected `arloop` loader is a different 0.6B/three-loop model and is not reused as Ouro.
+`third_party/` contains instructions only. The 542-line [patch](patches/llama_cpp_heteroloop.patch) adds the public `llama-heteroloop.h` bridge, an isolated ggml graph builder, and an Ouro loader/full-R4 reference. It registers the existing `edge_ouro` GGUF architecture, aliases 24 physical weight layers over 96 logical KV layers, and uses the actual post-attention/post-FFN RMS norms and per-loop output norm. The inspected `arloop` loader is a different 0.6B/three-loop model and is not reused as Ouro.
 
 Apply to an **independent, writable fork inside this repository**, based on the inspected fork layout. Do not apply to the read-only reference directories used during this task.
 
@@ -80,7 +113,7 @@ cmake -S . -B build/llama-host -G Ninja -DHETEROLOOP_LLAMA=ON -DLLAMA_CPP_DIR="$
 cmake --build build/llama-host --parallel
 ```
 
-Decode uses `[0,d)` for fused-1..4. Recovery uses normalized loop-boundary hidden input and `[r_begin,r_end)` with `skip_tok_embd=skip_lm_head=true`. The bridge exports K/V slices and optional entropy, margin, gate probability and an R1/L0 far-attention probe. The graph key includes topology-changing fields for a deployment graph cache. Full-vocabulary/far-attention extraction is opt-in and its host reduction cost must be profiled separately.
+Decode uses `[0,d)` for fused-1..4. Recovery uses normalized loop-boundary hidden input and `[r_begin,r_end)` with `skip_tok_embd=skip_lm_head=true`. The bridge exports K/V slices and optional entropy, margin, gate probability and an R1/L0 far-attention probe. The graph key includes topology-changing fields. `llama_hl_request::graph_cache_enabled` and `LlamaDeviceBindings::graph_cache_enabled` both default to true; either can disable graph reuse. The runtime forwards its policy to decode and recovery requests. Full-vocabulary/far-attention extraction is opt-in and its host reduction cost must be profiled separately.
 
 `MakeLlamaDeviceHooks` accepts a factory that runs on the owner thread. The factory supplies loaded model/backend handles, 96 independent contiguous FP16 K/V plane pairs and an `import_snapshot` callback that freezes the correct prefix. GPU planes are private; recovered slices go through `HtpOwner::Commit`. The factory's reset/release/shutdown callbacks implement driver-specific fences, DMA-BUF import/cache sync, and residency teardown. No Hexagon attention or OpenCL kernels are changed. Native context KV metadata must be updated through the deployment's import/commit binding; the standalone bridge never pretends an external buffer write updates a `llama_context` sequence table.
 
