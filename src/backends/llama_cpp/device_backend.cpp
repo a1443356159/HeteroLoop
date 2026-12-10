@@ -23,8 +23,8 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         // llama_hl_run synchronizes before tensor readback and return.
         x.staging_visible=true;return x;
     };
-    h.reset=[binding](uint64_t g){return binding->reset&&binding->reset(g);};
-    h.release_workspace=[binding]{if(binding->release_workspace)binding->release_workspace();};
+    h.reset=[binding](uint64_t g){if(binding->backend)llama_hl_clear_cache(binding->backend);return binding->reset&&binding->reset(g);};
+    h.release_workspace=[binding]{if(binding->backend)llama_hl_clear_cache(binding->backend);if(binding->release_workspace)binding->release_workspace();};
     h.shutdown=[binding]{llama_hl_unbind_owner(binding->backend);if(binding->shutdown)binding->shutdown();};return h;
 }
 } // namespace heteroloop

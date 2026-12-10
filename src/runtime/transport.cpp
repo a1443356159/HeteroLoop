@@ -12,6 +12,6 @@ bool AsymmetricTransport::PublishVisible(StagedResult & r,const std::function<bo
 bool PolicyGuard::AllowBatch(unsigned b,QoS q,bool idle,bool b8) {
     if(q>=QoS::RED) return false;
     if(b==8) return q==QoS::GREEN && idle && b8;
-    return b==1 || b==2 || (b==4 && q==QoS::GREEN);
+    return b==1 || b==2 || b==4;
 }
 } // namespace heteroloop

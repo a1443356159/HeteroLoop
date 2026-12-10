@@ -239,7 +239,101 @@ void engine_test(){
     runtime.Cancel();CHECK(runtime.AdvanceStep(1,safe(32)).status==StepStatus::Cancelled);
     CHECK(runtime.reserved_bytes()>0);
 }
+void length_batch_test(){
+    CHECK(PolicyGuard::AllowBatch(4,QoS::YELLOW,false,false));
+    CHECK(!PolicyGuard::AllowBatch(4,QoS::RED,true,false));
+    CHECK(PolicyGuard::AllowBatch(8,QoS::GREEN,true,true));
+    CHECK(!PolicyGuard::AllowBatch(8,QoS::YELLOW,true,true));
+    Coordinator c(profile());
+    RecoveryJob j;j.begin=0;j.end=8;j.current_depth=2;j.target_depth=4;j.expected_gain=20;
+    AdmissionContext s_ctx;s_ctx.qos=QoS::GREEN;s_ctx.context_length=256;s_ctx.idle=true;s_ctx.allow_b8=false;
+    AdmissionContext l_ctx=s_ctx;l_ctx.context_length=1536;
+    const auto p_short=c.PlanRecovery(j,s_ctx),p_long=c.PlanRecovery(j,l_ctx);
+    CHECK(p_short.action==Affinity::GPU_BACKFILL&&p_short.batch==4);
+    CHECK(p_long.action==Affinity::GPU_BACKFILL&&p_long.batch<=4);
+    CHECK(p_short.utility!=p_long.utility);
+    AdmissionContext y_ctx=s_ctx;y_ctx.qos=QoS::YELLOW;y_ctx.idle=false;y_ctx.allow_b8=true;
+    const auto p_yellow=c.PlanRecovery(j,y_ctx);
+    CHECK(p_yellow.batch<=4);
+    AdmissionContext b8_ctx=s_ctx;b8_ctx.qos=QoS::GREEN;b8_ctx.idle=true;b8_ctx.allow_b8=true;
+    const auto p_b8=c.PlanRecovery(j,b8_ctx);
+    CHECK(p_b8.action==Affinity::GPU_BACKFILL&&p_b8.batch==8);
+}
+void router_r1_test(){
+    auto make_in=[](unsigned pos,bool r1){
+        RouterInput i=safe(pos);i.stage=AgentStage::TOOL_CALL;i.allow_r1_exit=r1;i.exit_risk={0.0,0.0,0.0,0.0};return i;
+    };
+    DebtAwareChunkRouter r2_only;
+    for(unsigned i=0;i<16;++i)CHECK(r2_only.Decide(make_in(i,false)).target_out_depth==4);
+    CHECK(r2_only.Decide(make_in(16,false)).target_out_depth==2);
+    DebtAwareChunkRouter r1_enabled;
+    for(unsigned i=0;i<16;++i)CHECK(r1_enabled.Decide(make_in(i,true)).target_out_depth==4);
+    CHECK(r1_enabled.Decide(make_in(16,true)).target_out_depth==1);
+    RouterInput final_zero=safe(16);final_zero.stage=AgentStage::FINAL_RESPONSE;final_zero.future_demand_probability=0.0;final_zero.exit_risk={0.0,0.0,0.0,0.0};
+    DebtAwareChunkRouter fin;
+    for(unsigned i=0;i<16;++i){auto in=safe(i);in.stage=AgentStage::FINAL_RESPONSE;in.future_demand_probability=0.0;fin.Decide(in);}
+    const auto d_fin=fin.Decide(final_zero);
+    CHECK(d_fin.target_out_depth==2&&d_fin.target_kv_depth==2);
+    RuntimeConfig cfg;cfg.capacity=64;cfg.hidden_pool_bytes=64*4096;
+    HeteroLoopRuntime rt(profile(),std::make_unique<MockHTPBackend>(profile(),std::make_shared<MockProbe>()),std::make_unique<MockAdrenoBackend>(profile(),std::make_shared<MockProbe>()),cfg);
+    CHECK(rt.SubmitAgentEvent({"r1","",1,1,0,AgentStage::FINAL_RESPONSE,AgentEventKind::StartRequest})==EventDisposition::Accepted);
+    for(unsigned i=0;i<=16;++i){
+        RouterInput in=safe(i);in.stage=AgentStage::FINAL_RESPONSE;in.future_demand_probability=0.0;in.exit_risk={0.0,0.0,0.0,0.0};
+        CHECK(rt.AdvanceStep(int32_t(50+i),in).status==StepStatus::Produced);
+    }
+    CHECK(rt.pending_debt()==0);
+    ReadContract rc;rc.end=17;rc.round=4;rc.mode=ReadMode::BEST_AVAILABLE;rc.low_risk_calibrated=true;
+    CHECK(rt.EnsureRead(rc,0).action==BarrierAction::Pass);
+}
+void design_e2e_test(){
+    auto p=profile();RuntimeConfig cfg;cfg.capacity=64;cfg.hidden_pool_bytes=64*4096;
+    auto hp=std::make_shared<MockProbe>(),gp=std::make_shared<MockProbe>();
+    HeteroLoopRuntime rt(p,std::make_unique<MockHTPBackend>(p,hp),std::make_unique<MockAdrenoBackend>(p,gp),cfg);
+    CHECK(rt.SubmitAgentEvent({"e2e","",1,1,0,AgentStage::PLANNING,AgentEventKind::StartRequest})==EventDisposition::Accepted);
+    CHECK(rt.SubmitAgentEvent({"e2e","",1,2,1000,AgentStage::TOOL_CALL,AgentEventKind::StageChanged})==EventDisposition::Accepted);
+    for(unsigned i=0;i<24;++i){
+        RouterInput in=safe(i);in.stage=AgentStage::TOOL_CALL;in.allow_r1_exit=true;in.exit_risk={0.0,0.0,0.0,0.0};
+        CHECK(rt.AdvanceStep(int32_t(100+i),in).status==StepStatus::Produced);
+    }
+    CHECK(rt.pending_debt()>0);
+    ResourceSample rs;rs.now_ms=25;rs.foreground_active=false;rs.probe_known=true;
+    rt.ObserveResources(rs);
+    for(int attempt=0;attempt<50&&gp->order.empty();++attempt){
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        rt.Tick(30.0+attempt*20.0,true);
+    }
+    CHECK(!gp->order.empty());
+    const auto snap=rt.snapshot();
+    bool saw_gpu_fp16=false;
+    for(unsigned i=0;i<24;++i)if(snap.slots[i][3].valid&&snap.slots[i][3].numeric==NumericClass::CROSS_BACKEND_FP16)saw_gpu_fp16=true;
+    CHECK(saw_gpu_fp16);
+    ResourceSample red=rs;red.now_ms=1200;red.foreground_active=true;red.scroll_p95_ms=22.14;
+    rt.ObserveResources(red);CHECK(rt.qos()==QoS::RED);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    rt.Tick(1225,true);
+    const size_t gpu_settled=gp->order.size();
+    for(unsigned i=24;i<32;++i){
+        RouterInput in=safe(i);in.stage=AgentStage::TOOL_CALL;in.allow_r1_exit=true;in.exit_risk={0.0,0.0,0.0,0.0};
+        CHECK(rt.AdvanceStep(int32_t(100+i),in).status==StepStatus::Produced);
+    }
+    rt.Tick(1260,true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    rt.Tick(1290,true);
+    CHECK(gp->order.size()==gpu_settled);
+    CHECK(rt.pending_debt()>0);
+    CHECK(rt.SubmitAgentEvent({"e2e","t1",1,3,1295000,AgentStage::TOOL_WAIT,AgentEventKind::ToolIssued})==EventDisposition::Accepted);
+    CHECK(rt.SubmitAgentEvent({"e2e","t1",1,4,1300000,AgentStage::RESULT_REASONING,AgentEventKind::ToolReturned})==EventDisposition::Accepted);
+    ReadContract strict_rc;strict_rc.end=32;strict_rc.round=4;strict_rc.mode=ReadMode::STRICT_RECOVERY;
+    CHECK(rt.EnsureRead(strict_rc,0).action==BarrierAction::Blocked);
+    CHECK(rt.EnsureRead(strict_rc,120).action==BarrierAction::Pass);
+    CHECK(rt.snapshot().exact_prefix[3]==32);
+    CHECK(rt.pending_debt()==0);
+    ResourceSample urg=red;urg.now_ms=1400;urg.mem_available=1500*MiB;
+    rt.ObserveResources(urg);CHECK(rt.qos()==QoS::URGENT);
+    CHECK(rt.AdvanceStep(999,safe(32)).status==StepStatus::Blocked);
+    rt.Cancel();CHECK(rt.AdvanceStep(999,safe(32)).status==StepStatus::Cancelled);
+}
 int main(int argc,char ** argv){
-    const std::map<std::string,std::function<void()>> tests={{"owner",owner_test},{"ordering",ordering_test},{"backpressure",backpressure_test},{"breaker",breaker_test},{"generation",generation_test},{"router",router_test},{"causality",causality_test},{"kv",kv_test},{"provenance",provenance_test},{"closure",closure_test},{"barrier",barrier_test},{"leases",leases_test},{"memory",memory_test},{"transport",transport_test},{"qos",qos_test},{"preemption",preemption_test},{"agent",agent_test},{"debt",debt_test},{"session",session_test},{"replay",replay_test},{"faults",faults_test},{"json",json_test},{"adapter",adapter_test},{"budgets",budgets_test}};
+    const std::map<std::string,std::function<void()>> tests={{"owner",owner_test},{"ordering",ordering_test},{"backpressure",backpressure_test},{"breaker",breaker_test},{"generation",generation_test},{"router",router_test},{"causality",causality_test},{"kv",kv_test},{"provenance",provenance_test},{"closure",closure_test},{"barrier",barrier_test},{"leases",leases_test},{"memory",memory_test},{"transport",transport_test},{"qos",qos_test},{"preemption",preemption_test},{"agent",agent_test},{"debt",debt_test},{"session",session_test},{"replay",replay_test},{"faults",faults_test},{"json",json_test},{"adapter",adapter_test},{"budgets",budgets_test},{"length_batch",length_batch_test},{"router_r1",router_r1_test},{"design_e2e",design_e2e_test}};
     try{if(argc!=2)throw std::invalid_argument("supply test name");if(std::string(argv[1])=="engine")engine_test();else tests.at(argv[1])();std::cout<<argv[1]<<": PASS\n";return 0;}catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}
 }

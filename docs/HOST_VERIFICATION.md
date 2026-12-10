@@ -11,7 +11,7 @@ ctest --test-dir build/host --output-on-failure --parallel 4
 python tools/verify_llama_bridge.py --reference ../loop-ar-edge/third_party/llama.cpp
 ```
 
-Observed final CTest result: **100% tests passed, 0 tests failed out of 28**, total test time 2.50 seconds. This includes 25 C++ contract cases, the 54-simulation matrix, profile validation, and JSONL replay validation. The core library compiled with `-Wall -Wextra -Wpedantic -Werror`. The patch is 463 lines and applies to the inspected reference. Three translation units passed compile-only checks against actual fork headers: the Ouro model loader, ggml graph bridge, and optional device backend. The script changed only an isolated fixture under this repository's ignored `build/` directory. Reference file identities are preserved in [the bridge record](LLAMA_BRIDGE_VERIFICATION.json).
+Observed final CTest result: **100% tests passed, 0 tests failed out of 31**, total test time 1.76 seconds. This includes 28 C++ contract cases (including `length_batch`, `router_r1`, and end-to-end 3-Method `design_e2e`), the 54-simulation matrix, profile validation, and JSONL replay validation. The core library compiled with `-Wall -Wextra -Wpedantic -Werror`. The patch is 539 lines (`llama_hl_run` static graph caching + cache invalidation hooks included) and applies cleanly to the inspected reference. Three translation units passed compile-only checks against actual fork headers: the Ouro model loader, ggml graph bridge, and optional device backend. The script changed only an isolated fixture under this repository's ignored `build/` directory. Reference file identities are preserved in [the bridge record](LLAMA_BRIDGE_VERIFICATION.json).
 
 Additional CLI checks:
 

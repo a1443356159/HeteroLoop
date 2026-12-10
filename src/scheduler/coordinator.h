@@ -14,7 +14,8 @@ struct FeatureFlags {
 enum class Affinity { GPU_BACKFILL, HTP_REPAIR, DEFER_HOLD, DROP_TO_REUSE };
 struct Admission {Affinity action=Affinity::DEFER_HOLD;unsigned batch=1;double utility=0;};
 struct AdmissionContext {
-    QoS qos=QoS::GREEN;bool strict=false,tool_wait=false,deep_demand=true,htp_busy=false,idle=true;
+    QoS qos=QoS::GREEN;bool strict=false,tool_wait=false,deep_demand=true,htp_busy=false,idle=true,allow_b8=false;
+    unsigned context_length=512;
     double now_ms=0,remaining_window_ms=0;
 };
 class Coordinator {

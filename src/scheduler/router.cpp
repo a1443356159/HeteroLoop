@@ -30,11 +30,12 @@ ExitDecision DebtAwareChunkRouter::Decide(const RouterInput & in) {
     }
     ++calm_;risky_=0;
     if(in.position>=lock_until_&&(in.position%16==0||stage_change)&&calm_>=8) {
-        const unsigned minimum=in.stage==AgentStage::TOOL_CALL?2:2;
+        const unsigned minimum=(in.stage==AgentStage::TOOL_CALL&&in.allow_r1_exit)?1u:2u;
         unsigned selected=4;double best=std::numeric_limits<double>::infinity();
         for(unsigned d=minimum;d<=4;++d){const auto cost=Cost(d,in);if(cost<best){best=cost;selected=d;}}
         depth_=selected;
     }
-    return {depth_,std::max(depth_,4u),in.position<lock_until_,true};
+    const unsigned target_kv=(in.stage==AgentStage::FINAL_RESPONSE&&in.future_demand_probability<=0.0)?depth_:std::max(depth_,4u);
+    return {depth_,target_kv,in.position<lock_until_,true};
 }
 } // namespace heteroloop

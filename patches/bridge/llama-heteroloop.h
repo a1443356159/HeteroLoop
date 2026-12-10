@@ -43,6 +43,8 @@ LLAMA_API bool llama_hl_is_owner(ggml_backend_t);
 LLAMA_API bool llama_hl_model_geometry(const llama_model &,llama_hl_geometry &);
 // Includes every field that changes graph topology; deployment caches must also key model/layout/backend.
 LLAMA_API std::string llama_hl_graph_key(const llama_hl_request &);
+LLAMA_API void llama_hl_clear_cache(ggml_backend_t);
+LLAMA_API size_t llama_hl_cache_size(ggml_backend_t);
 // Caller owns graph admission, single submission thread, frozen inputs and private KV planes.
 // Decode [0,d), d=1..4 gives the fused-1..4 static topology family.
 // Recovery [r_begin,r_end) requires hidden and skips both embedding and LM head.

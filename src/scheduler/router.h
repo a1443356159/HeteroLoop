@@ -11,6 +11,7 @@ struct RouterInput {
     std::array<double,4> decode_ms{17.17,35.45,53.0,70.81};
     std::array<double,4> exit_risk{1,0.4,0.1,0};
     double repair_round_ms=17.17,risk_lambda=10;
+    bool allow_r1_exit=false;
 };
 struct ExitDecision {unsigned target_out_depth=4,target_kv_depth=4;bool chunk_lock=false;bool decode_allowed=true;};
 class DebtAwareChunkRouter {

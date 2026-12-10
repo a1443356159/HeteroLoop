@@ -63,7 +63,7 @@ ReplaySummary RunReplay(const Profile & profile,const std::string & trace,unsign
                 const auto q=pressure(p);
                 if(q<QoS::RED) {
                     RecoveryJob j;j.begin=p;j.end=p+1;j.current_depth=2;j.target_depth=4;
-                    AdmissionContext ctx;ctx.qos=q;ctx.htp_busy=true;
+                    AdmissionContext ctx;ctx.qos=q;ctx.htp_busy=true;ctx.idle=(load=="Idle");ctx.context_length=std::max(p+1,count);
                     const auto plan=coordinator.PlanRecovery(j,ctx);
                     if(plan.action==Affinity::GPU_BACKFILL)repair(p,false,1);
                     else if(plan.action==Affinity::HTP_REPAIR)repair(p,true,1);

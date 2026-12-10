@@ -9,6 +9,7 @@ struct RuntimeConfig {
     unsigned capacity=2048,words_per_layer=4; // Device adapter sets 4096; host uses reduced deterministic planes.
     size_t hidden_pool_bytes=64*MiB;
     uint64_t mem_available=8*1024*MiB;
+    bool allow_b8=false;
     FeatureFlags flags;
 };
 // Coordinator calls are confined to the creating thread. There are exactly two device worker threads.
@@ -52,6 +53,6 @@ private:
     std::optional<Pending> pending_;
     std::optional<HtpPending> htp_pending_;
     std::string session_id_="default";
-    bool cancelled_=false;double now_=0;uint64_t next_job_=1000;
+    bool cancelled_=false,last_idle_=true;double now_=0;uint64_t next_job_=1000;
 };
 } // namespace heteroloop

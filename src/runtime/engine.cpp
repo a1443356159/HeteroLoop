@@ -45,9 +45,11 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
     if(out.status!=StepStatus::Produced)return out;
     tokens_.push_back(token);
     if(decision.target_out_depth<4) {
-        auto lease=pool_->Reserve(s.prefix_epoch);if(lease){pool_->Write(*lease,out.result.hidden);checkpoints_.emplace(s.length,Checkpoint{*lease,decision.target_out_depth,out.result.hidden.size()});}
-        coordinator_.debt.Register(s.length,decision.target_out_depth,4,s.prefix_epoch,mode,now_,now_+1000);
-        htp_->Control([p=s.length](KvStore & kv){for(unsigned q=2;q<=4;++q)kv.Materialize(p,p+1,q);}).get();
+        if(decision.target_out_depth<decision.target_kv_depth) {
+            auto lease=pool_->Reserve(s.prefix_epoch);if(lease){pool_->Write(*lease,out.result.hidden);checkpoints_.emplace(s.length,Checkpoint{*lease,decision.target_out_depth,out.result.hidden.size()});}
+            coordinator_.debt.Register(s.length,decision.target_out_depth,decision.target_kv_depth,s.prefix_epoch,mode,now_,now_+1000);
+        }
+        htp_->Control([p=s.length,d=decision.target_out_depth](KvStore & kv){for(unsigned q=d+1;q<=4;++q)kv.Materialize(p,p+1,q);}).get();
         coordinator_.debt.SetDemand(!config_.flags.demand_admission||input.stage!=AgentStage::FINAL_RESPONSE||input.future_demand_probability>=0.5);
     }
     return out;
@@ -100,7 +102,8 @@ void HeteroLoopRuntime::ReconcileDebt(){
 }
 void HeteroLoopRuntime::ObserveResources(const ResourceSample & sample) {
     CheckCoordinator();memory_.SetAvailable(sample.mem_available);
-    const auto tier=coordinator_.qos.Update(sample);gpu_->SetQoS(tier,!sample.foreground_active&&sample.probe_known);
+    last_idle_=!sample.foreground_active&&sample.probe_known;
+    const auto tier=coordinator_.qos.Update(sample);gpu_->SetQoS(tier,last_idle_);
     // Workspace leases stay charged until the device fence is observed, including URGENT/cancel.
     if(tier==QoS::URGENT&&pending_)gpu_->Cancel(pending_->job);
     Tick(sample.now_ms,true);
@@ -132,7 +135,8 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
     CheckCoordinator();now_=now;PollCompletion();ReconcileDebt();if(cancelled_||pending_||htp_pending_||!coordinator_.EpochDue(now,event))return;
     auto s=kv_->AcquireSnapshot();auto job=coordinator_.debt.Next(s.exact_prefix[3],now);if(!job)return;
     AdmissionContext ctx;ctx.now_ms=now;ctx.qos=coordinator_.qos.tier();ctx.strict=job->policy==ReadMode::STRICT_RECOVERY;
-    ctx.tool_wait=coordinator_.agent.stage()==AgentStage::TOOL_WAIT;ctx.deep_demand=ctx.tool_wait||coordinator_.agent.stage()==AgentStage::RESULT_REASONING||coordinator_.agent.stage()==AgentStage::TOOL_CALL;
+    ctx.idle=last_idle_;ctx.allow_b8=config_.allow_b8;ctx.context_length=s.length;
+    ctx.tool_wait=coordinator_.agent.stage()==AgentStage::TOOL_WAIT;ctx.htp_busy=!ctx.tool_wait;ctx.deep_demand=ctx.tool_wait||coordinator_.agent.stage()==AgentStage::RESULT_REASONING||coordinator_.agent.stage()==AgentStage::TOOL_CALL;
     const auto plan=coordinator_.PlanRecovery(*job,ctx);
     if(plan.action==Affinity::DROP_TO_REUSE){coordinator_.debt.Transition(job->id,DebtState::REUSE_DORMANT);return;}
     if(plan.action==Affinity::DEFER_HOLD)return;
@@ -145,7 +149,7 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
     auto memory=memory_.Reserve("gpu.batch."+std::to_string(job->id),(end-job->begin)*24*config_.words_per_layer*2*2);
     auto hidden=pool_->Reserve(s.prefix_epoch);
     if(!memory||!hidden){if(memory)memory_.Release(*memory,true);if(hidden)pool_->Release(*hidden);return;}
-    auto request=RecoveryRequest(job->begin,end);request.id=job->id;pool_->Write(*hidden,request.hidden);
+    auto request=RecoveryRequest(job->begin,end);request.id=job->id;request.idle_evidence=last_idle_;request.allow_b8=config_.allow_b8;pool_->Write(*hidden,request.hidden);
     coordinator_.debt.Transition(job->id,DebtState::DISPATCHED_GPU);memory_.Fence(*memory);
     pending_=Pending{job->id,end,*memory,gpu_->Submit(std::move(request),*hidden)};
 }
