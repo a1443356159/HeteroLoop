@@ -6,7 +6,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(HETEROLOOP_LLAMA "Build the patched llama.cpp device adapter" OFF)
 option(HETEROLOOP_SANITIZERS "Enable address/undefined sanitizers on GCC/Clang" OFF)
 find_package(Threads REQUIRED)
-add_library(heteroloop
+add_library(heteroloop STATIC
   src/runtime/kv_store.cpp src/runtime/checkpoint_pool.cpp
   src/runtime/memory_ledger.cpp src/runtime/transport.cpp
   src/runtime/htp_owner.cpp src/runtime/adreno_worker.cpp
@@ -14,9 +14,18 @@ add_library(heteroloop
   src/scheduler/router.cpp src/scheduler/debt.cpp src/scheduler/barrier.cpp
   src/scheduler/qos.cpp src/scheduler/coordinator.cpp
   src/agent/adapter.cpp src/telemetry/json.cpp src/telemetry/emitter.cpp
-  src/runtime/profile.cpp src/runtime/policy.cpp src/runtime/session.cpp src/runtime/replay.cpp src/runtime/engine.cpp)
+  src/runtime/profile.cpp src/runtime/policy.cpp src/runtime/session.cpp src/runtime/replay.cpp src/runtime/engine.cpp
+  src/runtime/cli_config.cpp src/platform/android/probes.cpp
+  src/platform/sm8850/device_factory.cpp src/platform/sm8850/dmabuf_heap_transport.cpp
+  src/platform/sm8850/asymmetric_transfer_driver.cpp src/platform/sm8850/weight_sharing_auditor.cpp)
 target_include_directories(heteroloop PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(heteroloop PUBLIC Threads::Threads)
+if(WIN32)
+  target_link_libraries(heteroloop PUBLIC shell32)
+endif()
+if(ANDROID)
+  target_link_libraries(heteroloop PRIVATE dl)
+endif()
 if(MINGW)
   # Keep Strawberry/other MinGW DLLs elsewhere on PATH from mixing C++ ABIs.
   target_link_options(heteroloop PUBLIC -static -static-libgcc -static-libstdc++)
@@ -42,6 +51,17 @@ if(HETEROLOOP_LLAMA)
   target_sources(heteroloop PRIVATE src/backends/llama_cpp/device_backend.cpp)
   target_link_libraries(heteroloop PUBLIC llama)
   target_compile_definitions(heteroloop PUBLIC HETEROLOOP_LLAMA=1)
+  if(TARGET ggml-hexagon AND TARGET ggml-opencl)
+    target_link_libraries(heteroloop PUBLIC ggml-hexagon ggml-opencl)
+    target_compile_definitions(heteroloop PRIVATE HETEROLOOP_SM8850_BACKENDS=1)
+  elseif(ANDROID)
+    message(FATAL_ERROR "Android SM8850 requires GGML_HEXAGON=ON and GGML_OPENCL=ON")
+  endif()
+  add_executable(heteroloop_android_cli tools/heteroloop_android_cli.cpp)
+  target_link_libraries(heteroloop_android_cli PRIVATE heteroloop)
+  if(NOT MSVC)
+    target_compile_options(heteroloop_android_cli PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
 endif()
 add_executable(heteroloop_replay tools/heteroloop_replay.cpp)
 target_link_libraries(heteroloop_replay PRIVATE heteroloop)
@@ -53,6 +73,16 @@ if(WIN32)
 endif()
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(heteroloop_android_tests tests/test_android_probes.cpp)
+  target_link_libraries(heteroloop_android_tests PRIVATE heteroloop)
+  target_compile_definitions(heteroloop_android_tests PRIVATE HL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+  if(NOT MSVC)
+    target_compile_options(heteroloop_android_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  foreach(t proc_mem thermal_zones htp_inflation frame_packets frame_qos probe_sampler weight_audit device_contract dma_transport cli_parity cli_dispatch device_snapshots)
+    add_test(NAME android_${t} COMMAND heteroloop_android_tests ${t})
+    set_tests_properties(android_${t} PROPERTIES TIMEOUT 30)
+  endforeach()
   add_executable(heteroloop_tests tests/test_main.cpp)
   target_link_libraries(heteroloop_tests PRIVATE heteroloop)
   target_compile_definitions(heteroloop_tests PRIVATE HL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

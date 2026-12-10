@@ -3,6 +3,7 @@
 #include <atomic>
 #include <mutex>
 #include <thread>
+#include "runtime/memory_ledger.h"
 
 namespace heteroloop {
 class PagedExpansion {
@@ -29,7 +30,7 @@ private:
 enum class CommitStatus { Committed, Conflict, Cancelled, Invalid, StaleGeneration };
 class KvStore {
 public:
-    explicit KvStore(unsigned capacity = 2048, unsigned words_per_layer = 4);
+    explicit KvStore(unsigned capacity = 2048, unsigned words_per_layer = 4,std::shared_ptr<PhysicalMemoryLedger> capture_ledger={});
     void BindWriter(std::thread::id id);
     Snapshot AcquireSnapshot() const;
     SpanKVVersion SpanVersion(unsigned begin,unsigned end,unsigned target=4) const;
@@ -48,5 +49,6 @@ private:
     Snapshot state_;
     ContiguousKVPlaneManager planes_;
     std::atomic<uint64_t> published_{0};
+    std::shared_ptr<PhysicalMemoryLedger> capture_ledger_;
 };
 } // namespace heteroloop

@@ -14,6 +14,8 @@ struct RuntimeConfig {
     FeatureFlags flags;
     PolicyConfig policy;
     TelemetryEmitter * telemetry=nullptr; // caller retains lifetime; full effective policy emitted at construction
+    std::shared_ptr<PhysicalMemoryLedger> physical_memory;
+    bool capture_device_snapshots=false;
 };
 // Coordinator calls are confined to the creating thread. There are exactly two device worker threads.
 class HeteroLoopRuntime {
@@ -28,7 +30,7 @@ public:
     void Cancel();
     bool ResetBackend();
     Snapshot snapshot() const {return kv_->AcquireSnapshot();}
-    uint64_t reserved_bytes() const {return memory_.reserved();}
+    uint64_t reserved_bytes() const {return memory_->reserved();}
     unsigned pending_debt() const {return coordinator_.debt.pending_rounds();}
     size_t committed_steps() const {return session_->committed_steps();}
     QoS qos() const {return coordinator_.qos.tier();}
@@ -45,7 +47,7 @@ private:
     GraphRequest RecoveryRequest(unsigned begin,unsigned end);
     GraphRequest RepairRequest(unsigned begin,unsigned end);
     Profile profile_;RuntimeConfig config_;std::thread::id coordinator_thread_;
-    PhysicalMemoryLedger memory_;
+    std::shared_ptr<PhysicalMemoryLedger> memory_;
     std::vector<MemoryLease> resident_;
     std::unique_ptr<KvStore> kv_;
     std::unique_ptr<HiddenStatePool> pool_;

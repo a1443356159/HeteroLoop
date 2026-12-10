@@ -1,0 +1,14 @@
+{
+  "mode": "read-only source inspection; no device or remote commands",
+  "sha256": {
+    "../loop-ar-edge/native/ouro_phase_memory.h": "a9077279709bf46e07fa53e8299f8003e507ae42b99ad1b7412d877cdf9e5ac4",
+    "../loop-ar-edge/native/bench_ouro_llama_prefill.cpp": "b47e1c098d187506715c5cac9e3e58d1d168859fedcb63512825aa6e7b52a99d",
+    "../loop-ar-edge/native/weight_pool.h": "9af4e29902cbc2e6cbeb1d80c8e10945f87b5d3332692dad410f362676262307",
+    "../loop-ar-edge/artifacts/experiments/agent_server_heteroloop_plk110_20261207/hw_mech_v1/report.md": "13eff8a8903a357898664550bfd72723501bd574649faa5035f410ee8b16d353",
+    "../loop-ar-edge/artifacts/experiments/agent_server_heteroloop_plk110_20261207/hw_mech_v1/probe_opencl_dmabuf.json": "575afd96978b8d4476ebad1805c1457f197d7379405397c7d8a218b037096ad3",
+    "../loop-ar-edge/artifacts/experiments/agent_server_heteroloop_plk110_20261207/agent_server_v1/report.md": "85d144034061faa2692d041d01736ed77de894861f5e1cf360ba269be1bd62ad",
+    "../loop-ar-edge/artifacts/experiments/agent_server_heteroloop_plk110_20261207/batch1_e1_e23_e4/report.md": "5e82d65567a1b5c6ba15ce2025672209f84155f2d45e0271e40470463cdf0d60",
+    "../loop-ar-edge/third_party/llama.cpp/ggml/src/ggml-hexagon/ggml-hexagon.cpp": "3259d087a526d663a5eb3ab38e365cf14fb1f92161fc91768557b7a8637baa5f",
+    "../loop-ar-edge/third_party/llama.cpp/ggml/src/ggml-opencl/cl-program-cache.cpp": "f6a15a96350163de97b2c2feb00e5d675f2a9b69fff26b35e516d695b5877efe"
+  }
+}

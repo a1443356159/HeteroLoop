@@ -16,7 +16,11 @@ StepOutput InferenceSession::AdvanceStep(const StepKey & key,int32_t input,unsig
     if(x.status!=BackendStatus::OK)return {StepStatus::Error,0,0,std::move(x)};
     const int32_t sampled=int32_t(std::max_element(x.logits.begin(),x.logits.end())-x.logits.begin());
     if(owner_.Commit(x).get()!=CommitStatus::Committed)return {StepStatus::Error,0,0,std::move(x)};
+    const bool device_payload=bool(x.request.snapshot_reservation);
+    x.request.snapshot_slices.reset();x.request.snapshot_reservation.reset();
     StepOutput out{StepStatus::Produced,sampled,store_.published_seq(),std::move(x)};
-    committed_.emplace(key,out);return out;
+    auto cached=out;
+    if(device_payload){cached.result.slices.clear();cached.result.logits.clear();}
+    committed_.emplace(key,std::move(cached));return out;
 }
 } // namespace heteroloop

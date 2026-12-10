@@ -1,5 +1,6 @@
 #include "runtime/memory_ledger.h"
 #include <algorithm>
+#include <set>
 
 namespace heteroloop {
 PhysicalMemoryLedger::PhysicalMemoryLedger(uint64_t a, uint64_t b,uint64_t floor) : available_(a), budget_(b),floor_(floor) {}
@@ -15,6 +16,31 @@ std::optional<MemoryLease> PhysicalMemoryLedger::Reserve(const std::string & key
     if (n > budget_ || reserved_ > budget_-n || available_ < floor_ || n > available_-floor_ || reserved_ > available_-floor_-n) return {};
     const auto id = next_++; entries_.emplace(id,Entry{n,LeaseState::Live,key});physical_.emplace(key,Physical{n,1,0});
     reserved_ += n; peak_ = std::max(peak_,reserved_); return MemoryLease{id,n};
+}
+std::optional<std::vector<MemoryLease>> PhysicalMemoryLedger::Reconcile(const std::vector<MemoryLease> & old,const std::vector<std::pair<std::string,uint64_t>> & allocations) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto entries=entries_;auto physical=physical_;uint64_t total=reserved_,next=next_;std::set<uint64_t> seen;
+    for(auto l:old){
+        auto e=entries.find(l.id);if(e==entries.end()||e->second.bytes!=l.bytes||!seen.insert(l.id).second)return {};
+        auto p=physical.find(e->second.physical_id);
+        if(e->second.state==LeaseState::Fenced)--p->second.fenced_references;
+        if(--p->second.references==0){total-=p->second.bytes;physical.erase(p);}
+        entries.erase(e);
+    }
+    std::vector<MemoryLease> result;
+    for(const auto & allocation:allocations){
+        const auto & key=allocation.first;const auto n=allocation.second;if(key.empty()||!n)return {};
+        auto p=physical.find(key);
+        if(p!=physical.end()){
+            if(p->second.bytes!=n||p->second.fenced_references)return {};
+            ++p->second.references;
+        }else{
+            if(n>budget_||total>budget_-n||available_<floor_||n>available_-floor_||total>available_-floor_-n)return {};
+            physical.emplace(key,Physical{n,1,0});total+=n;
+        }
+        entries.emplace(next,Entry{n,LeaseState::Live,key});result.push_back({next++,n});
+    }
+    entries_.swap(entries);physical_.swap(physical);reserved_=total;next_=next;peak_=std::max(peak_,total);return result;
 }
 void PhysicalMemoryLedger::Fence(MemoryLease l) {
     std::lock_guard<std::mutex> lock(mutex_);auto & e=entries_.at(l.id);

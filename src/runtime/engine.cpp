@@ -15,24 +15,30 @@ RuntimeConfig HeteroLoopRuntime::Normalize(RuntimeConfig c) {
     c.policy.allow_b8=c.policy.allow_b8||c.allow_b8;c.policy.Validate();c.flags=c.policy.Flags();c.allow_b8=c.policy.allow_b8;return c;
 }
 HeteroLoopRuntime::HeteroLoopRuntime(Profile p,std::unique_ptr<ExecutionBackend> htp,std::unique_ptr<ExecutionBackend> gpu,RuntimeConfig config)
-    :profile_(p),config_(Normalize(config)),coordinator_thread_(std::this_thread::get_id()),memory_(config.mem_available,4*1024*MiB,uint64_t(config_.policy.mem_floor_mib)*MiB),coordinator_(p,config_.policy) {
-    if(config_.telemetry)config_.telemetry->Emit("policy_config",0,config_.policy.ToJson().object());
-    const auto kv_bytes=uint64_t(config.capacity)*config.words_per_layer*24*4*2;
-    for(const auto & entry:{std::pair<std::string,uint64_t>{"kv.master",kv_bytes},{"hidden.pool",config.hidden_pool_bytes}}) {
-        auto lease=memory_.Reserve(entry.first,entry.second);if(!lease)throw std::runtime_error("RESOURCE_EXHAUSTED");resident_.push_back(*lease);
+    :profile_(p),config_(Normalize(config)),coordinator_thread_(std::this_thread::get_id()),memory_(config.physical_memory?config.physical_memory:std::make_shared<PhysicalMemoryLedger>(config.mem_available,4*1024*MiB,uint64_t(config_.policy.mem_floor_mib)*MiB)),coordinator_(p,config_.policy) {
+    try {
+        if(config_.telemetry)config_.telemetry->Emit("policy_config",0,config_.policy.ToJson().object());
+        const auto kv_bytes=uint64_t(config.capacity)*config.words_per_layer*24*4*2;
+        for(const auto & entry:{std::pair<std::string,uint64_t>{"kv.master",kv_bytes},{"hidden.pool",config.hidden_pool_bytes}}) {
+            auto lease=memory_->Reserve(entry.first,entry.second);if(!lease)throw std::runtime_error("RESOURCE_EXHAUSTED");resident_.push_back(*lease);
+        }
+        kv_=std::make_unique<KvStore>(config.capacity,config.words_per_layer,config.capture_device_snapshots?memory_:nullptr);
+        pool_=std::make_unique<HiddenStatePool>(config.hidden_pool_bytes);
+        htp_=std::make_unique<HtpOwner>(std::move(htp),*kv_);
+        gpu_=std::make_unique<AdrenoWorker>(std::move(gpu),*htp_,*pool_,8,config_.policy);
+        session_=std::make_unique<InferenceSession>(*htp_,*kv_,config_.policy);
+    }catch(...){
+        gpu_.reset();htp_.reset();pool_.reset();kv_.reset();
+        for(auto l:resident_)memory_->Release(l,true);
+        resident_.clear();throw;
     }
-    kv_=std::make_unique<KvStore>(config.capacity,config.words_per_layer);
-    pool_=std::make_unique<HiddenStatePool>(config.hidden_pool_bytes);
-    htp_=std::make_unique<HtpOwner>(std::move(htp),*kv_);
-    gpu_=std::make_unique<AdrenoWorker>(std::move(gpu),*htp_,*pool_,8,config_.policy);
-    session_=std::make_unique<InferenceSession>(*htp_,*kv_,config_.policy);
 }
 HeteroLoopRuntime::~HeteroLoopRuntime() {
     if(pending_)gpu_->Cancel(pending_->job);
     PollCompletion(true);
     gpu_.reset(); // drain/fence GPU and its owner completions before destroying the owner
     for(const auto & c:checkpoints_)pool_->Release(c.second.lease);
-    htp_.reset();for(auto l:resident_)memory_.Release(l,true);
+    htp_.reset();for(auto l:resident_)memory_->Release(l,true);
 }
 void HeteroLoopRuntime::CheckCoordinator() const {if(std::this_thread::get_id()!=coordinator_thread_)throw std::logic_error("coordinator writer thread");}
 EventDisposition HeteroLoopRuntime::SubmitAgentEvent(const AgentEvent & e) {
@@ -48,7 +54,7 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
     CheckCoordinator();PollCompletion();
     if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
     if(config_.flags.profile_only)return {StepStatus::Blocked,0,0,{}};
-    if(memory_.urgent())return {StepStatus::Blocked,0,0,{}};
+    if(memory_->urgent())return {StepStatus::Blocked,0,0,{}};
     auto s=kv_->AcquireSnapshot();input.position=s.length;input.stage=coordinator_.agent.stage();input.qos=coordinator_.qos.tier();input.pending_debt=coordinator_.debt.pending_rounds();
     future_deep_=input.future_demand_probability>=config_.policy.future_demand_threshold;
     const auto decision=coordinator_.PlanStep(input);
@@ -120,7 +126,7 @@ void HeteroLoopRuntime::ReconcileDebt(){
     }
 }
 void HeteroLoopRuntime::ObserveResources(const ResourceSample & sample) {
-    CheckCoordinator();memory_.SetAvailable(sample.mem_available);
+    CheckCoordinator();memory_->SetAvailable(sample.mem_available);
     last_idle_=!sample.foreground_active&&sample.probe_known;
     const auto tier=coordinator_.qos.Update(sample);gpu_->SetQoS(tier,last_idle_);
     // Workspace leases stay charged until the device fence is observed, including URGENT/cancel.
@@ -150,7 +156,7 @@ void HeteroLoopRuntime::PollCompletion(bool wait) {
         if(completion.commit==CommitStatus::Committed)coordinator_.debt.Advance(id,pending_->end,false);
         else coordinator_.debt.Transition(id,cancelled_?DebtState::CANCELLED_REUSED:DebtState::READY_COALESCED);
     }
-    memory_.Release(pending_->memory,true);pending_.reset();
+    memory_->Release(pending_->memory,true);pending_.reset();
 }
 void HeteroLoopRuntime::Tick(double now,bool event) {
     CheckCoordinator();now_=now;PollCompletion();ReconcileDebt();if(cancelled_||pending_||htp_pending_||!coordinator_.EpochDue(now,event))return;
@@ -185,12 +191,12 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
         htp_pending_=HtpPending{job->id,job->begin,end,htp_->Submit(RepairRequest(job->begin,end)),{}};
         return;
     }
-    auto memory=memory_.Reserve("gpu.batch."+std::to_string(job->id),(end-job->begin)*24*config_.words_per_layer*2*2);
+    auto memory=memory_->Reserve("gpu.batch."+std::to_string(job->id),(end-job->begin)*24*config_.words_per_layer*2*2);
     auto hidden=pool_->Reserve(s.prefix_epoch);
-    if(!memory||!hidden){if(memory)memory_.Release(*memory,true);if(hidden)pool_->Release(*hidden);return;}
+    if(!memory||!hidden){if(memory)memory_->Release(*memory,true);if(hidden)pool_->Release(*hidden);return;}
     auto request=RecoveryRequest(job->begin,end);request.id=job->id;request.idle_evidence=last_idle_;request.allow_b8=config_.allow_b8;pool_->Write(*hidden,request.hidden);
     next_gpu_ms_=now+(config_.flags.resource_admission&&ctx.qos==QoS::YELLOW?config_.policy.yellow_batch_gap_ms:0);
-    coordinator_.debt.Transition(job->id,DebtState::DISPATCHED_GPU);memory_.Fence(*memory);
+    coordinator_.debt.Transition(job->id,DebtState::DISPATCHED_GPU);memory_->Fence(*memory);
     pending_=Pending{job->id,end,*memory,gpu_->Submit(std::move(request),*hidden)};
 }
 void HeteroLoopRuntime::Cancel(){

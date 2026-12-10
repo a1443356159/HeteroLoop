@@ -8,14 +8,20 @@
     "-Werror"
   ],
   "graph_cache_toggle": "compiled cached and transient request paths; execution not validated",
-  "translation_units": 3,
-  "patch_lines": 542,
+  "translation_units": 10,
+  "android_syscalls": "2 Android-only branches syntax-checked (Windows uses explicit POSIX declaration fixtures); no NDK ABI/link/run",
+  "additional_android_branch_checks": 2,
+  "opencl_import": "FP16 KHR extension compiled against API/private-type syntax fixture; NDK/backend link pending",
+  "device_factory": "real patched llama/ggml headers; paired loader, planes and bindings syntax-only",
+  "patch_lines": 647,
   "reference_files_sha256": {
     "src/llama-arch.h": "3c276f5a2429a9094007ba0d36752b21a04db8f6f85fef23ba47b58402194c64",
     "src/llama-arch.cpp": "e1f7d8657786d7ca69b669d9fe107295d03454107267a1dac2f2471ff6ac9712",
     "src/llama-model.cpp": "c3f96e757b84c9a551e4e8bdd073e074b67683e370ffcd3688e03afe77c412d2",
     "src/llama-context.cpp": "ce52b37f9fc8351eac732f16f7312ed2eb25966bf4edffef1ede9cd20730037a",
     "src/models/models.h": "ad406dcaf58fd46afcee7956ed7a6e6b55b0b2703277ed7cd30d8204e7e81beb",
-    "src/CMakeLists.txt": "3ad358fcd78137c551bdcd0b79698881d1515026ff2585693e898e3b85b3bec3"
+    "src/CMakeLists.txt": "3ad358fcd78137c551bdcd0b79698881d1515026ff2585693e898e3b85b3bec3",
+    "ggml/include/ggml-opencl.h": "8e443e1aa9c8bc6e0cf116c4cc3f42f4858938fa15e65b06bc07b26686e1233a",
+    "ggml/src/ggml-opencl/ggml-opencl.cpp": "c213a16df61813e2bed7a8f349a2ddfceedac4a90579ca3abb4038f3571b9a81"
   }
 }

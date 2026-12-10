@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <vector>
 #include <string>
+#include <functional>
 
 struct llama_model;
 struct llama_hl_plane {
@@ -17,6 +18,8 @@ struct llama_hl_request {
     unsigned begin=0,batch=1,r_begin=0,r_end=4;
     bool skip_tok_embd=false,skip_lm_head=false,export_features=false;
     bool graph_cache_enabled=true;
+    // Admission before graph buffer allocation; cache totals remain within this envelope.
+    size_t workspace_limit_bytes=0;
     std::vector<llama_token> tokens;
     // Normalized Ouro loop boundary, [batch,2048] float32 transfer representation.
     std::vector<float> hidden;
@@ -46,6 +49,9 @@ LLAMA_API bool llama_hl_model_geometry(const llama_model &,llama_hl_geometry &);
 LLAMA_API std::string llama_hl_graph_key(const llama_hl_request &);
 LLAMA_API void llama_hl_clear_cache(ggml_backend_t);
 LLAMA_API size_t llama_hl_cache_size(ggml_backend_t);
+LLAMA_API std::vector<ggml_backend_buffer_t> llama_hl_model_buffers(const llama_model &);
+LLAMA_API size_t llama_hl_workspace_bytes(ggml_backend_t);
+LLAMA_API std::vector<ggml_backend_buffer_t> llama_hl_workspace_buffers(ggml_backend_t);
 // Caller owns graph admission, single submission thread, frozen inputs and private KV planes.
 // Decode [0,d), d=1..4 gives the fused-1..4 static topology family.
 // Recovery [r_begin,r_end) requires hidden and skips both embedding and LM head.

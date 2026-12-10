@@ -5,21 +5,21 @@ import argparse
 
 root = pathlib.Path(__file__).resolve().parents[1]
 parts = []
-for name, destination in (("llama-heteroloop.h", "include/llama-heteroloop.h"), ("llama-heteroloop.cpp", "src/llama-heteroloop.cpp"), ("heteroloop-ouro.cpp", "src/models/heteroloop-ouro.cpp")):
+for name, destination in (("llama-heteroloop.h", "include/llama-heteroloop.h"), ("llama-heteroloop.cpp", "src/llama-heteroloop.cpp"), ("heteroloop-ouro.cpp", "src/models/heteroloop-ouro.cpp"), ("heteroloop-opencl.inc", "ggml/src/ggml-opencl/heteroloop-opencl.inc")):
     lines = (root / "patches" / "bridge" / name).read_text(encoding="utf-8").splitlines(keepends=True)
     parts.append(f"diff --git a/{destination} b/{destination}\nnew file mode 100644\n")
     parts.extend(difflib.unified_diff([], lines, fromfile="/dev/null", tofile="b/" + destination))
 parser = argparse.ArgumentParser()
 parser.add_argument("--reference", type=pathlib.Path, default=root.parent / "loop-ar-edge/third_party/llama.cpp")
 args = parser.parse_args()
-def change(path, replacements):
+def change(path, replacements, context=3):
     baseline = (args.reference / path).read_text(encoding="utf-8")
     updated = baseline
     for old, new in replacements:
         assert updated.count(old) == 1, (path, old)
         updated = updated.replace(old, new)
     parts.append(f'diff --git a/{path} b/{path}\n')
-    parts.extend(difflib.unified_diff(baseline.splitlines(True), updated.splitlines(True), fromfile='a/' + path, tofile='b/' + path, n=3))
+    parts.extend(difflib.unified_diff(baseline.splitlines(True), updated.splitlines(True), fromfile='a/' + path, tofile='b/' + path, n=context))
 
 change('src/llama-arch.h', [('    LLM_ARCH_ARLOOP,', '    LLM_ARCH_EDGE_OURO,\n    LLM_ARCH_ARLOOP,')])
 change('src/llama-arch.cpp', [
@@ -42,5 +42,8 @@ change('src/models/models.h', [('struct llama_model_olmo2 :', declaration + 'str
 # Add target_sources after the target is created, adjacent to a stable include directive.
 anchor = 'target_include_directories(llama PUBLIC ../include)\n'
 change('src/CMakeLists.txt', [(anchor, anchor + 'target_sources(llama PRIVATE llama-heteroloop.cpp ../include/llama-heteroloop.h)\n')])
+change('ggml/include/ggml-opencl.h', [('GGML_BACKEND_API ggml_backend_reg_t ggml_backend_opencl_reg(void);',
+    'GGML_BACKEND_API ggml_backend_reg_t ggml_backend_opencl_reg(void);\nGGML_BACKEND_API bool ggml_backend_opencl_hl_import(ggml_backend_t, int, size_t, struct ggml_tensor * const *, const size_t *, const size_t *, const size_t *, size_t);')], context=0)
+change('ggml/src/ggml-opencl/ggml-opencl.cpp', [('GGML_BACKEND_DL_IMPL(ggml_backend_opencl_reg)', '#include "heteroloop-opencl.inc"\n\nGGML_BACKEND_DL_IMPL(ggml_backend_opencl_reg)')], context=0)
 (root / "patches" / "llama_cpp_heteroloop.patch").write_text("".join(parts), encoding="utf-8", newline="\n")
 print(f"Patch: {sum(len(p.splitlines()) for p in parts)} lines")

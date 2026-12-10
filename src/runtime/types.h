@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <memory>
 #include "runtime/policy.h"
 
 namespace heteroloop {
@@ -43,6 +44,10 @@ struct Snapshot {
     std::array<unsigned, kRounds> exact_prefix{};
 };
 struct ReadStamp { unsigned position = 0, round = 1; uint64_t version = 0; };
+struct KVSlice {
+    unsigned position = 0, round = 1;
+    std::vector<uint16_t> data;
+};
 struct GraphRequest {
     uint64_t id = 0, revision = 1, device_generation = 1;
     unsigned begin = 0, end = 1, r_begin = 0, r_end = 4;
@@ -55,15 +60,14 @@ struct GraphRequest {
     std::vector<float> hidden;
     Snapshot snapshot;
     std::vector<ReadStamp> read_set, target_set;
+    // Optional immutable physical payload, captured under the KV store lock.
+    // Shared across request/result copies; never reads a later commit's prefix.
+    std::shared_ptr<const std::vector<KVSlice>> snapshot_slices;
+    std::shared_ptr<void> snapshot_reservation;
 };
 inline void ConfigureGraph(GraphRequest & r,const PolicyConfig & p) {
     r.graph_cache_enabled=p.graph_cache_enabled;r.transport_policy=p.transport_policy;r.dmabuf_threshold_bytes=p.dmabuf_threshold_bytes;
 }
-struct KVSlice {
-    unsigned position = 0, round = 1;
-    // FP16 payload, [physical layer][K/V][channel]. Host mock uses a reduced width.
-    std::vector<uint16_t> data;
-};
 struct StagedResult {
     BackendStatus status = BackendStatus::OK;
     GraphRequest request;

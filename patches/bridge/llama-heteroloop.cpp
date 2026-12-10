@@ -12,6 +12,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <set>
 
 namespace {
 constexpr int D=2048,H=16,HD=128,L=24,R=4;
@@ -55,6 +56,18 @@ struct CachedGraph {
         return t;
     }
     void mark_output(T * t) {ggml_set_output(t);ggml_build_forward_expand(graph,t);}
+    bool fits(ggml_backend_t backend,size_t limit) {
+        if(limit){
+            auto buft=ggml_backend_get_default_buffer_type(backend);size_t needed=0;
+            for(auto * t=ggml_get_first_tensor(ctx.get());t;t=ggml_get_next_tensor(ctx.get(),t)){
+                if(t->data||t->view_src)continue;
+                const size_t n=ggml_backend_buft_get_alloc_size(buft,t)+ggml_backend_buft_get_alignment(buft);
+                if(n>limit||needed>limit-n)return false;
+                needed+=n;
+            }
+        }
+        return true;
+    }
     bool allocate(ggml_backend_t backend) {
         buffer.reset(ggml_backend_alloc_ctx_tensors(ctx.get(),backend));
         return buffer!=nullptr;
@@ -155,6 +168,21 @@ size_t llama_hl_cache_size(ggml_backend_t backend) {
     std::lock_guard<std::mutex> lock(cache_mutex);
     const auto it=graph_caches.find(backend);
     return it==graph_caches.end()?0:it->second.size();
+}
+std::vector<ggml_backend_buffer_t> llama_hl_model_buffers(const llama_model & model) {
+    std::set<ggml_backend_buffer_t> seen;
+    for(const auto & entry:model.tensors_by_name)if(entry.second&&entry.second->buffer)seen.insert(entry.second->buffer);
+    return {seen.begin(),seen.end()};
+}
+std::vector<ggml_backend_buffer_t> llama_hl_workspace_buffers(ggml_backend_t backend) {
+    std::lock_guard<std::mutex> lock(cache_mutex);std::vector<ggml_backend_buffer_t> buffers;
+    auto it=graph_caches.find(backend);if(it!=graph_caches.end())for(const auto & g:it->second)if(g.second->buffer)buffers.push_back(g.second->buffer.get());
+    return buffers;
+}
+size_t llama_hl_workspace_bytes(ggml_backend_t backend) {
+    std::lock_guard<std::mutex> lock(cache_mutex);size_t total=0;
+    auto it=graph_caches.find(backend);if(it!=graph_caches.end())for(const auto & g:it->second)if(g.second->buffer)total+=ggml_backend_buffer_get_size(g.second->buffer.get());
+    return total;
 }
 bool llama_hl_model_geometry(const llama_model & model,llama_hl_geometry & out) {
     const auto & hp=model.hparams;
@@ -283,7 +311,14 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
                 auto * gb=const_cast<T *>(model.get_tensor("cls.bias"));
                 if(gw&&gb){built->t_gate=ggml_sigmoid(c,ggml_add(c,ggml_mul_mat(c,gw,r1_hidden),gb));built->mark_output(built->t_gate);}
             }
+            if(r.workspace_limit_bytes&&llama_hl_workspace_bytes(backend)>=r.workspace_limit_bytes)llama_hl_clear_cache(backend);
+            size_t used=llama_hl_workspace_bytes(backend);
+            if(r.workspace_limit_bytes&&!built->fits(backend,r.workspace_limit_bytes-used)){
+                llama_hl_clear_cache(backend);used=0;
+                if(!built->fits(backend,r.workspace_limit_bytes))return GGML_STATUS_ALLOC_FAILED;
+            }
             if(!built->allocate(backend))return GGML_STATUS_ALLOC_FAILED;
+            if(r.workspace_limit_bytes&&ggml_backend_buffer_get_size(built->buffer.get())>r.workspace_limit_bytes-used)return GGML_STATUS_ALLOC_FAILED;
             if(r.graph_cache_enabled) {
                 std::lock_guard<std::mutex> lock(cache_mutex);
                 auto [it,inserted]=graph_caches[backend].emplace(key,std::move(built));

@@ -1,0 +1,89 @@
+# Android SM8850 / PLK110 platform layer (Milestone 2)
+
+Status: **cross-build-ready source; pending NDK link and on-device verification**. Only the Windows host build, CTests and compile-only bridge verification have been executed. No device, loopback device proxy, SSH endpoint or inference backend was contacted. The runner never signs Batch A-D acceptance automatically.
+
+## Local cross-build
+
+Use NDK **r27c / 27.2.12479018**, Hexagon SDK **6.7.0.0**, its installed Hexagon tools, and Android arm64 OpenCL 3.0 headers/library. The toolchain validates the NDK revision, selects API 28 / arm64-v8a / c++_shared and enables `GGML_HEXAGON`, `GGML_OPENCL`, Adreno kernels and OpenCL target 300. Android thermal APIs are dynamically resolved so API-28 binaries can run with unknown global status on older releases. The inspected fork builds multiple HTP skeletons; the runner selects architecture 81 with `GGML_HEXAGON_ARCH=81`. `GGML_HEXAGON_HTP_ARCH` is not a supported selector in that fork.
+
+Prepare an independent writable llama.cpp fork at `HeteroLoop/third_party/llama.cpp`, based on the reference revision identified in `LLAMA_BRIDGE_VERIFICATION.json`. Apply the **updated** patch once to an unpatched fork; a previously patched Milestone-1 fork needs the old patch reversed in that independent checkout first. Never patch any sibling reference directory.
+
+```powershell
+# From HeteroLoop. This checks/applies only to the independently prepared checkout.
+git -C third_party/llama.cpp apply --check ../../patches/llama_cpp_heteroloop.patch
+git -C third_party/llama.cpp apply ../../patches/llama_cpp_heteroloop.patch
+$env:ANDROID_NDK_ROOT = 'C:/Android/ndk/27.2.12479018'
+$env:HEXAGON_SDK_ROOT = 'C:/Qualcomm/Hexagon_SDK/6.7.0.0'
+$env:HEXAGON_TOOLS_ROOT = 'C:/Qualcomm/Hexagon_SDK/6.7.0.0/tools/HEXAGON_Tools/<installed-version>'
+$env:LLAMA_CPP_DIR = "$PWD/third_party/llama.cpp"
+$env:OPENCL_INCLUDE_DIR = '<directory containing CL/cl.h>'
+$env:OPENCL_LIBRARY = '<Android arm64 libOpenCL.so>'
+cmake --preset android-sm8850
+cmake --build --preset android-sm8850 --parallel 6 --target heteroloop heteroloop_replay heteroloop_android_cli htp-v81
+```
+
+Alternatively use `bash scripts/build_android_sm8850.sh` with the same environment (POSIX paths when using a POSIX CMake). It invokes CMake only. Outputs include **libheteroloop.a**, `heteroloop_replay`, `heteroloop_android_cli`, llama/ggml shared libraries and `libggml-htp-v81.so`. Package these together with the NDK arm64 `libc++_shared.so`, the profile/config/prompt files, and the independently verified GGUF. The vendor OpenCL and FastRPC runtime are provided by the device. Use a runtime library directory with system libraries before incompatible vendor power-HAL variants, following the read-only PLK110 reference. Signing/skel installation permissions and driver-private peaks remain Batch B checks.
+
+## Bindings, ownership and memory
+
+`Sm8850DeviceFactory::CreatePair` constructs lazy adapters. Each model/backend/plane initialization, graph, reset, workspace release and teardown executes on its HTP Owner or GPU Worker thread. Both models read the same GGUF path, validate Ouro geometry through `llama_hl_model_geometry`, and retain independent **Scheme A** weight layouts. All tensors, including embedding/head, are assigned to the selected device buffer type. GPU identification requires Adreno 840; HTP is configured for v81. Each backend receives 96 contiguous FP16 **K/V pairs**, each tensor `[2048, L_cap]`; `L_cap` must be a multiple of 32, between 32 and 2048, because bridge attention pads to 32.
+
+Pass one `PhysicalMemoryLedger` through `RuntimeConfig.physical_memory` and the factory. Actual model/KV/compiled-graph allocation handles are reconciled atomically into it. The 64 MiB hidden ring and CPU-authoritative KV store are also charged. Imported DMA-BUFs use device/inode identities. A failed reconciliation retains the old reservation. Model loading has a conservative 3x-GGUF envelope; workspace and opaque driver allocations initially reserve 512 MiB and 256 MiB **per backend**. Compiled graph buffers consume the workspace envelope, with its unallocated remainder retained; cache eviction stays within that envelope. URGENT fences and releases the GPU graph cache and workspace leases. Driver-private reservations remain conservative envelopes, not measured physical proof.
+
+Device snapshots contain immutable FP16 copies of the exact read set. Their storage and any DMA mirror are separately charged and released with the last payload alias. The authoritative CPU copy and two backend KV copies are **not deduplicated**: 2K is 1536 MiB per full copy, before weights, temporary snapshots and workspaces. Consequently a real 2K dual-backend run may be refused on an 8 GiB available-memory sample. That refusal is intentional; reducing capacity or implementing a separately validated shared/zero-copy authoritative store is required before admission. Do not replace the actual accounting with the design's ideal single-KV estimate. Snapshot copying is a conservative correctness path; its control-thread copy cost still requires device profiling before latency-budget admission.
+
+`DmaBufHeapTransport` dynamically loads `libcdsprpc.so` (`rpcmem_alloc(25,1,...)`, `rpcmem_to_fd`, `rpcmem_free`), with `/dev/dma_heap/qcom,system` ioctl/mmap fallback. It verifies fd extent and zero pointer offset, uses `DMA_BUF_IOCTL_SYNC` around CPU writes, and preserves the allocating library until buffers die. The patched OpenCL FP16-only extension duplicates the fd before KHR import, acquires external ownership, copies imported rows into private contiguous GPU planes, releases ownership and executes `clFinish`. KHR import transfers ownership of the duplicate; the allocator's fd remains valid. See the [Khronos external-memory specification](https://registry.khronos.org/OpenCL/specs/unified/refpages/man/html/cl_khr_external_memory.html).
+
+The GPU initialization self-check performs pattern readback using the current heap/driver; historical extension listings never set `verified_dmabuf`. Verified prefix payloads >= `dmabuf_threshold_bytes` select this import path. Small payloads and unverified asymmetric paths use FP16 staging. This is **an imported DMA prefix mirror followed by a device copy**, not a claim that the authoritative KV or the weights share one allocation. Writeback stays transaction-local FP16 staging, with backend synchronization and a producer fence before `PublishVisible`; only HtpOwner commits authoritative KV. A forced `dmabuf_only` policy fails when verification fails and explicitly rejects unsupported DMA-only writeback. It never silently changes a forced policy.
+
+`weight_audit` is read-only: no model/driver initialization, allocation, tensor mutation or graph submission. Its JSON reports all four checks: native HTP repack exposure, dual mapping, OpenCL native NPU Q4_0 interpretation, and absence of hidden HTP weight duplication. Unknown or failed evidence selects A. The FP16 prefix extension supplies no native-Q4_0 weight kernel and cannot establish Scheme B. The generic auditor accepts read-only evidence queries for future backend extensions; all four must be known and passing.
+
+## Online probes and frame protocol
+
+`ProcMemReader` reads `MemAvailable` and `Pss/Rss/Private_Dirty` in kB (converted to bytes). Missing/invalid memory is unknown and prevents admission. `ThermalZoneReader` discovers zone `type` names rather than freezing zone indices, matching skin, battery and NSP case-insensitively; roots, per-zone thresholds and raw units are injectable. Defaults use skin 34.5/35/36/50 C, battery 38/40/40.5/42 C and NSP 52/55/58/85 C for levels 1/2/3/4. Skin 36/50 C, battery 42 C and NSP 52/58 C follow the recorded PLK110 control/protection conventions; the other breakpoints and NSP urgent 85 C are proposed conservative mappings, not device-calibrated acceptance values. Raw millidegrees are the default, with explicit scaling available for a producer exposing tenths. It combines zone levels with Android's 0-6 thermal status when `libandroid.so` exposes it; `PolicyConfig.thermal_*` consumes the resulting level. Severity is the maximum observed source.
+
+`HtpInflationTracker` holds a five-observation rolling median of observed/reference single-round ratios. `Calibrate(L, base_ms)` establishes a matched uncontended baseline correction against `Profile::HtpRound(L)`, separately for the <=512 and <=2048 buckets. Unknown buckets, absent calibration or no observations return NaN. Invalid observations do not manufacture calibration. The CLI intentionally does **not** self-calibrate from potentially contended decode measurements; an embedding/calibration harness must supply qualified baseline samples. It therefore conservatively remains YELLOW until such evidence is connected.
+
+`ForegroundFrameProbe` binds a nonblocking UNIX **datagram** socket. It does not remove an existing socket/file when binding. Each datagram is one UTF-8 JSON object, <=4096 bytes, exactly these five fields:
+
+```json
+{"v":1,"monotonic_ms":123456.0,"foreground_active":true,"scroll_p95_ms":11.07,"webgl_p95_ms":22.14}
+```
+
+The foreground app should derive interval percentiles from its frame callback / renderer instrumentation off the control thread and send at least once per timeout (default 1000 ms). Use `System.nanoTime()/1e6` / `CLOCK_MONOTONIC`, not wall time or BOOTTIME. Nonfinite/negative/out-of-range values, malformed/oversize/version-mismatched packets, future/regressed timestamps and stale data invalidate the probe. Missing/stale UI data yields `probe_known=false` and NaN frame metrics: QoS remains at least YELLOW unless a RED/URGENT condition dominates. `ResourceSample.foreground_timestamp_ms` retains the producer timestamp. No `dumpsys gfxinfo` or shell command occurs in the online loop; gfxinfo is an optional offline validation source only.
+
+`ProbeSamplerThread` is optional. It collects into a synchronized single-slot mailbox at `epoch_ms`; the coordinator drains `TakeLatest` and calls `ObserveResources` itself. The sampler never invokes coordinator methods. The CLI directly samples from the coordinator between blocking inference calls and during Tool-Wait; tighter sampling during a foreground graph requires the mailbox helper.
+
+## Authorized future device runs
+
+**Do not run these until device Batches are separately authorized.** The examples below are device-shell commands after an operator has installed a signed/compatible package. There is no device launch script in this repository. `heteroloop_replay` remains a mock simulation even when built for Android; use `heteroloop_android_cli` for actual graphs.
+
+```sh
+cd /data/local/tmp/heteroloop
+export LD_LIBRARY_PATH="$PWD/lib:/system/lib64:/vendor/lib64"
+export GGML_HEXAGON_LIBHTP_DIR="$PWD/lib"
+export ADSP_LIBRARY_PATH="$PWD/lib;/vendor/lib/rfsa/adsp;/dsp"
+export GGML_HEXAGON_ARCH=81
+export GGML_OPENCL_KERNEL_CACHE_DIR="$PWD/.cl_cache"
+./heteroloop_android_cli --model ouro-q4_0.gguf --profile profiles/plk110_sm8850_ouro14_q4.json --config configs/v1_full.json --mode weight_audit --output weight-audit.jsonl
+./heteroloop_android_cli --model ouro-q4_0.gguf --profile profiles/plk110_sm8850_ouro14_q4.json --ablation B0 --mode unit --capacity 512 --prompt-file prompts/smoke.txt --output unit.jsonl
+# Batch A: repeat capacity 512 / 2048 with exact fixed-history prompts.
+./heteroloop_android_cli --model ouro-q4_0.gguf --profile profiles/plk110_sm8850_ouro14_q4.json --ablation B0 --mode e1_equiv --capacity 512 --prompt-file prompts/fixed-512.txt --output e1-l512.jsonl
+# Batch B / E4: instrumented foreground producer supplies this datagram socket.
+./heteroloop_android_cli --model ouro-q4_0.gguf --profile profiles/plk110_sm8850_ouro14_q4.json --mode e4_qos --capacity 512 --prompt-file prompts/tool.txt --foreground-socket fg.sock --output e4.jsonl
+# Batch C / E5.2: default covers measured 0 / 400 / 1000 ms windows.
+./heteroloop_android_cli --model ouro-q4_0.gguf --profile profiles/plk110_sm8850_ouro14_q4.json --mode e52_toolwait --capacity 512 --prompt-file prompts/tool.txt --fixed-output-depth 2 --config configs/ablation_on_demand.json --output e52.jsonl
+# Batch D / E6 diagnostic matrix: six B arms under the actual foreground source.
+./heteroloop_android_cli --model ouro-q4_0.gguf --profile profiles/plk110_sm8850_ouro14_q4.json --mode e6_matrix --capacity 512 --prompt-file prompts/tool.txt --foreground-socket fg.sock --output e6.jsonl
+```
+
+Prompt files are ordinary UTF-8 text tokenized with the GGUF vocabulary. Capacity is an upper bound, not automatic prompt padding. Reserve one token of capacity to measure the first output after Tool-Return; full-capacity prompts report that metric as null. `--help` lists all **57** policy flags, plus `--model`, `--profile`, repeatable `--config`, `--ablation`, `--mode`, `--prompt-file`, `--output`, `--foreground-socket`, `--probe-timeout-ms`, `--cl-cache`, `--capacity` and `--tool-window-ms`. Precedence and validation are shared with replay. Both matrix parsers freeze the six B-arm feature flags. The device matrix uses a diagnostic frozen R2 exit for B1-B5 unless fixed depth was explicitly configured, and logs the resulting policy. It uses live telemetry; it does not synthesize a claimed Idle/foreground scenario.
+
+| Gate | Runner evidence | Additional acceptance work before advancing |
+|---|---|---|
+| A: native numerics/guard | `e1_equiv`: native full-R4 versus 1+3, 2+2, 3+1 HTP slices over the same fixed tokens; per-token/round/layer FP16 hashes and bitwise comparison | Native context reference, numeric tolerances, logits/hidden equivalence, held-out learned/within-token guard quality at L512/2048. Hash equality is a diagnostic, not tolerance calibration. |
+| B: hardware/resources | `unit`, `weight_audit`, `e4_qos`: lazy dual backend startup, transfer self-check, transaction fences, resource samples | Match model/build hashes; compare cold/warm `.cl_cache`; verify actual physical/workspace/driver peaks and DMA lifetime under faults; validate socket timestamps/permissions and thermal thresholds; freeze foreground protocol. |
+| C: Tool-Wait | `e52_toolwait`: fixed prompt, paired ToolIssued/Returned events, actual paced windows, Strict catch-up and first resumed output | Repeat four timing policies and HTP/GPU controls; pair return-to-first-output, task results, error/truncation, thermal state and energy. |
+| D: joint system | `e6_matrix`: six fixed-history diagnostic B arms, effective policies and real resource logs | Run separate matched-quality **free generation** and held-out task scoring; repeat Idle/Steady-FG/Burst-FG, randomized order, adequate sample size and paired confidence intervals. The CLI matrix does not implement or certify that full evaluation protocol. |
+
+Every device run emits `simulation=false` and `acceptance_signed=false`. Host tests and syntax fixtures cannot authorize a batch. No quality, latency, energy, zero-CPU-op or memory-peak improvement is claimed by Milestone 2.

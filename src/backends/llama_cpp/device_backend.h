@@ -11,7 +11,10 @@ struct LlamaDeviceBindings {
     std::array<llama_hl_plane,96> planes{};
     // Freeze/import authoritative prefix into this worker's private contiguous planes.
     std::function<bool(const GraphRequest &)> import_snapshot;
-    bool graph_cache_enabled=true,verified_dmabuf=false;
+    bool graph_cache_enabled=true,verified_dmabuf=false,gpu_worker=false;
+    size_t workspace_limit_bytes=0;
+    std::function<bool()> producer_fence;
+    std::function<bool()> prepare_workspace,reconcile_workspace;
     // Deployment must implement/fence the selected physical transfer. No silent forced-policy fallback.
     std::function<bool(TransferDirection,TransportMode,const GraphRequest &)> transfer;
     std::function<bool(uint64_t)> reset;

@@ -11,6 +11,10 @@ class PhysicalMemoryLedger {
 public:
     explicit PhysicalMemoryLedger(uint64_t available = 8*1024*MiB, uint64_t budget = 4*1024*MiB,uint64_t floor=1536*MiB);
     std::optional<MemoryLease> Reserve(const std::string & physical_id, uint64_t bytes);
+    // Atomically replace completed/provisional reservations with actual allocations.
+    // Failure leaves every old lease valid and charged.
+    std::optional<std::vector<MemoryLease>> Reconcile(const std::vector<MemoryLease> &,
+        const std::vector<std::pair<std::string,uint64_t>> & allocations);
     void Fence(MemoryLease);
     void Release(MemoryLease, bool device_complete);
     void SetAvailable(uint64_t bytes);

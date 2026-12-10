@@ -1,0 +1,131 @@
+#include "runtime/cli_config.h"
+#include "runtime/engine.h"
+#include "platform/android/probes.h"
+#include "platform/sm8850/device_factory.h"
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <thread>
+#include <algorithm>
+#include <cmath>
+using namespace heteroloop;
+namespace {
+std::vector<llama_token> tokenize(const CliConfig & c) {
+    std::ifstream in(std::filesystem::u8path(c.prompt_file),std::ios::binary);
+    if(!in)throw std::runtime_error("cannot read prompt file");
+    const std::string text((std::istreambuf_iterator<char>(in)),{});
+    if(text.empty()||text.size()>1024*1024)throw std::invalid_argument("prompt must contain 1..1MiB bytes");
+    auto params=llama_model_default_params();params.vocab_only=true;params.n_gpu_layers=0;
+    std::unique_ptr<llama_model,decltype(&llama_model_free)> model(llama_model_load_from_file(c.model.c_str(),params),llama_model_free);
+    if(!model)throw std::runtime_error("vocabulary load failed");
+    const auto * vocab=llama_model_get_vocab(model.get());
+    const auto required=llama_tokenize(vocab,text.data(),int32_t(text.size()),nullptr,0,true,true);
+    if(required>=0||-int64_t(required)>c.capacity)throw std::invalid_argument("prompt token count exceeds capacity");
+    std::vector<llama_token> tokens(size_t(-required));
+    const auto n=llama_tokenize(vocab,text.data(),int32_t(text.size()),tokens.data(),int32_t(tokens.size()),true,true);
+    if(n<1)throw std::runtime_error("tokenization failed");
+    tokens.resize(size_t(n));return tokens;
+}
+Sm8850Options options(const CliConfig & c,PolicyConfig p){Sm8850Options o;o.model=c.model;o.cl_cache=c.cl_cache;o.capacity=c.capacity;o.policy=std::move(p);o.Validate();return o;}
+std::shared_ptr<PhysicalMemoryLedger> ledger(const PolicyConfig & p) {
+    const auto m=ProcMemReader{}.Read();if(!m.mem_known)throw std::runtime_error("MemAvailable unavailable");
+    return std::make_shared<PhysicalMemoryLedger>(m.mem_available,m.mem_available,uint64_t(p.mem_floor_mib)*MiB);
+}
+void run_runtime(const CliConfig & c,const Profile & profile,const std::vector<llama_token> & tokens,PolicyConfig policy,double window,TelemetryEmitter & out) {
+    auto memory=ledger(policy);auto pair=Sm8850DeviceFactory(options(c,policy),memory).CreatePair();
+    RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;config.telemetry=&out;
+    config.physical_memory=memory;config.capture_device_snapshots=true;
+    HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
+    HtpInflationTracker inflation(profile);ForegroundFrameProbe foreground(c.probe_timeout_ms);ThermalZoneReader thermal;ProcMemReader proc;
+    if(!c.foreground_socket.empty()){std::string error;if(!foreground.Open(c.foreground_socket,error))throw std::runtime_error(error);}
+    uint64_t revision=0;
+    auto event=[&](AgentStage stage,AgentEventKind kind,std::string call={}){
+        AgentEvent e;e.session_id="android";e.turn_id=1;e.revision=++revision;e.monotonic_us=uint64_t(MonotonicMs()*1000);e.stage=stage;e.kind=kind;e.call_id=std::move(call);
+        if(runtime.SubmitAgentEvent(e)!=EventDisposition::Accepted)throw std::runtime_error("agent event rejected");
+    };
+    auto observe=[&]{const auto now=MonotonicMs();foreground.Poll(now);const auto m=proc.Read();const auto t=thermal.Read();const auto sample=foreground.Sample(now,m,t,inflation);runtime.ObserveResources(sample);
+        out.Emit("resource_sample",now,{{"probe_known",sample.probe_known},{"rho_htp",std::isfinite(sample.rho_htp)?Json(sample.rho_htp):Json()},{"thermal",int(t.level)},{"thermal_known",t.known},{"mem_available",double(m.mem_available)},{"pss",double(m.pss)},{"rss",double(m.rss)},{"private_dirty",double(m.private_dirty)},{"foreground_active",sample.foreground_active},{"foreground_timestamp_ms",sample.foreground_timestamp_ms},{"scroll_p95_ms",std::isfinite(sample.scroll_p95_ms)?Json(sample.scroll_p95_ms):Json()},{"webgl_p95_ms",std::isfinite(sample.webgl_p95_ms)?Json(sample.webgl_p95_ms):Json()},{"qos",int(runtime.qos())}});
+    };
+    event(AgentStage::TOOL_CALL,AgentEventKind::StartRequest);
+    const auto start=MonotonicMs();int32_t next_token=0;
+    for(size_t i=0;i<tokens.size();++i){
+        observe();RouterInput input;input.features.valid=false; // no invented calibration/guard evidence
+        auto step=runtime.AdvanceStep(tokens[i],input);
+        if(step.status==StepStatus::Blocked){ReadContract read;read.end=unsigned(i);read.round=4;read.prefix_epoch=runtime.snapshot().prefix_epoch;
+            const auto result=runtime.EnsureRead(read,policy.strict_escalation_ms);
+            if(result.action!=BarrierAction::Pass)throw std::runtime_error("Strict catch-up blocked");
+            step=runtime.AdvanceStep(tokens[i],input);
+        }
+        if(step.status!=StepStatus::Produced)throw std::runtime_error("device step failed");
+        next_token=step.next_token;
+        // Observations cannot self-calibrate under foreground contention. The
+        // tracker intentionally remains unknown until explicit reference calibration.
+        inflation.Observe(unsigned(i+1),step.result.elapsed_ms,step.result.request.r_end);
+        out.Emit("device_token",MonotonicMs(),{{"position",int(i)},{"next_token",step.next_token},{"elapsed_ms",step.result.elapsed_ms},{"output_depth",int(step.result.request.r_end)}});
+    }
+    event(AgentStage::TOOL_WAIT,AgentEventKind::ToolIssued,"tool-1");
+    const auto wait_start=MonotonicMs();
+    do{observe();std::this_thread::sleep_for(std::chrono::duration<double,std::milli>(std::min(policy.epoch_ms,std::max(0.0,window-(MonotonicMs()-wait_start)))));}while(MonotonicMs()-wait_start<window);
+    event(AgentStage::RESULT_REASONING,AgentEventKind::ToolReturned,"tool-1");
+    ReadContract read;read.end=unsigned(tokens.size());read.round=4;read.prefix_epoch=runtime.snapshot().prefix_epoch;
+    const auto returned=MonotonicMs();const auto barrier=runtime.EnsureRead(read,policy.strict_escalation_ms);
+    double first_output_ms=-1;
+    if(barrier.action==BarrierAction::Pass&&tokens.size()<c.capacity){
+        const auto resumed=runtime.AdvanceStep(next_token,RouterInput{});
+        if(resumed.status!=StepStatus::Produced)throw std::runtime_error("first resumed output failed");
+        first_output_ms=MonotonicMs()-returned;
+    }
+    out.Emit("device_summary",MonotonicMs(),{{"mode",DeviceModeName(c.mode)},{"simulation",false},{"acceptance_signed",false},{"fixed_history",true},{"tokens",int(tokens.size())},{"tool_window_ms",window},{"strict_pass",barrier.action==BarrierAction::Pass},{"tool_return_to_read_ms",MonotonicMs()-returned},{"tool_return_to_first_output_ms",first_output_ms<0?Json():Json(first_output_ms)},{"wall_ms",MonotonicMs()-start},{"reserved_bytes",double(memory->reserved())}});
+    if(barrier.action!=BarrierAction::Pass)throw std::runtime_error("native Strict failed");
+}
+uint64_t hash_words(const std::vector<uint16_t> & words){uint64_t h=1469598103934665603ULL;for(auto w:words){h^=w;h*=1099511628211ULL;}return h;}
+std::vector<uint64_t> equivalence_pass(const CliConfig & c,const std::vector<llama_token> & tokens,unsigned split,TelemetryEmitter & out) {
+    auto policy=c.Effective(c.ablation);auto memory=ledger(policy);
+    auto pair=Sm8850DeviceFactory(options(c,policy),memory).CreatePair();
+    auto master=memory->Reserve("equiv.master",PhysicalMemoryLedger::KVBytes(c.capacity));if(!master)throw std::runtime_error("equivalence master admission");
+    struct Release {std::shared_ptr<PhysicalMemoryLedger> m;MemoryLease l;~Release(){m->Release(l,true);}} release{memory,*master};
+    KvStore kv(c.capacity,4096,memory);HtpOwner owner(std::move(pair.htp),kv);std::vector<uint64_t> hashes;
+    uint64_t id=0;
+    for(unsigned pos=0;pos<tokens.size();++pos){
+        GraphRequest request;request.id=++id;request.begin=pos;request.end=pos+1;request.r_end=split?split:4;request.tokens={tokens[pos]};request.device_generation=owner.generation();ConfigureGraph(request,policy);
+        auto result=owner.Submit(kv.Freeze(request)).get();
+        if(result.status!=BackendStatus::OK||owner.Commit(result).get()!=CommitStatus::Committed)throw std::runtime_error("E1 decode failure");
+        if(split){
+            request.id=++id;request.recovery=true;request.tokens.clear();request.hidden=result.hidden;request.r_begin=split;request.r_end=4;request.skip_tok_embd=true;request.skip_lm_head=true;
+            result=owner.Submit(kv.Freeze(request)).get();
+            if(result.status!=BackendStatus::OK||owner.Commit(result).get()!=CommitStatus::Committed)throw std::runtime_error("E1 sliced recovery failure");
+        }
+        for(unsigned round=1;round<=4;++round){const auto payload=kv.ReadSlice(pos,round);
+            for(unsigned layer=0;layer<24;++layer){std::vector<uint16_t> words(payload.begin()+layer*4096,payload.begin()+(layer+1)*4096);const auto h=hash_words(words);hashes.push_back(h);
+                out.Emit("e1_layer",MonotonicMs(),{{"split",int(split)},{"position",int(pos)},{"round",int(round)},{"layer",int(layer)},{"fp16_hash",std::to_string(h)}});
+            }
+        }
+    }
+    return hashes;
+}
+}
+int main(int argc,char ** argv) {
+    try{
+        const auto c=ParseCli(CommandLineUtf8(argc,argv),CliTarget::Android);
+        if(c.help){std::cout<<CliHelp(CliTarget::Android);return 0;}
+#ifndef __ANDROID__
+        throw std::runtime_error("device CLI execution requires Android; use host CTests for local verification");
+#endif
+        const auto profile=Profile::Load(c.profile);const auto p=c.Effective(c.ablation);options(c,p).Validate();
+        const auto tokens=c.mode==DeviceMode::WeightAudit?std::vector<llama_token>{}:tokenize(c);
+        std::ofstream file;if(!c.output.empty()){file.open(std::filesystem::u8path(c.output));if(!file)throw std::runtime_error("cannot open output");}
+        TelemetryEmitter out(c.output.empty()?std::cout:file);
+        out.Emit("device_run",MonotonicMs(),{{"mode",DeviceModeName(c.mode)},{"device","PLK110"},{"platform","SM8850/v81/Adreno840"},{"simulation",false},{"acceptance_signed",false},{"model",c.model},{"policy",p.ToJson()}});
+        if(c.mode==DeviceMode::WeightAudit){out.Emit("weight_audit",MonotonicMs(),Sm8850DeviceFactory::AuditWeights().ToJson().object());return 0;}
+        if(p.profile_only){out.Emit("policy_config",MonotonicMs(),p.ToJson().object());return 0;}
+        if(c.mode==DeviceMode::Equivalence){const auto reference=equivalence_pass(c,tokens,0,out);bool equal=true;
+            for(unsigned split=1;split<4;++split){const bool match=reference==equivalence_pass(c,tokens,split,out);equal=equal&&match;out.Emit("e1_equivalence",MonotonicMs(),{{"split",int(split)},{"fp16_bitwise_equal",match},{"acceptance_signed",false}});}return equal?0:2;
+        }
+        if(c.mode==DeviceMode::Matrix){for(unsigned arm=0;arm<6;++arm){auto arm_policy=c.Effective(arm);if(arm&&!c.file_values.count("fixed_output_depth")&&!c.overrides.count("fixed_output_depth"))arm_policy.fixed_output_depth=2;
+            out.Emit("matrix_arm",MonotonicMs(),{{"ablation",int(arm)},{"foreground_source",c.foreground_socket}});run_runtime(c,profile,tokens,arm_policy,c.tool_window_ms<0?400:c.tool_window_ms,out);}}
+        else if(c.mode==DeviceMode::ToolWait){const auto windows=c.tool_window_ms<0?std::vector<double>{0,400,1000}:std::vector<double>{c.tool_window_ms};for(double window:windows)run_runtime(c,profile,tokens,p,window,out);}
+        else run_runtime(c,profile,tokens,p,c.tool_window_ms<0?0:c.tool_window_ms,out);
+        return 0;
+    }catch(const std::exception & e){std::cerr<<"heteroloop_android_cli: "<<e.what()<<'\n';return 1;}
+}

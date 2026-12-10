@@ -22,7 +22,7 @@ std::vector<uint16_t> ContiguousKVPlaneManager::Read(unsigned p, unsigned r) con
 }
 void ContiguousKVPlaneManager::Materialize(unsigned p, unsigned s, unsigned t) { Write({p, t, Read(p, s)}); }
 uint64_t ContiguousKVPlaneManager::bytes() const { return uint64_t(capacity_) * width_ * kPhysicalLayers * kRounds * sizeof(uint16_t); }
-KvStore::KvStore(unsigned c, unsigned w) : planes_(c, w) { state_.slots.resize(c); }
+KvStore::KvStore(unsigned c, unsigned w,std::shared_ptr<PhysicalMemoryLedger> ledger) : planes_(c, w),capture_ledger_(std::move(ledger)) { state_.slots.resize(c); }
 void KvStore::BindWriter(std::thread::id id) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (writer_ != std::thread::id{} && writer_ != id) throw std::logic_error("KV writer already bound");
@@ -54,6 +54,19 @@ GraphRequest KvStore::Freeze(GraphRequest r) const {
     for (unsigned p = r.begin; p < r.end; ++p) {
         if (r.recovery) r.read_set.push_back({p, r.r_begin, state_.slots[p][r.r_begin-1].version});
         for (unsigned q = r.r_begin + 1; q <= r.r_end; ++q) r.target_set.push_back({p, q, state_.slots[p][q-1].version});
+    }
+    if(capture_ledger_&&!r.read_set.empty()) {
+        const auto bytes=uint64_t(r.read_set.size())*planes_.words_per_token()*sizeof(uint16_t);
+        static std::atomic<uint64_t> capture_id{0};
+        auto lease=capture_ledger_->Reserve("snapshot."+std::to_string(++capture_id),bytes);
+        if(!lease)throw std::runtime_error("RESOURCE_EXHAUSTED: immutable snapshot");
+        const auto ledger=capture_ledger_;
+        auto charge=std::shared_ptr<void>(new MemoryLease(*lease),[ledger](void * p){auto * l=static_cast<MemoryLease *>(p);ledger->Release(*l,true);delete l;});
+        struct CapturedPayload {std::shared_ptr<void> charge;std::vector<KVSlice> slices;};
+        auto payload=std::make_shared<CapturedPayload>();payload->charge=std::move(charge);payload->slices.reserve(r.read_set.size());
+        for(const auto & stamp:r.read_set)payload->slices.push_back({stamp.position,stamp.round,planes_.Read(stamp.position,stamp.round)});
+        r.snapshot_slices=std::shared_ptr<const std::vector<KVSlice>>(payload,&payload->slices);
+        r.snapshot_reservation=std::move(payload);
     }
     return r;
 }

@@ -1,29 +1,27 @@
 # Host verification — 2026-12-10
 
-Workspace: `D:/study/heqiang/端侧/HeteroLoop`, branch `main`, audit baseline `26719e6f8e3b99f17b16fc92e042f52ac7c87f34`. Windows host: MinGW-w64 GCC 13.2.0, CMake 3.29.2, Ninja, Python 3.12.10.
+Workspace: `D:/study/heqiang/端侧/HeteroLoop`, branch `main`, Milestone-2 starting commit `046a435`. Windows host: MinGW-w64 GCC 13.2.0, CMake 3.29.2, Ninja, Python 3.12.10.
 
 ## Final observed results
 
 * Clean Release build: **PASS**, all library, replay and test C++ targets compiled with `-Wall -Wextra -Wpedantic -Werror`.
-* CTest: **100% tests passed, 0 tests failed out of 41**; final clean-build verification took **5.73 seconds**.
-* All original **31** test names/contracts retained. Nine C++ parameter groups and one Python configuration/preset case added.
+* CTest: **100% tests passed, 0 tests failed out of 53**; final observed CTest run took **7.09 seconds**.
+* All prior **41** CTests retained (including the original 31). Milestone 2 adds **12 Android platform groups**, covering 201 assertions.
 * Original replay matrix: **54 simulations** (A/B/C × three loads × B0–B5), JSONL validation **PASS**.
 * Config validation: **32 JSON presets × A/B/C**, **57 CLI parameters**, Unicode paths, precedence, strict types/ranges/enums, rejected invalid input, profile-only non-execution and 0/400/1000 ms timing windows **PASS**.
-* llama.cpp bridge: regenerated **542-line** patch applies cleanly; **3 translation units** compile against actual reference-fork headers with all four warning flags. Cached and transient graph paths compile; no real model execution is implied.
+* llama.cpp bridge: regenerated **647-line** patch applies cleanly; **10 translation units** compile with all four warning flags, plus **two Android-only syscall branches** checked through explicit Windows POSIX declaration fixtures. Factory/adapter/CLI use actual patched reference-fork headers. The OpenCL extension uses an explicit API/private-type syntax fixture. This is compile-only evidence; NDK ABI/link, full ggml-opencl TU compilation and device execution remain pending.
 
 Commands executed successfully against the final source:
 
 ```powershell
 cmake --preset host
 cmake --build --preset host --parallel 6
-# Final from-scratch rebuild of all generated C++ objects:
-cmake --build --preset host --clean-first --parallel 6
 ctest --test-dir build/host --output-on-failure --parallel 4
 python tools/make_llama_patch.py --reference ../loop-ar-edge/third_party/llama.cpp
 python tools/verify_llama_bridge.py --reference ../loop-ar-edge/third_party/llama.cpp
 ```
 
-The bridge verifier uses `git apply --check` on the read-only reference, then applies only to a temporary fixture under this repository's `build/`. It compiles the Ouro loader, ggml graph bridge and optional device adapter, checks bridge/patch identity, and synchronizes [LLAMA_BRIDGE_VERIFICATION.json](LLAMA_BRIDGE_VERIFICATION.json). No reference source is edited.
+The bridge verifier uses `git apply --check` on the read-only reference, then applies only to a temporary fixture under this repository's `build/`. It compiles the Ouro loader, ggml graph bridge, device adapter, SM8850 factory/DMA/transfer layer, Android probes, shared CLI parser, Android CLI and OpenCL extension syntax fixture, checks bridge/patch identity, and synchronizes [LLAMA_BRIDGE_VERIFICATION.json](LLAMA_BRIDGE_VERIFICATION.json). No reference source is edited.
 
 ## Parameter behavior evidence
 
@@ -60,4 +58,14 @@ These include the configurable 120 ms Strict upgrade wait and first resumed deco
 
 The [independent audit](DESIGN_ABLATION_AUDIT.md) records source-to-paper traceability and design conflicts. The two design Markdown references, SVG, paper and board were kept unchanged; [their hashes](DESIGN_AUDIT_REFERENCES.json) identify the inspected materials. Writes are confined to HeteroLoop.
 
-**No adb, phone, SSH, 4090 or other hardware execution was performed.** Real GGUF loading/linking/numerical execution, Android frame/thermal probes, DMA-BUF import/cache synchronization, physical residency accounting, learned held-out gate calibration, full within-token R1 guarding, free-generation quality and Batches A–D / E5.2 / E6 acceptance remain deployment/device work. A host pass does not sign these gates.
+**No adb, phone, SSH, 4090 or other hardware execution was performed.** Real GGUF loading/linking/numerical execution, on-device validation of the implemented Android probes, DMA-BUF import/cache synchronization and physical residency accounting, learned held-out gate calibration, full within-token R1 guarding, free-generation quality and Batches A–D / E5.2 / E6 acceptance remain deployment/device work. A host pass does not sign these gates.
+
+## Milestone 2 platform coverage and build boundary
+
+The new groups are `android_proc_mem`, `android_thermal_zones`, `android_htp_inflation`, `android_frame_packets`, `android_frame_qos`, `android_probe_sampler`, `android_weight_audit`, `android_device_contract`, `android_dma_transport`, `android_cli_parity`, `android_cli_dispatch` and `android_device_snapshots`.
+
+Fixtures cover kB conversion and malformed/missing procfs, skin/battery/NSP scaling and Android status, baseline-gated five-sample HTP inflation, valid/stale/future/regressed/malformed/oversize frames, unknown-to-YELLOW and memory/thermal urgency, mailbox handoff, four-point Scheme A fallback, contiguous plane sizing, physical aliases/fenced leases, atomic reservation replacement and failure retention, startup rollback, DMA host errors, asymmetric fallback, failed producer fences, 57-flag parser parity/precedence, six mode dispatch validation, immutable versioned payloads and last-alias memory lifetime.
+
+`cmake --list-presets` accepts both presets. The bash build script has LF line endings and invokes local CMake only. This host has no configured `ANDROID_NDK_ROOT`, `HEXAGON_SDK_ROOT`, `HEXAGON_TOOLS_ROOT` or target OpenCL paths; no Android cross-link is claimed. The full real factory branch is forced on for bridge syntax verification with `HETEROLOOP_LLAMA=1` and `HETEROLOOP_SM8850_BACKENDS=1`; it cannot accidentally pass by compiling only the host fallback. A CPU-only llama host build retains a factory that explicitly reports unavailable device backends, while Android CMake requires both backend targets.
+
+See [cross-build and Batch A-D execution instructions](ANDROID_SM8850.md), [read-only native/hardware reference identities](ANDROID_PLATFORM_REFERENCES.json) and [bridge verification JSON](LLAMA_BRIDGE_VERIFICATION.json). **Cross-build-ready source / pending device verification** is the release status. The CLI emits diagnostic fixed-history results, not matched-quality free-generation acceptance. Real physical/driver peaks, snapshot-copy control cost, permissions and fault fencing must be measured before device admission. No host pass authorizes Batches A-D.

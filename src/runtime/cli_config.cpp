@@ -1,0 +1,106 @@
+#include "runtime/cli_config.h"
+#include <algorithm>
+#include <cmath>
+#include <sstream>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#endif
+namespace heteroloop {
+std::vector<std::string> CommandLineUtf8(int argc,char ** argv) {
+    std::vector<std::string> args;
+#ifdef _WIN32
+    int count=0;auto ** wide=CommandLineToArgvW(GetCommandLineW(),&count);
+    if(!wide)throw std::runtime_error("cannot read Unicode command line");
+    for(int i=0;i<count;++i){
+        const int n=WideCharToMultiByte(CP_UTF8,0,wide[i],-1,nullptr,0,nullptr,nullptr);
+        std::string s(size_t(n),'\0');WideCharToMultiByte(CP_UTF8,0,wide[i],-1,s.data(),n,nullptr,nullptr);
+        s.pop_back();args.push_back(std::move(s));
+    }
+    LocalFree(wide);(void)argc;(void)argv;
+#else
+    for(int i=0;i<argc;++i)args.emplace_back(argv[i]);
+#endif
+    return args;
+}
+DeviceMode ParseDeviceMode(const std::string & s) {
+    if(s=="unit")return DeviceMode::Unit;
+    if(s=="e1_equiv")return DeviceMode::Equivalence;
+    if(s=="e4_qos")return DeviceMode::QoS;
+    if(s=="e52_toolwait")return DeviceMode::ToolWait;
+    if(s=="e6_matrix")return DeviceMode::Matrix;
+    if(s=="weight_audit")return DeviceMode::WeightAudit;
+    throw std::invalid_argument("unknown device mode "+s);
+}
+const char * DeviceModeName(DeviceMode m) {
+    switch(m){
+    case DeviceMode::Unit:return "unit";case DeviceMode::Equivalence:return "e1_equiv";
+    case DeviceMode::QoS:return "e4_qos";case DeviceMode::ToolWait:return "e52_toolwait";
+    case DeviceMode::Matrix:return "e6_matrix";case DeviceMode::WeightAudit:return "weight_audit";
+    }
+    throw std::invalid_argument("invalid device mode");
+}
+PolicyConfig CliConfig::Effective(unsigned arm) const {
+    auto p=PolicyConfig::Ablation(arm);p.Apply(file_values);p.Apply(overrides);return p;
+}
+CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
+    CliConfig c;std::vector<std::string> files;const auto schema=PolicyConfig{}.ToJson();
+    auto number=[](const std::string & v,double lo,double hi){const auto n=Json::Parse(v).number();if(!std::isfinite(n)||n<lo||n>hi)throw std::invalid_argument("CLI number out of range");return n;};
+    for(size_t i=1;i<args.size();++i){
+        const auto & a=args[i];
+        if(a=="--help"){c.help=true;continue;}
+        if(a=="--matrix"&&target==CliTarget::Replay){c.matrix=true;continue;}
+        if(i+1==args.size())throw std::invalid_argument("missing option value: "+a);
+        const auto & v=args[++i];
+        if(a=="--profile")c.profile=v;
+        else if(a=="--output")c.output=v;
+        else if(a=="--config")files.push_back(v);
+        else if(a=="--tool-window-ms")c.tool_window_ms=number(v,0,1000000);
+        else if(a=="--ablation"){if(v.size()!=2||v[0]!='B'||v[1]<'0'||v[1]>'5')throw std::invalid_argument("ablation must be B0..B5");c.ablation=unsigned(v[1]-'0');}
+        else if(a=="--trace"&&target==CliTarget::Replay)c.trace=v;
+        else if(a=="--load"&&target==CliTarget::Replay)c.load=v;
+        else if(a=="--model"&&target==CliTarget::Android)c.model=v;
+        else if(a=="--prompt-file"&&target==CliTarget::Android)c.prompt_file=v;
+        else if(a=="--foreground-socket"&&target==CliTarget::Android)c.foreground_socket=v;
+        else if(a=="--cl-cache"&&target==CliTarget::Android)c.cl_cache=v;
+        else if(a=="--probe-timeout-ms"&&target==CliTarget::Android)c.probe_timeout_ms=number(v,1,60000);
+        else if(a=="--capacity"&&target==CliTarget::Android){const auto n=number(v,1,2048);if(std::floor(n)!=n)throw std::invalid_argument("integer capacity required");c.capacity=unsigned(n);}
+        else if(a=="--mode"&&target==CliTarget::Android)c.mode=ParseDeviceMode(v);
+        else {
+            if(a.rfind("--",0)!=0)throw std::invalid_argument("unknown option "+a);
+            auto k=a.substr(2);std::replace(k.begin(),k.end(),'-','_');
+            auto it=schema.object().find(k);if(it==schema.object().end())throw std::invalid_argument("unknown option "+a);
+            const auto kind=it->second.Dump();
+            if(kind=="true"||kind=="false"){
+                if(v!="0"&&v!="1"&&v!="true"&&v!="false")throw std::invalid_argument("boolean values must be 0/1 or true/false");
+                c.overrides[k]=v=="1"||v=="true";
+            }else if(kind.front()=='"')c.overrides[k]=v;
+            else c.overrides[k]=Json::Parse(v);
+        }
+    }
+    for(const auto & f:files){const auto j=Json::ReadFile(f);for(const auto & e:j.object())c.file_values[e.first]=e.second;}
+    if(c.matrix||(target==CliTarget::Android&&c.mode==DeviceMode::Matrix))for(const auto * k:{"adaptive_depth","demand_admission","resource_admission","hetero_repair","htp_full","profile_only"})
+        if(c.file_values.count(k)||c.overrides.count(k))throw std::invalid_argument("matrix freezes B0..B5 feature flags; use single-arm overrides");
+    (void)c.Effective(c.ablation);
+    if(c.trace!="A"&&c.trace!="B"&&c.trace!="C")throw std::invalid_argument("trace must be A, B or C");
+    if(c.load!="Idle"&&c.load!="Steady-FG"&&c.load!="Burst-FG")throw std::invalid_argument("unknown foreground load");
+    if(target==CliTarget::Android&&!c.help){
+        if(c.capacity%32)throw std::invalid_argument("device capacity must be a multiple of 32");
+        if(c.model.empty())throw std::invalid_argument("--model required");
+        if(c.mode!=DeviceMode::WeightAudit&&c.prompt_file.empty())throw std::invalid_argument("--prompt-file required");
+        if(c.mode==DeviceMode::QoS&&c.foreground_socket.empty())throw std::invalid_argument("e4_qos requires --foreground-socket");
+    }
+    return c;
+}
+std::string CliHelp(CliTarget t) {
+    std::ostringstream o;
+    o<<(t==CliTarget::Replay?"heteroloop_replay [--matrix] [--trace A|B|C] [--load Idle|Steady-FG|Burst-FG]":"heteroloop_android_cli --model GGUF --prompt-file FILE --mode unit|e1_equiv|e4_qos|e52_toolwait|e6_matrix|weight_audit [--foreground-socket PATH] [--capacity 2048] [--cl-cache .cl_cache] [--probe-timeout-ms 1000]");
+    o<<" [--profile FILE] [--config FILE] [--ablation B0..B5] [--output JSONL] [--tool-window-ms N]\nPrecedence: defaults < B arm < JSON files < CLI; booleans: 0/1 or true/false.\n";
+    const auto schema=PolicyConfig{}.ToJson();
+    for(const auto & e:schema.object()){auto k=e.first;std::replace(k.begin(),k.end(),'_','-');o<<"  --"<<k<<" (V1 default "<<e.second.Dump()<<")\n";}
+    return o.str();
+}
+}

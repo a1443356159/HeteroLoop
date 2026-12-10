@@ -24,7 +24,7 @@ cmake --build build/host --parallel
 ctest --test-dir build/host --output-on-failure
 ```
 
-The delivered suite has 41 CTest cases when Python is available: the original 31 cases plus nine C++ parameter-behavior groups and one Python config/preset validator. Release builds retain all test checks. See [host verification record](docs/HOST_VERIFICATION.md) for the observed run and the separate bridge compilation.
+The delivered suite has 53 CTest cases when Python is available: the prior 41 cases plus 12 Android platform groups. Release builds retain all test checks. See [host verification record](docs/HOST_VERIFICATION.md) for the observed run and the separate bridge compilation.
 
 ## Replay
 
@@ -81,7 +81,7 @@ For embedding, load `PolicyConfig::Load(path)` into `RuntimeConfig.policy`. Supp
 
 `affinity_mode` controls optional repair placement; mandatory native Strict and RED/URGENT fallback retain HTP. B8 needs both `max_gpu_batch=8` and `allow_b8=true`, GREEN/idle evidence and a profile. `allow_calibrated_gpu_strict=true` additionally needs explicit per-read calibration/cross-backend permission and closed computed dependencies; it does not change numeric provenance. Forced data-plane modes require a deployment transfer callback; unverified DMA-BUF fails explicitly. `graph_cache_enabled=false` rebuilds/frees each ggml graph after synchronization, but does not disable the OpenCL backend's persistent binary cache.
 
-The [audit](docs/DESIGN_ABLATION_AUDIT.md) explicitly marks the caller-supplied guard versus a future within-token R1/continue pipeline, real DMA-BUF bindings, physical residency accounting, learned gate calibration and Android probes as incomplete/device work. These presets prepare mechanism experiments; they do not supply device-quality results for E1–E6.
+The [audit](docs/DESIGN_ABLATION_AUDIT.md) explicitly marks the caller-supplied guard versus a future within-token R1/continue pipeline, the remaining device acceptance for DMA-BUF bindings, physical residency accounting, learned gate calibration and Android probes. These presets prepare mechanism experiments; they do not supply device-quality results for E1–E6.
 
 ## Module map
 
@@ -102,7 +102,7 @@ For embedding, construct `HeteroLoopRuntime` with two backend objects, then call
 
 ## llama.cpp integration
 
-`third_party/` contains instructions only. The 542-line [patch](patches/llama_cpp_heteroloop.patch) adds the public `llama-heteroloop.h` bridge, an isolated ggml graph builder, and an Ouro loader/full-R4 reference. It registers the existing `edge_ouro` GGUF architecture, aliases 24 physical weight layers over 96 logical KV layers, and uses the actual post-attention/post-FFN RMS norms and per-loop output norm. The inspected `arloop` loader is a different 0.6B/three-loop model and is not reused as Ouro.
+`third_party/` contains instructions only. The 647-line [patch](patches/llama_cpp_heteroloop.patch) adds the public `llama-heteroloop.h` bridge, an isolated ggml graph builder, and an Ouro loader/full-R4 reference. It registers the existing `edge_ouro` GGUF architecture, aliases 24 physical weight layers over 96 logical KV layers, and uses the actual post-attention/post-FFN RMS norms and per-loop output norm. The inspected `arloop` loader is a different 0.6B/three-loop model and is not reused as Ouro.
 
 Apply to an **independent, writable fork inside this repository**, based on the inspected fork layout. Do not apply to the read-only reference directories used during this task.
 
@@ -125,17 +125,10 @@ python tools/verify_llama_bridge.py --reference ../loop-ar-edge/third_party/llam
 
 This checks patch application without changing the reference, applies to a small temporary fixture under `build/`, and compiles the loader, graph bridge and device adapter against actual fork headers. The default host suite does not require that external folder.
 
-## Android SM8850 cross compilation
+## Android SM8850 platform binding (Milestone 2)
 
-Use NDK r27c (`27.2.12479018`), Hexagon SDK `6.7.0.0`, the SDK toolchain, and target OpenCL headers/library. Set these paths to local installations:
+Android online probes, the lazy paired HTP v81 / Adreno 840 factory, physical allocation accounting, rpcmem/DMA-heap transport, fenced FP16 writeback, Scheme-B four-point audit and `heteroloop_android_cli` are implemented. Both runners share all 57 policy flags through `runtime/cli_config`. **53/53 host CTests pass**; the bridge verifier checks **10 translation units plus two Android-only syscall branches** with `-Wall -Wextra -Wpedantic -Werror`.
 
-```powershell
-$env:ANDROID_NDK_ROOT = 'C:/Android/ndk/27.2.12479018'
-$env:HEXAGON_SDK_ROOT = 'C:/Qualcomm/Hexagon_SDK/6.7.0.0'
-$env:HEXAGON_TOOLS_ROOT = 'C:/Qualcomm/Hexagon_SDK/6.7.0.0/tools/HEXAGON_Tools/<installed-version>'
-$env:LLAMA_CPP_DIR = "$PWD/third_party/llama.cpp"
-cmake --preset android-sm8850 -DOpenCL_INCLUDE_DIR=<target-opencl-headers> -DOpenCL_LIBRARY=<target-libOpenCL.so>
-cmake --build --preset android-sm8850 --parallel
-```
+See [Android build, frame protocol and authorized-future Batch A-D instructions](docs/ANDROID_SM8850.md). Use NDK r27c / Hexagon SDK 6.7.0.0 and target OpenCL with `cmake --preset android-sm8850`, or `bash scripts/build_android_sm8850.sh`. Outputs are `libheteroloop.a`, `heteroloop_replay` and `heteroloop_android_cli`, plus backend libraries/skel. Replay stays a simulation; the device CLI submits actual graphs only when launched on Android.
 
-The toolchain sets `arm64-v8a`, API 28, `GGML_HEXAGON=ON`, `GGML_OPENCL=ON` and Adreno kernels. The inspected Hexagon CMake builds v81 skeletons. These are cross-compilation instructions; Android compilation and device numerical/performance acceptance remain unexecuted. This repository's verification uses no phone, remote server, or GPU experiment. D1–D9 review and the A–D hardware gates remain explicit in the original design documents.
+Status: **cross-build-ready source, pending NDK/backend link and on-device verification**. Windows syntax fixtures do not establish Android driver ABI or numerical acceptance. Scheme A remains the baseline; uncalibrated HTP inflation/missing UI telemetry remain unknown/YELLOW. Immutable snapshots and backend mirrors are charged separately, so 2K admission may fail the real memory floor. Batches A-D, held-out calibration and full matched-quality free generation remain pending separate authorization. No device/SSH/GPU run was performed.

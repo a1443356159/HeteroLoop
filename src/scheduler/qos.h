@@ -8,6 +8,7 @@ struct ResourceSample {
     uint64_t mem_available=8*1024*MiB;
     unsigned thermal=0;
     bool foreground_active=false,probe_known=true,low_memory=false;
+    double foreground_timestamp_ms=-1;
 };
 class QoSMonitor {
 public:
