@@ -1,0 +1,5 @@
+{
+  "adaptive_depth": true,
+  "chunk_size": 2048,
+  "hysteresis_calm_window": 0
+}

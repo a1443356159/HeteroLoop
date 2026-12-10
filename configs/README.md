@@ -10,7 +10,7 @@ Every JSON file is tested on A/B/C by `tools/validate_configs.py`. Files are par
 | `fixed_r1` … `fixed_r4` | Fixed output depth; other B-arm policies retained |
 | `ablation_immediate`, `ablation_on_demand`, `ablation_periodic_lag4` | Timing controls; default timing is demand-aware |
 | `ablation_fixed_lag4` | Periodic timing plus calibrated bounded Lag=4 read diagnostic |
-| `ablation_token_level`, `ablation_chunk8`, `ablation_chunk32` | Decision chunk 1/8/32; default 16 |
+| `ablation_token_level`, `ablation_chunk8`, `ablation_chunk32`, `ablation_task_level` | Decision granularity: Token (`1`) vs Chunk (`8/16/32`, default `16`) vs Task/Stage-level (`2048`) |
 | `ablation_no_coalesce`, `ablation_no_closure` | Fragmented one-token jobs / removal of monotonic scheduling filter |
 | `ablation_no_guard`, `ablation_no_debt_router`, `ablation_no_stage_prior`, `ablation_no_hysteresis`, `ablation_r1` | Independent Method 1 controls; adaptive routing explicitly enabled |
 | `ablation_gpu_only_affinity`, `ablation_htp_only_affinity` | Optional repair placement; mandatory native HTP safety remains |
