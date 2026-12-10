@@ -18,6 +18,9 @@ public:
     void Fence(MemoryLease);
     void Release(MemoryLease, bool device_complete);
     void SetAvailable(uint64_t bytes);
+    // Live OS free memory already excludes resident allocations. Charge only
+    // growth since the sample here, while retaining the startup budget above.
+    void ObserveMemAvailable(uint64_t bytes);
     uint64_t reserved() const;
     uint64_t peak() const;
     bool urgent() const;
@@ -28,6 +31,9 @@ private:
     struct Physical {uint64_t bytes;unsigned references=0,fenced_references=0;};
     mutable std::mutex mutex_;
     uint64_t available_, budget_, floor_, next_ = 1, reserved_ = 0, peak_ = 0;
+    std::optional<uint64_t> live_available_;
+    uint64_t sampled_reserved_=0;
+    bool Fits(uint64_t total) const; // mutex_ held
     std::map<uint64_t, Entry> entries_;
     std::map<std::string,Physical> physical_;
 };

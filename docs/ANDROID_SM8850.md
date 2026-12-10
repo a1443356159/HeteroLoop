@@ -1,10 +1,12 @@
-# Android SM8850 / PLK110 platform layer (Milestone 2)
+# Android SM8850 / PLK110 platform layer
 
-Status: **cross-build-ready source; pending NDK link and on-device verification**. Only the Windows host build, CTests and compile-only bridge verification have been executed. No device, loopback device proxy, SSH endpoint or inference backend was contacted. The runner never signs Batch A-D acceptance automatically.
+Status: **Milestone 3 cross-build and real PLK110 diagnostic bring-up verified at capacity 512**. The real weight audit, unit, full-versus-sliced FP16 equivalence, paired Tool-Wait and B0-B5 matrix passed. See [the measured report](PLK110_BRINGUP_REPORT.md), [summary](PLK110_BRINGUP_SUMMARY.json) and full evidence archive. The four-token smoke history is not a 512-token evaluation, and the runner never signs Batch A-D quality/performance acceptance automatically.
 
 ## Local cross-build
 
 Use NDK **r27c / 27.2.12479018**, Hexagon SDK **6.7.0.0**, its installed Hexagon tools, and Android arm64 OpenCL 3.0 headers/library. The toolchain validates the NDK revision, selects API 28 / arm64-v8a / c++_shared and enables `GGML_HEXAGON`, `GGML_OPENCL`, Adreno kernels and OpenCL target 300. Android thermal APIs are dynamically resolved so API-28 binaries can run with unknown global status on older releases. The inspected fork builds multiple HTP skeletons; the runner selects architecture 81 with `GGML_HEXAGON_ARCH=81`. `GGML_HEXAGON_HTP_ARCH` is not a supported selector in that fork.
+
+The installed directory used for bring-up is named `6.7.0.0`, but its SDK manifest reports **6.7.0.1**, with Tools **21.0.04**. The toolchain supplies the SDK's Android `PREBUILT_LIB_DIR`, propagates SDK variables through compiler probes and disables OpenMP to avoid an inaccessible device vendor `libomp.so`. The patch also removes literal quotes from DSP ExternalProject arguments. A Linux Hexagon compiler may require a host `libatomic.so.1`; the bring-up extracted this dependency inside the isolated build directory.
 
 Prepare an independent writable llama.cpp fork at `HeteroLoop/third_party/llama.cpp`, based on the reference revision identified in `LLAMA_BRIDGE_VERIFICATION.json`. Apply the **updated** patch once to an unpatched fork; a previously patched Milestone-1 fork needs the old patch reversed in that independent checkout first. Never patch any sibling reference directory.
 
@@ -29,6 +31,8 @@ Alternatively use `bash scripts/build_android_sm8850.sh` with the same environme
 `Sm8850DeviceFactory::CreatePair` constructs lazy adapters. Each model/backend/plane initialization, graph, reset, workspace release and teardown executes on its HTP Owner or GPU Worker thread. Both models read the same GGUF path, validate Ouro geometry through `llama_hl_model_geometry`, and retain independent **Scheme A** weight layouts. All tensors, including embedding/head, are assigned to the selected device buffer type. GPU identification requires Adreno 840; HTP is configured for v81. Each backend receives 96 contiguous FP16 **K/V pairs**, each tensor `[2048, L_cap]`; `L_cap` must be a multiple of 32, between 32 and 2048, because bridge attention pads to 32.
 
 Pass one `PhysicalMemoryLedger` through `RuntimeConfig.physical_memory` and the factory. Actual model/KV/compiled-graph allocation handles are reconciled atomically into it. The 64 MiB hidden ring and CPU-authoritative KV store are also charged. Imported DMA-BUFs use device/inode identities. A failed reconciliation retains the old reservation. Model loading has a conservative 3x-GGUF envelope; workspace and opaque driver allocations initially reserve 512 MiB and 256 MiB **per backend**. Compiled graph buffers consume the workspace envelope, with its unallocated remainder retained; cache eviction stays within that envelope. URGENT fences and releases the GPU graph cache and workspace leases. Driver-private reservations remain conservative envelopes, not measured physical proof.
+
+Live OS `MemAvailable` already excludes resident allocations. `ObserveMemAvailable` therefore checks the live floor and reservation growth since that sample separately from the retained startup reservation ceiling. It does not subtract all resident reservations from live free memory again. `SetAvailable` retains its total-capacity semantics for callers that supply a total admission budget.
 
 Device snapshots contain immutable FP16 copies of the exact read set. Their storage and any DMA mirror are separately charged and released with the last payload alias. The authoritative CPU copy and two backend KV copies are **not deduplicated**: 2K is 1536 MiB per full copy, before weights, temporary snapshots and workspaces. Consequently a real 2K dual-backend run may be refused on an 8 GiB available-memory sample. That refusal is intentional; reducing capacity or implementing a separately validated shared/zero-copy authoritative store is required before admission. Do not replace the actual accounting with the design's ideal single-KV estimate. Snapshot copying is a conservative correctness path; its control-thread copy cost still requires device profiling before latency-budget admission.
 
@@ -56,10 +60,10 @@ The foreground app should derive interval percentiles from its frame callback / 
 
 ## Authorized future device runs
 
-**Do not run these until device Batches are separately authorized.** The examples below are device-shell commands after an operator has installed a signed/compatible package. There is no device launch script in this repository. `heteroloop_replay` remains a mock simulation even when built for Android; use `heteroloop_android_cli` for actual graphs.
+**Device runs require authorization.** For the isolated PLK110 bring-up, run `tools/plk110_bringup.py` on `flint-1063` from `/home/yuanyiyan/heteroloop_v1_build/`; its stage/run/inventory/cleanup actions hold the device lock and enforce foreign-process and thermal checks. The examples below show the underlying device-shell CLI syntax after a compatible package has been installed; they do not replace that guarded host launcher. `heteroloop_replay` remains a mock simulation even when built for Android; use `heteroloop_android_cli` for actual graphs.
 
 ```sh
-cd /data/local/tmp/heteroloop
+cd /data/local/tmp/heteroloop_v1
 export LD_LIBRARY_PATH="$PWD/lib:/system/lib64:/vendor/lib64"
 export GGML_HEXAGON_LIBHTP_DIR="$PWD/lib"
 export ADSP_LIBRARY_PATH="$PWD/lib;/vendor/lib/rfsa/adsp;/dsp"
@@ -81,7 +85,7 @@ Prompt files are ordinary UTF-8 text tokenized with the GGUF vocabulary. Capacit
 
 | Gate | Runner evidence | Additional acceptance work before advancing |
 |---|---|---|
-| A: native numerics/guard | `e1_equiv`: native full-R4 versus 1+3, 2+2, 3+1 HTP slices over the same fixed tokens; per-token/round/layer FP16 hashes and bitwise comparison | Native context reference, numeric tolerances, logits/hidden equivalence, held-out learned/within-token guard quality at L512/2048. Hash equality is a diagnostic, not tolerance calibration. |
+| A: native numerics/guard | `e1_equiv`: native full-R4 versus 1+3, 2+2, 3+1 HTP slices over the same fixed tokens; per-token/round/layer FP16 hashes and direct word comparison | Native context reference, numeric tolerances, logits/hidden equivalence, held-out learned/within-token guard quality at L512/2048. Bitwise equality is a diagnostic, not tolerance calibration. |
 | B: hardware/resources | `unit`, `weight_audit`, `e4_qos`: lazy dual backend startup, transfer self-check, transaction fences, resource samples | Match model/build hashes; compare cold/warm `.cl_cache`; verify actual physical/workspace/driver peaks and DMA lifetime under faults; validate socket timestamps/permissions and thermal thresholds; freeze foreground protocol. |
 | C: Tool-Wait | `e52_toolwait`: fixed prompt, paired ToolIssued/Returned events, actual paced windows, Strict catch-up and first resumed output | Repeat four timing policies and HTP/GPU controls; pair return-to-first-output, task results, error/truncation, thermal state and energy. |
 | D: joint system | `e6_matrix`: six fixed-history diagnostic B arms, effective policies and real resource logs | Run separate matched-quality **free generation** and held-out task scoring; repeat Idle/Steady-FG/Burst-FG, randomized order, adequate sample size and paired confidence intervals. The CLI matrix does not implement or certify that full evaluation protocol. |

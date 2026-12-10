@@ -126,7 +126,7 @@ void HeteroLoopRuntime::ReconcileDebt(){
     }
 }
 void HeteroLoopRuntime::ObserveResources(const ResourceSample & sample) {
-    CheckCoordinator();memory_->SetAvailable(sample.mem_available);
+    CheckCoordinator();memory_->ObserveMemAvailable(sample.mem_available);
     last_idle_=!sample.foreground_active&&sample.probe_known;
     const auto tier=coordinator_.qos.Update(sample);gpu_->SetQoS(tier,last_idle_);
     // Workspace leases stay charged until the device fence is observed, including URGENT/cancel.

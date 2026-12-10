@@ -1,0 +1,784 @@
+{
+  "schema_version": 1,
+  "status": "PASS_DIAGNOSTIC_BRINGUP",
+  "acceptance_signed": false,
+  "source_base_commit": "a86648aa60a87ccea3e61a6a3bed9ef55ddd27df",
+  "run_started_utc": "2026-12-10T15:27:50.889488+00:00",
+  "cleanup_completed_utc": "2026-12-10T15:46:31.861978+00:00",
+  "build": {
+    "host": "flint-1063",
+    "root": "/home/yuanyiyan/heteroloop_v1_build",
+    "target_abi": "arm64-v8a",
+    "api": 28,
+    "ndk": "27.2.12479018 (r27c)",
+    "hexagon_sdk_directory_version": "6.7.0.0",
+    "hexagon_sdk_manifest_version": "6.7.0.1",
+    "hexagon_tools": "21.0.04",
+    "cmake": "4.5.1",
+    "ninja": "1.13.2",
+    "reference_llama_commit": "17701e48d7fa3b7dac949cb9e5e6d241a382333c",
+    "reference_local_changes_preserved": true,
+    "sdk_exception_authorized_by_user": true,
+    "targets": [
+      "heteroloop",
+      "heteroloop_replay",
+      "heteroloop_android_cli",
+      "htp-v81"
+    ],
+    "ggml_hexagon": true,
+    "ggml_opencl": true,
+    "ggml_openmp": false
+  },
+  "device": {
+    "model": "PLK110",
+    "serial": "127.0.0.1:15002",
+    "root": "/data/local/tmp/heteroloop_v1",
+    "capacity": 512,
+    "prompt": "Hello world.\n",
+    "prompt_tokens": 4,
+    "simulation": false,
+    "scheme": "A"
+  },
+  "stages": {
+    "weight_audit": {
+      "status": "PASS",
+      "exit_code": 0,
+      "supervised_wall_seconds": 2.662680817011278,
+      "telemetry_span_ms": 0.2547920010983944,
+      "thermals": {
+        "start": {
+          "battery": 30.7,
+          "skin": 30.17236,
+          "max_nsp": 34.3,
+          "thermal_status": 0
+        },
+        "end": {
+          "battery": 30.7,
+          "skin": 30.17236,
+          "max_nsp": 34.3,
+          "thermal_status": 0
+        },
+        "sampled_peak": {
+          "battery": 30.7,
+          "skin": 30.17236,
+          "max_nsp": 34.3,
+          "thermal_status": 0
+        }
+      },
+      "proc_resource_sample_peak_bytes": {
+        "rss": null,
+        "pss": null,
+        "private_dirty": null
+      },
+      "external_smaps_sample_peak_bytes": {
+        "Rss": null,
+        "Pss": null,
+        "Private_Dirty": null
+      },
+      "min_external_mem_available_bytes": 7931301888,
+      "device_summaries": [],
+      "tool_wait": [],
+      "equivalence": [],
+      "audit": {
+        "checks": [
+          {
+            "condition": "htp_repack_buffer_exposed",
+            "evidence": "ggml exposes allocation handles; no stable native repack/physical-handle ABI",
+            "known": false,
+            "passed": false
+          },
+          {
+            "condition": "shared_handle_dual_mappable",
+            "evidence": "FP16 DMA-BUF prefix import does not prove shared weight mapping on HTP",
+            "known": false,
+            "passed": false
+          },
+          {
+            "condition": "opencl_npu_q4_0_layout",
+            "evidence": "no OpenCL kernel for HTP-native Q4_0 repack layout is registered by this platform",
+            "known": true,
+            "passed": false
+          },
+          {
+            "condition": "htp_no_hidden_weight_copy",
+            "evidence": "driver-internal weight copies require separate residency evidence",
+            "known": false,
+            "passed": false
+          }
+        ],
+        "event": "weight_audit",
+        "event_seq": 2,
+        "mode": "weight_audit",
+        "monotonic_ms": 30102246.437318,
+        "read_only": true,
+        "schema_version": 1,
+        "scheme": "A"
+      }
+    },
+    "unit-final": {
+      "status": "PASS",
+      "exit_code": 0,
+      "supervised_wall_seconds": 5.061106022039894,
+      "telemetry_span_ms": 4086.237759001553,
+      "thermals": {
+        "start": {
+          "battery": 30.9,
+          "skin": 30.4262,
+          "max_nsp": 34.7,
+          "thermal_status": 0
+        },
+        "end": {
+          "battery": 31.0,
+          "skin": 30.44748,
+          "max_nsp": 39.3,
+          "thermal_status": 0
+        },
+        "sampled_peak": {
+          "battery": 31.0,
+          "skin": 30.44748,
+          "max_nsp": 40.1,
+          "thermal_status": 0
+        }
+      },
+      "proc_resource_sample_peak_bytes": {
+        "rss": 613445632,
+        "pss": 581625856,
+        "private_dirty": 550047744
+      },
+      "external_smaps_sample_peak_bytes": {
+        "Rss": 573759488,
+        "Pss": 564982784,
+        "Private_Dirty": 544919552
+      },
+      "min_external_mem_available_bytes": 5744324608,
+      "device_summaries": [
+        {
+          "acceptance_signed": false,
+          "event": "device_summary",
+          "event_seq": 20,
+          "fixed_history": true,
+          "ledger_peak_bytes": 5023087968,
+          "mode": "unit",
+          "monotonic_ms": 30273241.119024,
+          "reserved_bytes": 4558525440,
+          "schema_version": 1,
+          "simulation": false,
+          "strict_pass": true,
+          "tokens": 4,
+          "tool_return_to_first_output_ms": 64.8442710004747,
+          "tool_return_to_read_ms": 0.316562000662088,
+          "tool_window_ms": 0,
+          "wall_ms": 894.1433329992
+        }
+      ],
+      "tool_wait": [
+        {
+          "elapsed_ms": 15.589375000447,
+          "event": "tool_wait",
+          "event_seq": 16,
+          "monotonic_ms": 30273160.209597,
+          "requested_ms": 0,
+          "schema_version": 1,
+          "strict_prefix_after": 4,
+          "strict_prefix_before": 4
+        }
+      ],
+      "equivalence": [],
+      "backends": [
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 3,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2975997280,
+          "ledger_reserved_bytes": 2516852736,
+          "loop_count": 4,
+          "monotonic_ms": 30269676.327254,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        },
+        {
+          "backend": "opencl",
+          "description": "QUALCOMM Adreno(TM) 840",
+          "dmabuf_error": "",
+          "dmabuf_tested": true,
+          "dmabuf_verified": true,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 4,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 5023087968,
+          "ledger_reserved_bytes": 4558525440,
+          "loop_count": 4,
+          "monotonic_ms": 30272346.453816,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 833713152,
+          "workspace_envelope_bytes": 536870912
+        }
+      ]
+    },
+    "e1_equiv": {
+      "status": "PASS",
+      "exit_code": 0,
+      "supervised_wall_seconds": 7.752131829038262,
+      "telemetry_span_ms": 5144.831092000008,
+      "thermals": {
+        "start": {
+          "battery": 31.0,
+          "skin": 30.4528,
+          "max_nsp": 37.8,
+          "thermal_status": 0
+        },
+        "end": {
+          "battery": 31.0,
+          "skin": 30.76212,
+          "max_nsp": 38.6,
+          "thermal_status": 0
+        },
+        "sampled_peak": {
+          "battery": 31.0,
+          "skin": 30.76212,
+          "max_nsp": 44.8,
+          "thermal_status": 0
+        }
+      },
+      "proc_resource_sample_peak_bytes": {
+        "rss": null,
+        "pss": null,
+        "private_dirty": null
+      },
+      "external_smaps_sample_peak_bytes": {
+        "Rss": 464510976,
+        "Pss": 455604224,
+        "Private_Dirty": 436674560
+      },
+      "min_external_mem_available_bytes": 7085158400,
+      "device_summaries": [],
+      "tool_wait": [],
+      "equivalence": [
+        {
+          "acceptance_signed": false,
+          "event": "e1_equivalence",
+          "event_seq": 772,
+          "fp16_bitwise_equal": true,
+          "fp16_words_compared": 1572864,
+          "monotonic_ms": 30277508.57397,
+          "schema_version": 1,
+          "split": 1
+        },
+        {
+          "acceptance_signed": false,
+          "event": "e1_equivalence",
+          "event_seq": 1158,
+          "fp16_bitwise_equal": true,
+          "fp16_words_compared": 1572864,
+          "monotonic_ms": 30278923.895011,
+          "schema_version": 1,
+          "split": 2
+        },
+        {
+          "acceptance_signed": false,
+          "event": "e1_equivalence",
+          "event_seq": 1544,
+          "fp16_bitwise_equal": true,
+          "fp16_words_compared": 1572864,
+          "monotonic_ms": 30280223.710219,
+          "schema_version": 1,
+          "split": 3
+        }
+      ]
+    },
+    "e52-demand-aware": {
+      "status": "PASS",
+      "exit_code": 0,
+      "supervised_wall_seconds": 5.753032863023691,
+      "telemetry_span_ms": 4253.860571000725,
+      "thermals": {
+        "start": {
+          "battery": 31.0,
+          "skin": 30.69676,
+          "max_nsp": 34.7,
+          "thermal_status": 0
+        },
+        "end": {
+          "battery": 31.0,
+          "skin": 30.71576,
+          "max_nsp": 38.2,
+          "thermal_status": 0
+        },
+        "sampled_peak": {
+          "battery": 31.0,
+          "skin": 30.71576,
+          "max_nsp": 42.4,
+          "thermal_status": 0
+        }
+      },
+      "proc_resource_sample_peak_bytes": {
+        "rss": 616656896,
+        "pss": 584714240,
+        "private_dirty": 552583168
+      },
+      "external_smaps_sample_peak_bytes": {
+        "Rss": 577396736,
+        "Pss": 568578048,
+        "Private_Dirty": 548040704
+      },
+      "min_external_mem_available_bytes": 5677117440,
+      "device_summaries": [
+        {
+          "acceptance_signed": false,
+          "event": "device_summary",
+          "event_seq": 31,
+          "fixed_history": true,
+          "ledger_peak_bytes": 5023087968,
+          "mode": "e52_toolwait",
+          "monotonic_ms": 30310263.951301,
+          "reserved_bytes": 4561867776,
+          "schema_version": 1,
+          "simulation": false,
+          "strict_pass": true,
+          "tokens": 4,
+          "tool_return_to_first_output_ms": 36.5169799998403,
+          "tool_return_to_read_ms": 0.36625000089407,
+          "tool_window_ms": 400,
+          "wall_ms": 1166.66723999754
+        }
+      ],
+      "tool_wait": [
+        {
+          "elapsed_ms": 403.524530999362,
+          "event": "tool_wait",
+          "event_seq": 27,
+          "monotonic_ms": 30310208.496718,
+          "requested_ms": 400,
+          "schema_version": 1,
+          "strict_prefix_after": 4,
+          "strict_prefix_before": 1
+        }
+      ],
+      "equivalence": []
+    },
+    "e52-on-demand": {
+      "status": "PASS",
+      "exit_code": 0,
+      "supervised_wall_seconds": 8.370441793987993,
+      "telemetry_span_ms": 4627.949478000402,
+      "thermals": {
+        "start": {
+          "battery": 31.0,
+          "skin": 30.72032,
+          "max_nsp": 37.8,
+          "thermal_status": 0
+        },
+        "end": {
+          "battery": 31.0,
+          "skin": 30.96884,
+          "max_nsp": 37.8,
+          "thermal_status": 0
+        },
+        "sampled_peak": {
+          "battery": 31.0,
+          "skin": 30.96884,
+          "max_nsp": 41.7,
+          "thermal_status": 0
+        }
+      },
+      "proc_resource_sample_peak_bytes": {
+        "rss": 612708352,
+        "pss": 580888576,
+        "private_dirty": 549920768
+      },
+      "external_smaps_sample_peak_bytes": {
+        "Rss": 603836416,
+        "Pss": 572016640,
+        "Private_Dirty": 547287040
+      },
+      "min_external_mem_available_bytes": 5222637568,
+      "device_summaries": [
+        {
+          "acceptance_signed": false,
+          "event": "device_summary",
+          "event_seq": 31,
+          "fixed_history": true,
+          "ledger_peak_bytes": 5023087968,
+          "mode": "e52_toolwait",
+          "monotonic_ms": 30317548.612028,
+          "reserved_bytes": 4561867776,
+          "schema_version": 1,
+          "simulation": false,
+          "strict_pass": true,
+          "tokens": 4,
+          "tool_return_to_first_output_ms": 160.564115002751,
+          "tool_return_to_read_ms": 126.036927003413,
+          "tool_window_ms": 400,
+          "wall_ms": 1269.71203099936
+        }
+      ],
+      "tool_wait": [
+        {
+          "elapsed_ms": 400.102396000177,
+          "event": "tool_wait",
+          "event_seq": 27,
+          "monotonic_ms": 30317368.060621,
+          "requested_ms": 400,
+          "schema_version": 1,
+          "strict_prefix_after": 0,
+          "strict_prefix_before": 0
+        }
+      ],
+      "equivalence": []
+    },
+    "e6_matrix": {
+      "status": "PASS",
+      "exit_code": 0,
+      "supervised_wall_seconds": 52.48436224501347,
+      "telemetry_span_ms": 50391.32633499801,
+      "thermals": {
+        "start": {
+          "battery": 31.0,
+          "skin": 30.97872,
+          "max_nsp": 37.0,
+          "thermal_status": 0
+        },
+        "end": {
+          "battery": 31.2,
+          "skin": 31.59052,
+          "max_nsp": 39.3,
+          "thermal_status": 0
+        },
+        "sampled_peak": {
+          "battery": 31.2,
+          "skin": 31.67716,
+          "max_nsp": 47.5,
+          "thermal_status": 0
+        }
+      },
+      "proc_resource_sample_peak_bytes": {
+        "rss": 615743488,
+        "pss": 583817216,
+        "private_dirty": 553484288
+      },
+      "external_smaps_sample_peak_bytes": {
+        "Rss": 637333504,
+        "Pss": 605405184,
+        "Private_Dirty": 575074304
+      },
+      "min_external_mem_available_bytes": 5055729664,
+      "device_summaries": [
+        {
+          "acceptance_signed": false,
+          "event": "device_summary",
+          "event_seq": 32,
+          "fixed_history": true,
+          "ledger_peak_bytes": 5023087968,
+          "mode": "e6_matrix",
+          "monotonic_ms": 30326219.085722,
+          "reserved_bytes": 4558525440,
+          "schema_version": 1,
+          "simulation": false,
+          "strict_pass": true,
+          "tokens": 4,
+          "tool_return_to_first_output_ms": 66.1919800005853,
+          "tool_return_to_read_ms": 0.364375002682209,
+          "tool_window_ms": 400,
+          "wall_ms": 1276.28822899982
+        },
+        {
+          "acceptance_signed": false,
+          "event": "device_summary",
+          "event_seq": 63,
+          "fixed_history": true,
+          "ledger_peak_bytes": 5023087968,
+          "mode": "e6_matrix",
+          "monotonic_ms": 30330381.604679,
+          "reserved_bytes": 4561867776,
+          "schema_version": 1,
+          "simulation": false,
+          "strict_pass": true,
+          "tokens": 4,
+          "tool_return_to_first_output_ms": 36.16156199947,
+          "tool_return_to_read_ms": 0.318645998835564,
+          "tool_window_ms": 400,
+          "wall_ms": 1103.15546800196
+        },
+        {
+          "acceptance_signed": false,
+          "event": "device_summary",
+          "event_seq": 94,
+          "fixed_history": true,
+          "ledger_peak_bytes": 5023087968,
+          "mode": "e6_matrix",
+          "monotonic_ms": 30334598.627073,
+          "reserved_bytes": 4561867776,
+          "schema_version": 1,
+          "simulation": false,
+          "strict_pass": true,
+          "tokens": 4,
+          "tool_return_to_first_output_ms": 36.7865099981427,
+          "tool_return_to_read_ms": 0.357239000499249,
+          "tool_window_ms": 400,
+          "wall_ms": 1076.14999900013
+        },
+        {
+          "acceptance_signed": false,
+          "event": "device_summary",
+          "event_seq": 125,
+          "fixed_history": true,
+          "ledger_peak_bytes": 5023087968,
+          "mode": "e6_matrix",
+          "monotonic_ms": 30340936.539206,
+          "reserved_bytes": 4561867776,
+          "schema_version": 1,
+          "simulation": false,
+          "strict_pass": true,
+          "tokens": 4,
+          "tool_return_to_first_output_ms": 36.5465619973838,
+          "tool_return_to_read_ms": 0.364322997629642,
+          "tool_window_ms": 400,
+          "wall_ms": 1099.89468700066
+        },
+        {
+          "acceptance_signed": false,
+          "event": "device_summary",
+          "event_seq": 156,
+          "fixed_history": true,
+          "ledger_peak_bytes": 5023087968,
+          "mode": "e6_matrix",
+          "monotonic_ms": 30347541.382172,
+          "reserved_bytes": 4561867776,
+          "schema_version": 1,
+          "simulation": false,
+          "strict_pass": true,
+          "tokens": 4,
+          "tool_return_to_first_output_ms": 36.4592190012336,
+          "tool_return_to_read_ms": 0.367084000259638,
+          "tool_window_ms": 400,
+          "wall_ms": 1111.04801999778
+        },
+        {
+          "acceptance_signed": false,
+          "event": "device_summary",
+          "event_seq": 187,
+          "fixed_history": true,
+          "ledger_peak_bytes": 5023087968,
+          "mode": "e6_matrix",
+          "monotonic_ms": 30372319.50159,
+          "reserved_bytes": 4561867776,
+          "schema_version": 1,
+          "simulation": false,
+          "strict_pass": true,
+          "tokens": 4,
+          "tool_return_to_first_output_ms": 36.574948001653,
+          "tool_return_to_read_ms": 0.404219001531601,
+          "tool_window_ms": 400,
+          "wall_ms": 1072.85463500023
+        }
+      ],
+      "tool_wait": [
+        {
+          "elapsed_ms": 400.084271002561,
+          "event": "tool_wait",
+          "event_seq": 28,
+          "monotonic_ms": 30326137.173535,
+          "requested_ms": 400,
+          "schema_version": 1,
+          "strict_prefix_after": 4,
+          "strict_prefix_before": 4
+        },
+        {
+          "elapsed_ms": 400.139061998576,
+          "event": "tool_wait",
+          "event_seq": 59,
+          "monotonic_ms": 30330328.09395,
+          "requested_ms": 400,
+          "schema_version": 1,
+          "strict_prefix_after": 4,
+          "strict_prefix_before": 1
+        },
+        {
+          "elapsed_ms": 400.648802001029,
+          "event": "tool_wait",
+          "event_seq": 90,
+          "monotonic_ms": 30334543.998688,
+          "requested_ms": 400,
+          "schema_version": 1,
+          "strict_prefix_after": 4,
+          "strict_prefix_before": 1
+        },
+        {
+          "elapsed_ms": 402.541198000312,
+          "event": "tool_wait",
+          "event_seq": 121,
+          "monotonic_ms": 30340882.238373,
+          "requested_ms": 400,
+          "schema_version": 1,
+          "strict_prefix_after": 4,
+          "strict_prefix_before": 1
+        },
+        {
+          "elapsed_ms": 402.791353996843,
+          "event": "tool_wait",
+          "event_seq": 152,
+          "monotonic_ms": 30347487.282745,
+          "requested_ms": 400,
+          "schema_version": 1,
+          "strict_prefix_after": 4,
+          "strict_prefix_before": 1
+        },
+        {
+          "elapsed_ms": 400.207084000111,
+          "event": "tool_wait",
+          "event_seq": 183,
+          "monotonic_ms": 30372265.306798,
+          "requested_ms": 400,
+          "schema_version": 1,
+          "strict_prefix_after": 4,
+          "strict_prefix_before": 1
+        }
+      ],
+      "equivalence": [],
+      "arms": [
+        {
+          "ablation": 0,
+          "event": "matrix_arm",
+          "event_seq": 2,
+          "foreground_source": "",
+          "monotonic_ms": 30321928.33989,
+          "schema_version": 1
+        },
+        {
+          "ablation": 1,
+          "event": "matrix_arm",
+          "event_seq": 33,
+          "foreground_source": "",
+          "monotonic_ms": 30326361.952753,
+          "schema_version": 1
+        },
+        {
+          "ablation": 2,
+          "event": "matrix_arm",
+          "event_seq": 64,
+          "foreground_source": "",
+          "monotonic_ms": 30330551.649314,
+          "schema_version": 1
+        },
+        {
+          "ablation": 3,
+          "event": "matrix_arm",
+          "event_seq": 95,
+          "foreground_source": "",
+          "monotonic_ms": 30334773.970615,
+          "schema_version": 1
+        },
+        {
+          "ablation": 4,
+          "event": "matrix_arm",
+          "event_seq": 126,
+          "foreground_source": "",
+          "monotonic_ms": 30341121.767644,
+          "schema_version": 1
+        },
+        {
+          "ablation": 5,
+          "event": "matrix_arm",
+          "event_seq": 157,
+          "foreground_source": "",
+          "monotonic_ms": 30347715.257329,
+          "schema_version": 1
+        }
+      ]
+    }
+  },
+  "manifest_sha256": {
+    "heteroloop_android_cli": "95d1215535436239177ffd7c01018ccb3113e79b4bd434d8acb73417e9d47fdb",
+    "heteroloop_replay": "bbb1f77a9c76570251830fa1bc4bfeefb2be7b0cb3dbcedfa2266c5ea00175d6",
+    "lib/libc++_shared.so": "f9992c4ba6b7c5a716e3a202fceb1ce029d6a2b0605838ac6b3219f489dd7970",
+    "lib/libggml-base.so": "31aa37dbd85bb58c219f2996e1ad23e64271db888b4b2d814ae8fc5d55be10ab",
+    "lib/libggml-cpu.so": "267fdd041babffc7cc4f4479c16904c8b36c00b01efb16a820acc8dba4b8d740",
+    "lib/libggml-hexagon.so": "620f770fd6fce599cd66f74fbc69fe3002fb56adeaaed3bab65c9ff7cf9c9f53",
+    "lib/libggml-htp-v81.so": "db38e12c3924626c374361bd838f4be4526fb0d4b46284f9842143afecb0e8d8",
+    "lib/libggml-opencl.so": "fff558003e95acac20c8a14655b52aabf3a6b2c618aed1390a3881b684f287e7",
+    "lib/libggml.so": "314d1294e2213ed22401290c40e74b054cf3081b659d2ebca485a6b08a6108ce",
+    "lib/libllama.so": "2ddeebc74145e92dd00fd6cfc7f9db59dbe913a6c97b9e269763e2ab83aaa9da",
+    "ouro-q4.gguf": "00eecef2dab71d8363fd627bd56dd34d61142eab94f233b45e5a054a2b52ed3a",
+    "prompts/smoke.txt": "6472bf692aaf270d5f9dc40c5ecab8f826ecc92425c8bac4d1ea69bcbbddaea4"
+  },
+  "cache": {
+    "clbin_files": 300,
+    "kib": 8180,
+    "removed_on_cleanup": true
+  },
+  "memory": {
+    "ledger_peak_bytes": 5023087968,
+    "unit_reserved_bytes": 4558525440,
+    "max_successful_sampled_rss_bytes": 637333504,
+    "max_successful_sampled_pss_bytes": 605405184,
+    "htp_weights_bytes": 839131136,
+    "gpu_weights_bytes": 833713152,
+    "kv_bytes_per_copy": 402653184,
+    "kv_copies": 3,
+    "hidden_pool_bytes": 67108864,
+    "workspace_envelope_bytes_per_backend": 536870912,
+    "driver_envelope_bytes_per_backend": 268435456,
+    "opaque_driver_physical_peak_measured": false
+  },
+  "thermal": {
+    "initial": {
+      "battery": 30.8,
+      "skin": 29.84936,
+      "max_nsp": 33.6,
+      "thermal_status": 0
+    },
+    "sampled_peak": {
+      "battery": 31.3,
+      "skin": 31.67716,
+      "max_nsp": 47.5,
+      "thermal_status": 0
+    },
+    "final": {
+      "battery": 31.3,
+      "skin": 30.84648,
+      "max_nsp": 35.1,
+      "thermal_status": 0
+    },
+    "final_mem_available_kib": 8017380,
+    "violations": 0
+  },
+  "cleanup": {
+    "phone_directory_removed": true,
+    "stray_inference_processes": 0,
+    "foreign_processes_killed": 0,
+    "self_processes_killed": 0,
+    "lock_released": true,
+    "empty_lock_inode_retained": true
+  },
+  "host_validation": {
+    "build": "PASS",
+    "ctest_passed": 53,
+    "ctest_failed": 0,
+    "bridge_translation_units": 10,
+    "bridge_additional_android_branch_checks": 2
+  },
+  "evidence": {
+    "path": "docs/PLK110_BRINGUP_EVIDENCE.tar.gz",
+    "sha256": "6f83380ba8e1cf2c4a546e5486223cc40b97b59b4a13c1920d9010bd5b2e1fba",
+    "bytes": 978983
+  },
+  "limitations": [
+    "Four-token fixed-history diagnostic at capacity 512, not a 512-token context run.",
+    "Native HTP bridge Full R4 comparison; independent standard llama_context/logit/quality acceptance remains unsigned.",
+    "No foreground producer or uncontended HTP calibration; probe_known=false, rho_htp=null, conservative QoS YELLOW.",
+    "One sequential observation per Tool-Wait policy and matrix arm; no statistical speedup, energy or held-out quality claim.",
+    "Driver-private allocations remain envelopes; RSS/PSS and thermal peaks are sampled, not exhaustive physical peak measurements."
+  ]
+}

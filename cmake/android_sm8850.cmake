@@ -17,6 +17,11 @@ set(ANDROID_PLATFORM android-28 CACHE STRING "")
 set(ANDROID_STL c++_shared CACHE STRING "")
 set(HEXAGON_SDK_ROOT "$ENV{HEXAGON_SDK_ROOT}" CACHE PATH "Hexagon SDK 6.7.0.0")
 set(HEXAGON_TOOLS_ROOT "$ENV{HEXAGON_TOOLS_ROOT}" CACHE PATH "SDK toolchain")
+# hexagon_fun.cmake uses this unquoted in string(FIND), even for the ARM host
+# stub. DSP ExternalProjects supply their own toolv21_v81 value separately.
+set(PREBUILT_LIB_DIR android_aarch64 CACHE STRING "Hexagon SDK ARM64 FastRPC directory")
+list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES
+  HEXAGON_SDK_ROOT HEXAGON_TOOLS_ROOT PREBUILT_LIB_DIR)
 if(NOT EXISTS "${HEXAGON_SDK_ROOT}/build/cmake/hexagon_fun.cmake")
   message(FATAL_ERROR "Set HEXAGON_SDK_ROOT to SDK 6.7.0.0")
 endif()
@@ -31,6 +36,7 @@ set(GGML_OPENCL_TARGET_VERSION 300 CACHE STRING "" FORCE)
 set(GGML_OPENCL_USE_ADRENO_KERNELS ON CACHE BOOL "" FORCE)
 set(GGML_OPENCL_EMBED_KERNELS ON CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+set(GGML_OPENMP OFF CACHE BOOL "Avoid inaccessible vendor libomp.so at device load" FORCE)
 set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS ON CACHE BOOL "llama/ggml shared; heteroloop explicitly STATIC" FORCE)
 # Supply Android OpenCL_INCLUDE_DIR and OpenCL_LIBRARY, never a Windows import library.

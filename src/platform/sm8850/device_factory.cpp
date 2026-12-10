@@ -1,4 +1,5 @@
 #include "platform/sm8850/device_factory.h"
+#include "platform/android/probes.h"
 #include <filesystem>
 #include <sstream>
 #include <fstream>
@@ -198,6 +199,17 @@ LlamaDeviceBindings make_binding(const Sm8850Options & o,std::shared_ptr<Physica
     }
     if(o.policy.transport_policy=="dmabuf_only"&&gpu&&!dma->verified())throw std::runtime_error("dmabuf_only: heap/OpenCL import verification failed: "+dma->error());
     s->transfer=std::make_shared<AsymmetricTransferDriver>(std::move(hooks),dma);
+    if(o.telemetry) {
+        uint64_t weight_bytes=0;
+        for(auto buffer:weights)weight_bytes+=ggml_backend_buffer_get_size(buffer);
+        o.telemetry->Emit("sm8850_backend",MonotonicMs(),{{"backend",gpu?"opencl":"hexagon"},
+            {"description",description},{"physical_layers",int(g.physical_layers)},{"loop_count",int(g.loop_count)},
+            {"hidden_dim",int(g.hidden_dim)},{"weights_bytes",double(weight_bytes)},
+            {"kv_bytes",double(plane_bytes)},{"workspace_envelope_bytes",double(o.workspace_bytes)},
+            {"driver_envelope_bytes",double(o.driver_private_bytes)},{"dmabuf_tested",gpu},
+            {"dmabuf_verified",gpu&&dma->verified()},{"dmabuf_error",gpu?dma->error():std::string()},
+            {"ledger_reserved_bytes",double(s->ledger->reserved())},{"ledger_peak_bytes",double(s->ledger->peak())}});
+    }
     LlamaDeviceBindings b;b.model=s->model;b.backend=s->backend;b.planes=s->planes;
     b.gpu_worker=gpu;b.workspace_limit_bytes=o.workspace_bytes;b.graph_cache_enabled=o.policy.graph_cache_enabled;
     b.verified_dmabuf=s->transfer->verified();

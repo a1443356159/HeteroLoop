@@ -2,6 +2,7 @@
 #include "runtime/backend.h"
 #include "runtime/memory_ledger.h"
 #include "platform/sm8850/weight_sharing_auditor.h"
+#include "telemetry/emitter.h"
 #include <memory>
 #ifdef HETEROLOOP_LLAMA
 #include "backends/llama_cpp/device_backend.h"
@@ -13,6 +14,7 @@ struct Sm8850Options {
     unsigned capacity=2048;
     uint64_t workspace_bytes=512*MiB,driver_private_bytes=256*MiB;
     PolicyConfig policy;
+    TelemetryEmitter * telemetry=nullptr; // must outlive the paired owner threads
     void Validate() const;
     uint64_t plane_bytes() const;
 };

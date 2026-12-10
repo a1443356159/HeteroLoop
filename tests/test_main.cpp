@@ -144,6 +144,19 @@ void memory_test(){
     PhysicalMemoryLedger m(2048*MiB);auto a=m.Reserve("shared",256*MiB);CHECK(a);auto b=m.Reserve("shared",256*MiB);CHECK(b);CHECK(m.reserved()==256*MiB);
     CHECK(a->id!=b->id);CHECK(!m.Reserve("large",300*MiB));m.Release(*a,true);Throws([&]{m.Release(*a,true);});CHECK(m.reserved()==256*MiB);m.Release(*b,false);CHECK(!m.Reserve("shared",256*MiB));CHECK(m.reserved()==256*MiB);m.Release(*b,true);CHECK(m.reserved()==0);
     m.SetAvailable(1500*MiB);CHECK(m.urgent());CHECK(!m.Reserve("small",1));CHECK(m.peak()==256*MiB);
+    // Live MemAvailable already excludes the model/KV allocation. Repeated
+    // samples must retain the startup ceiling and charge new growth once.
+    PhysicalMemoryLedger live(8192*MiB,8192*MiB);
+    auto resident=live.Reserve("resident",4608*MiB);CHECK(resident);
+    live.ObserveMemAvailable(5120*MiB);CHECK(!live.urgent());
+    CHECK(live.Reserve("workspace",512*MiB));
+    live.ObserveMemAvailable(1800*MiB);CHECK(!live.urgent());
+    auto delta=live.Reserve("delta",200*MiB);CHECK(delta);
+    CHECK(!live.Reserve("exceeds.live.headroom",100*MiB));
+    const auto before=live.reserved();
+    CHECK(!live.Reconcile({*delta},{{"larger",300*MiB}}));CHECK(live.reserved()==before);
+    live.ObserveMemAvailable(8192*MiB);CHECK(!live.Reserve("exceeds.startup.ceiling",1400*MiB));
+    live.ObserveMemAvailable(1500*MiB);CHECK(live.urgent());CHECK(!live.Reserve("unsafe",1));
 }
 void transport_test(){
     CHECK(AsymmetricTransport::Select(TransferDirection::HTP_TO_GPU_PREFIX_MIRROR,2*MiB)==TransportMode::DMABUF_ZERO_COPY);

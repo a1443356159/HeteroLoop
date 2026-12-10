@@ -7,8 +7,12 @@ Json WeightAuditReport::ToJson() const {
     return Json::Object{{"mode","weight_audit"},{"scheme",scheme_b()?"B":"A"},{"read_only",true},{"checks",std::move(a)}};
 }
 WeightAuditReport WeightSharingAuditor::Inspect(const std::array<Query,4> & queries) {
-    WeightAuditReport r;for(size_t i=0;i<queries.size();++i)if(queries[i]){
-        try{r.checks[i]=queries[i]();}catch(const std::exception & e){r.checks[i]={false,false,e.what()};}
-    }return r;
+    WeightAuditReport r;
+    for(size_t i=0;i<queries.size();++i) {
+        if(queries[i]) {
+            try{r.checks[i]=queries[i]();}catch(const std::exception & e){r.checks[i]={false,false,e.what()};}
+        }
+    }
+    return r;
 }
 }
