@@ -1,0 +1,345 @@
+{
+  "source_commit": "ca16d0aba7a7b8b38dd8b1b7a65c7e8716db0563",
+  "source_archive_sha256": "482a77f4e267a8406b83fee8dde7b83f0359084d089765c73cfd61464b311ab0",
+  "status": "host_and_android_link_pass_device_validation_pending",
+  "host": {
+    "build": "pass",
+    "ctest_passed": 71,
+    "ctest_failed": 0,
+    "bridge_translation_units": 10,
+    "bridge_android_branches": 2
+  },
+  "cross_build": {
+    "source_commit": "ca16d0aba7a7b8b38dd8b1b7a65c7e8716db0563",
+    "archive_sha256": "482a77f4e267a8406b83fee8dde7b83f0359084d089765c73cfd61464b311ab0",
+    "commands": [
+      [
+        "/home/yuanyiyan/heteroloop_v1_build/build-tools/cmake/data/bin/cmake",
+        "-S",
+        "/home/yuanyiyan/heteroloop_v1_build",
+        "-B",
+        "/home/yuanyiyan/heteroloop_v1_build/build/android-sm8850",
+        "-G",
+        "Ninja",
+        "-DCMAKE_TOOLCHAIN_FILE=/home/yuanyiyan/heteroloop_v1_build/cmake/android_sm8850.cmake",
+        "-DCMAKE_MAKE_PROGRAM=/home/yuanyiyan/heteroloop_v1_build/build-tools/bin/ninja",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DBUILD_TESTING=OFF",
+        "-DHETEROLOOP_LLAMA=ON",
+        "-DLLAMA_CPP_DIR=/home/yuanyiyan/heteroloop_v1_build/third_party/llama.cpp",
+        "-DOpenCL_INCLUDE_DIR=/home/yuanyiyan/ouro-resident-wfd-20261204/OpenCL-Headers",
+        "-DOpenCL_LIBRARY=/data/A40/edge-loop-staged/yuanyiyan/backend-matrix.GE0P3lKa/libOpenCL.so"
+      ],
+      [
+        "/home/yuanyiyan/heteroloop_v1_build/build-tools/cmake/data/bin/cmake",
+        "--build",
+        "/home/yuanyiyan/heteroloop_v1_build/build/android-sm8850",
+        "--parallel",
+        "6",
+        "--target",
+        "heteroloop",
+        "heteroloop_replay",
+        "heteroloop_android_cli",
+        "htp-v81"
+      ]
+    ],
+    "status": "pass",
+    "package_sha256": {
+      "configs/ablation_b1.json": "9ee86caf1dd93394e3d821e9d35b2a52e7dcffd3e1f93f1389e6a4fe9d9cb1e4",
+      "configs/ablation_b8_idle.json": "f4dd520d75944e9c126caf88d99280b8268bbc6f22f98cfaa81519924ff1bf1a",
+      "configs/ablation_chunk32.json": "c4035fc7a07ce4a0dbad6a69945e20c9c758d5bbac7ab6469361b62911c8b956",
+      "configs/ablation_chunk8.json": "727085dcae3938f54c2fd4a3f0003eb8c6a1b150fe14ccc2a10824be0d387231",
+      "configs/ablation_dmabuf_only.json": "d302244760bc2834524a97f4631091e0f53c0d68bc31ac0e2a70d1b84a5aea02",
+      "configs/ablation_fixed_lag4.json": "036eb33d9d9e384f84df5e53556b08331a3b524bfa45d139f3d72f7ac4a73e41",
+      "configs/ablation_gpu_only_affinity.json": "54979063fc9d3fb346892a9ddd4de1192ad5f725f58ffe6b53aee615ef485297",
+      "configs/ablation_htp_only_affinity.json": "4913e710a7686b39525976c6ed27bd18ca86cc87bc5ed1d1301c333a0bacf710",
+      "configs/ablation_immediate.json": "0ec932dd9604ccf006a9d93ba650f2c19a02868954f777322ff8b8994f5f49e7",
+      "configs/ablation_no_closure.json": "c76a2dc8515e7ca5ee0f3992286fdd76d32497bf72a4fae879f474958db27163",
+      "configs/ablation_no_coalesce.json": "6ffa376ba705ff16914697d43899863b1d41af99ff252def9da97888a35520f2",
+      "configs/ablation_no_debt_router.json": "9a4d8b3f63dd3ef11d759c0e0d681ebaf37ddc4285b276f20212b16f29600c0d",
+      "configs/ablation_no_graph_cache.json": "eae5416466580149811226fb885b513fdb060dfd20f5f82c8ae00802fcd6b387",
+      "configs/ablation_no_guard.json": "6823c4bce5b88423766d2dbc7c5f1e09d318d926f468576f6db63e9dfb3df3f6",
+      "configs/ablation_no_hysteresis.json": "d1da3ddd7d2b080b358a967ed8e975c56c5d41223514c44da8ad5c84deb05cb3",
+      "configs/ablation_no_stage_prior.json": "012e355682ce23ba2c1959408a084e258640002f77e116c97418e83c26babac8",
+      "configs/ablation_on_demand.json": "ba758d79d8ed4033e4c9fde968460c7324441bddbdc7c3091c1bae56420b3609",
+      "configs/ablation_periodic_lag4.json": "6ad41d201e10cc1b63bfd73a83278bfb904bc5e7c3188bd9b0eb757c50c4d0c3",
+      "configs/ablation_r1.json": "4efafd2387dfe1c52d5531b5fe83ffba7a821fde3b4f1a2cdcc36f3402ccd89b",
+      "configs/ablation_staging_only.json": "05968b8e5336157353c24fd892a8fc6eade8cd59f3111b956edc956ba5be2f5d",
+      "configs/ablation_task_level.json": "34023004aa99eb73044afcf607549238292a54b070a45e268c8ddbea3f449f77",
+      "configs/ablation_token_level.json": "0f48300e0a48cd7093d1bfdc9813803177ef0e8f53af20cbac80038285abc4ad",
+      "configs/b0.json": "8fa23ed5f53f626da5bce2849f950b851b38c7a24af90efa12d67ae64ac9cc7c",
+      "configs/b1.json": "eb171017ef080eef2942f45296b6d145fa8d61b332e894923c57f87101cb11e2",
+      "configs/b2.json": "a7c4ef8cdac23d8f4c09e1bc082a90db7f6a1c3d91c3e964d29678cd9758a08d",
+      "configs/b3.json": "305d41a9f5953dc74b79fb9823e8af57c93e98731cb547805c10b939664e5c10",
+      "configs/b4.json": "0110912b5ffccf6978d4249a810558cab13eb41f6eebc070400cd8250b0112c9",
+      "configs/b5.json": "cf4e1feb39184a85ef4115e01286c4d57ca524c8cf1247c754cb0d4852bb3cb6",
+      "configs/demo_b0.json": "6bb54bf16823cc881eb84a656df23113bb3baafeef38913de3d91bd30b2c82b0",
+      "configs/demo_b1.json": "56ea340170a9aaa604da5ad0f3ff1bdd198f93561c8f7434597eddf51215a9cd",
+      "configs/demo_b2.json": "56ea340170a9aaa604da5ad0f3ff1bdd198f93561c8f7434597eddf51215a9cd",
+      "configs/demo_b3.json": "56ea340170a9aaa604da5ad0f3ff1bdd198f93561c8f7434597eddf51215a9cd",
+      "configs/demo_b4.json": "56ea340170a9aaa604da5ad0f3ff1bdd198f93561c8f7434597eddf51215a9cd",
+      "configs/demo_b5.json": "56ea340170a9aaa604da5ad0f3ff1bdd198f93561c8f7434597eddf51215a9cd",
+      "configs/demo_b5_on_demand.json": "457756ab7b51f26bc7f73025bcbf2defc1014865665ef184536d9252a8c0787a",
+      "configs/fixed_r1.json": "1d28c7b4d42db0f3ebd9dd8c3eaa3add90498f17bdeee54c7c1261af7d16a6c2",
+      "configs/fixed_r2.json": "459d9b061b65e3e727f8a7e1daf4ae1666a7f11a7d14f12119514ed6705f7fc9",
+      "configs/fixed_r3.json": "78205e174485ad7fa4915286d3b31a00f395ff686d802d602b009874e4331e32",
+      "configs/fixed_r4.json": "d0f2a7f35348af657fc2a558ab7abac16f4d481ececa5ec7d01bd3be0902044b",
+      "configs/v1_full.json": "f3005c86ff22f8fbc05af9f5ce3e1024e4896580891b71df4cfca0ad0a9f1dc2",
+      "heteroloop_android_cli": "238f32a12b8ec10ed31bfc6d46e556fec1a90975a8c81d344237785d51aa31c9",
+      "heteroloop_replay": "ae2b652ce8ca233db4f4ae86dea8d8030207b2a49b29e84b7e81d27bb25d2f5e",
+      "lib/libc++_shared.so": "f9992c4ba6b7c5a716e3a202fceb1ce029d6a2b0605838ac6b3219f489dd7970",
+      "lib/libggml-base.so": "31aa37dbd85bb58c219f2996e1ad23e64271db888b4b2d814ae8fc5d55be10ab",
+      "lib/libggml-cpu.so": "267fdd041babffc7cc4f4479c16904c8b36c00b01efb16a820acc8dba4b8d740",
+      "lib/libggml-hexagon.so": "620f770fd6fce599cd66f74fbc69fe3002fb56adeaaed3bab65c9ff7cf9c9f53",
+      "lib/libggml-htp-v81.so": "db38e12c3924626c374361bd838f4be4526fb0d4b46284f9842143afecb0e8d8",
+      "lib/libggml-opencl.so": "fff558003e95acac20c8a14655b52aabf3a6b2c618aed1390a3881b684f287e7",
+      "lib/libggml.so": "314d1294e2213ed22401290c40e74b054cf3081b659d2ebca485a6b08a6108ce",
+      "lib/libllama.so": "4517a250cf967b962f4e9a29e9fceb6ffa561f87223083ef0d166d463ac3dc9a",
+      "ouro-q4.gguf": "00eecef2dab71d8363fd627bd56dd34d61142eab94f233b45e5a054a2b52ed3a",
+      "profiles/plk110_sm8850_ouro14_q4.json": "bd9acc0abd8659f05bd0bf6d8d42b49dac2b0d7654d8a4412772f61621920cb8",
+      "prompts/agent_tool_32.txt": "aa493cc5cb8c12e5f258b5b9db770b4c555490a61a5105af2fc10a02cd3a7fc7",
+      "prompts/agent_tool_8.txt": "30cb1711703a7c9a518fdc870e6c32d3e653e6426e0ec23096f508c83aebeb62",
+      "prompts/smoke.txt": "4c99e807e66003c847e640e4d2c1e4c882ebd2aa07b754000735ec77dc88b53e",
+      "prompts/tool_result.txt": "3a4e271bc373cc7e3a5742dad52f3f236accc39850c9ee4699c7a82051e2ad1f"
+    },
+    "elapsed_seconds": 31.15002884401474
+  },
+  "connection": {
+    "host": "flint-1063",
+    "serial": "127.0.0.1:15002",
+    "state": "offline",
+    "last_check_utc": "2026-12-11T13:20:23Z",
+    "ssh": "healthy",
+    "single_target_reconnect": "disconnect_succeeded_connect_timed_out_state_still_offline",
+    "global_adb_restart": false,
+    "device_lock_released": true,
+    "device_lock_metadata_bytes": 0,
+    "this_revision_deployed": false,
+    "this_revision_device_runs": 0,
+    "current_device_temperatures": null,
+    "current_device_process_proof": null,
+    "disconnection_cause": "undetermined_no_evidence_of_experiment_causality"
+  },
+  "suites": {
+    "plk110_demo": {
+      "status": "not_run_device_offline",
+      "manifest": {
+        "schema_version": 1,
+        "capacity": 512,
+        "prompt_file": "prompts/smoke.txt",
+        "stages": [
+          {
+            "name": "weight_audit",
+            "mode": "weight_audit",
+            "extra": [
+              "--ablation",
+              "B0",
+              "--config",
+              "configs/demo_b0.json"
+            ]
+          },
+          {
+            "name": "unit",
+            "mode": "unit",
+            "extra": [
+              "--ablation",
+              "B0",
+              "--config",
+              "configs/demo_b0.json"
+            ]
+          },
+          {
+            "name": "e1",
+            "mode": "e1_equiv",
+            "extra": [
+              "--ablation",
+              "B0",
+              "--config",
+              "configs/demo_b0.json"
+            ]
+          },
+          {
+            "name": "tool_demand",
+            "mode": "e52_toolwait",
+            "extra": [
+              "--ablation",
+              "B5",
+              "--config",
+              "configs/demo_b5.json",
+              "--tool-window-ms",
+              "400"
+            ]
+          },
+          {
+            "name": "tool_ondemand",
+            "mode": "e52_toolwait",
+            "extra": [
+              "--ablation",
+              "B5",
+              "--config",
+              "configs/demo_b5_on_demand.json",
+              "--tool-window-ms",
+              "400"
+            ]
+          },
+          {
+            "name": "generate",
+            "mode": "generate",
+            "extra": [
+              "--ablation",
+              "B0",
+              "--config",
+              "configs/demo_b0.json",
+              "--max-new-tokens",
+              "8"
+            ]
+          },
+          {
+            "name": "tool_generate",
+            "mode": "generate",
+            "extra": [
+              "--ablation",
+              "B0",
+              "--config",
+              "configs/demo_b0.json",
+              "--max-new-tokens",
+              "8",
+              "--tool-result-file",
+              "prompts/tool_result.txt",
+              "--tool-window-ms",
+              "400"
+            ]
+          },
+          {
+            "name": "baseline_reference_first",
+            "mode": "baseline",
+            "extra": [
+              "--ablation",
+              "B0",
+              "--config",
+              "configs/demo_b0.json",
+              "--warmup-tokens",
+              "2",
+              "--measure-tokens",
+              "8",
+              "--baseline-order",
+              "reference_first"
+            ]
+          },
+          {
+            "name": "baseline_runtime_first",
+            "mode": "baseline",
+            "extra": [
+              "--ablation",
+              "B0",
+              "--config",
+              "configs/demo_b0.json",
+              "--warmup-tokens",
+              "2",
+              "--measure-tokens",
+              "8",
+              "--baseline-order",
+              "runtime_first"
+            ]
+          }
+        ]
+      }
+    },
+    "plk110_ablation": {
+      "status": "not_run_device_offline",
+      "manifest": {
+        "schema_version": 1,
+        "capacity": 512,
+        "prompt_file": "prompts/smoke.txt",
+        "stages": [
+          {
+            "name": "b0",
+            "mode": "e52_toolwait",
+            "extra": [
+              "--ablation",
+              "B0",
+              "--config",
+              "configs/demo_b0.json",
+              "--tool-window-ms",
+              "400"
+            ]
+          },
+          {
+            "name": "b1",
+            "mode": "e52_toolwait",
+            "extra": [
+              "--ablation",
+              "B1",
+              "--config",
+              "configs/demo_b1.json",
+              "--tool-window-ms",
+              "400"
+            ]
+          },
+          {
+            "name": "b2",
+            "mode": "e52_toolwait",
+            "extra": [
+              "--ablation",
+              "B2",
+              "--config",
+              "configs/demo_b2.json",
+              "--tool-window-ms",
+              "400"
+            ]
+          },
+          {
+            "name": "b3",
+            "mode": "e52_toolwait",
+            "extra": [
+              "--ablation",
+              "B3",
+              "--config",
+              "configs/demo_b3.json",
+              "--tool-window-ms",
+              "400"
+            ]
+          },
+          {
+            "name": "b4",
+            "mode": "e52_toolwait",
+            "extra": [
+              "--ablation",
+              "B4",
+              "--config",
+              "configs/demo_b4.json",
+              "--tool-window-ms",
+              "400"
+            ]
+          },
+          {
+            "name": "b5",
+            "mode": "e52_toolwait",
+            "extra": [
+              "--ablation",
+              "B5",
+              "--config",
+              "configs/demo_b5.json",
+              "--tool-window-ms",
+              "400"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "baseline": {
+    "status": "not_measured",
+    "reference_kind": "same_bridge_full_r4",
+    "standard_llama_context_reference": false,
+    "capacity": 512,
+    "warmup_tokens": 2,
+    "measured_tokens": 8,
+    "graph_tokens_per_second": null,
+    "end_to_end_tokens_per_second": null
+  },
+  "evidence": {
+    "path": "PLK110_ADMISSION_EVIDENCE.tar.gz",
+    "sha256": "93ab1daa625828a6fe633014ba28c7543556bd24c0972db444f983c339ba0245"
+  }
+}
