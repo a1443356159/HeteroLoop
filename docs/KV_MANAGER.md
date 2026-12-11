@@ -90,3 +90,5 @@ python tools/verify_llama_bridge.py --reference ../loop-ar-edge/third_party/llam
 ```
 
 当前仍保留 CPU 权威副本和 HTP/GPU 私有连续平面；每次事务仍冻结保守的完整依赖集合。持久化设备镜像、按版本增量传输、减少 CPU 全量副本、分页、多会话及大前缀 DMA-BUF 硬件验收属于后续工作。本次没有改变 FP16 数值合同，也没有建立新的真机性能结论。
+
+后续 [PLK110 Demo 报告](KV_MANAGER_DEMO_REPORT.md) 记录了真实模型 E1、Tool-Wait、生成和工具文本 Prefill，以及发现的温控越限、修复与安全节流重跑；最新 Host 回归为 66/66。早先“本次未运行设备”的表述仅指统一接口提交本身。

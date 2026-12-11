@@ -1,0 +1,1544 @@
+{
+  "source_commit": "6ab584be57ea1c1f418df261b60267dba24505ec",
+  "stages": {
+    "kv-demo-equiv": {
+      "events": 1544,
+      "exit": {
+        "returncode": 0,
+        "wall_seconds": 14.036240471003111
+      },
+      "summaries": [
+        {
+          "acceptance_signed": false,
+          "event": "e1_equivalence",
+          "event_seq": 772,
+          "fp16_bitwise_equal": true,
+          "fp16_words_compared": 1572864,
+          "monotonic_ms": 90796120.437082,
+          "schema_version": 1,
+          "split": 1
+        },
+        {
+          "acceptance_signed": false,
+          "event": "e1_equivalence",
+          "event_seq": 1158,
+          "fp16_bitwise_equal": true,
+          "fp16_words_compared": 1572864,
+          "monotonic_ms": 90797283.667394,
+          "schema_version": 1,
+          "split": 2
+        },
+        {
+          "acceptance_signed": false,
+          "event": "e1_equivalence",
+          "event_seq": 1544,
+          "fp16_bitwise_equal": true,
+          "fp16_words_compared": 1572864,
+          "monotonic_ms": 90798492.427081,
+          "schema_version": 1,
+          "split": 3
+        }
+      ],
+      "backends": [
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 2,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2908888416,
+          "ledger_reserved_bytes": 2449743872,
+          "loop_count": 4,
+          "monotonic_ms": 90794163.441041,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        },
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 387,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2908888416,
+          "ledger_reserved_bytes": 2449743872,
+          "loop_count": 4,
+          "monotonic_ms": 90795400.30354,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        },
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 773,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2908888416,
+          "ledger_reserved_bytes": 2449743872,
+          "loop_count": 4,
+          "monotonic_ms": 90796557.305936,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        },
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 1159,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2908888416,
+          "ledger_reserved_bytes": 2449743872,
+          "loop_count": 4,
+          "monotonic_ms": 90797781.320779,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        }
+      ],
+      "source_commit": "fa0c17719c1dacb0018667a8db3cac838d5f9b1a",
+      "demo_accepted": false,
+      "rejection_reason": "Initial final-process guard failed; numerical matches retained separately"
+    },
+    "kv-demo-retry-demand": {
+      "events": 35,
+      "exit": {
+        "returncode": 0,
+        "wall_seconds": 7.372863246011548
+      },
+      "summaries": [
+        {
+          "elapsed_ms": 400.086301997304,
+          "event": "tool_wait",
+          "event_seq": 30,
+          "monotonic_ms": 91100627.507382,
+          "requested_ms": 400,
+          "schema_version": 1,
+          "strict_prefix_after": 4,
+          "strict_prefix_before": 1
+        },
+        {
+          "acceptance_signed": false,
+          "event": "device_summary",
+          "event_seq": 35,
+          "fixed_history": true,
+          "ledger_peak_bytes": 5023087968,
+          "mode": "e52_toolwait",
+          "monotonic_ms": 91100675.834882,
+          "reserved_bytes": 4561867776,
+          "schema_version": 1,
+          "simulation": false,
+          "strict_pass": true,
+          "tokens": 4,
+          "tool_return_to_first_output_ms": 37.1166660040617,
+          "tool_return_to_read_ms": 0.298280999064445,
+          "tool_window_ms": 400,
+          "wall_ms": 1087.66333299875
+        }
+      ],
+      "backends": [
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 3,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2975997280,
+          "ledger_reserved_bytes": 2516852736,
+          "loop_count": 4,
+          "monotonic_ms": 91096744.810353,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        },
+        {
+          "backend": "opencl",
+          "description": "QUALCOMM Adreno(TM) 840",
+          "dmabuf_error": "",
+          "dmabuf_tested": true,
+          "dmabuf_verified": true,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 4,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 5023087968,
+          "ledger_reserved_bytes": 4558525440,
+          "loop_count": 4,
+          "monotonic_ms": 91099587.097018,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 833713152,
+          "workspace_envelope_bytes": 536870912
+        }
+      ],
+      "rss_peak_bytes": 614539264,
+      "pss_peak_bytes": 591053824,
+      "mem_available_min_bytes": 5202075648,
+      "native_temperatures": {
+        "battery": 32.5,
+        "skin": 31.79648,
+        "nsp": 45.9
+      },
+      "source_commit": "fa0c17719c1dacb0018667a8db3cac838d5f9b1a",
+      "demo_accepted": false
+    },
+    "kv-demo-retry-equiv": {
+      "events": 1544,
+      "exit": {
+        "returncode": 0,
+        "wall_seconds": 7.364419379970059
+      },
+      "summaries": [
+        {
+          "acceptance_signed": false,
+          "event": "e1_equivalence",
+          "event_seq": 772,
+          "fp16_bitwise_equal": true,
+          "fp16_words_compared": 1572864,
+          "monotonic_ms": 91090186.202178,
+          "schema_version": 1,
+          "split": 1
+        },
+        {
+          "acceptance_signed": false,
+          "event": "e1_equivalence",
+          "event_seq": 1158,
+          "fp16_bitwise_equal": true,
+          "fp16_words_compared": 1572864,
+          "monotonic_ms": 91091584.957229,
+          "schema_version": 1,
+          "split": 2
+        },
+        {
+          "acceptance_signed": false,
+          "event": "e1_equivalence",
+          "event_seq": 1544,
+          "fp16_bitwise_equal": true,
+          "fp16_words_compared": 1572864,
+          "monotonic_ms": 91092823.413167,
+          "schema_version": 1,
+          "split": 3
+        }
+      ],
+      "backends": [
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 2,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2908888416,
+          "ledger_reserved_bytes": 2449743872,
+          "loop_count": 4,
+          "monotonic_ms": 91088156.275252,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        },
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 387,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2908888416,
+          "ledger_reserved_bytes": 2449743872,
+          "loop_count": 4,
+          "monotonic_ms": 91089413.129157,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        },
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 773,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2908888416,
+          "ledger_reserved_bytes": 2449743872,
+          "loop_count": 4,
+          "monotonic_ms": 91090776.447021,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        },
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 1159,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2908888416,
+          "ledger_reserved_bytes": 2449743872,
+          "loop_count": 4,
+          "monotonic_ms": 91092070.836761,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        }
+      ],
+      "source_commit": "fa0c17719c1dacb0018667a8db3cac838d5f9b1a",
+      "demo_accepted": false
+    },
+    "kv-demo-retry-generate": {
+      "events": 38,
+      "exit": {
+        "returncode": 0,
+        "wall_seconds": 7.387414524971973
+      },
+      "summaries": [
+        {
+          "acceptance_signed": false,
+          "event": "generation_summary",
+          "event_seq": 38,
+          "external_tool_executed": false,
+          "fixed_history": false,
+          "generated_tokens": 8,
+          "ledger_peak_bytes": 5023087968,
+          "monotonic_ms": 91117994.422896,
+          "output_bytes_hex": "0a42757420746865206578616d706c65206f7574707574206973202248656c6c6f",
+          "prompt_tokens": 4,
+          "provided_tool_text": false,
+          "schema_version": 1,
+          "simulation": false,
+          "stop_reason": "max_new_tokens",
+          "text": "\nBut the example output is \"Hello",
+          "token_ids": [
+            198,
+            2596,
+            260,
+            1183,
+            3124,
+            314,
+            476,
+            19556
+          ],
+          "tool_prefill_tokens": 0,
+          "wall_ms": 1297.87375000119
+        }
+      ],
+      "backends": [
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 3,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2975997280,
+          "ledger_reserved_bytes": 2516852736,
+          "loop_count": 4,
+          "monotonic_ms": 91114084.957638,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        },
+        {
+          "backend": "opencl",
+          "description": "QUALCOMM Adreno(TM) 840",
+          "dmabuf_error": "",
+          "dmabuf_tested": true,
+          "dmabuf_verified": true,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 4,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 5023087968,
+          "ledger_reserved_bytes": 4558525440,
+          "loop_count": 4,
+          "monotonic_ms": 91116696.215762,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 833713152,
+          "workspace_envelope_bytes": 536870912
+        }
+      ],
+      "rss_peak_bytes": 624549888,
+      "pss_peak_bytes": 601232384,
+      "mem_available_min_bytes": 5173977088,
+      "native_temperatures": {
+        "battery": 32.5,
+        "skin": 32.216,
+        "nsp": 61.7
+      },
+      "source_commit": "fa0c17719c1dacb0018667a8db3cac838d5f9b1a",
+      "demo_accepted": false,
+      "rejection_reason": "NSP exceeded 60 C; retained as bug evidence only"
+    },
+    "kv-demo-retry-ondemand": {
+      "events": 36,
+      "exit": {
+        "returncode": 0,
+        "wall_seconds": 7.503329340019263
+      },
+      "summaries": [
+        {
+          "elapsed_ms": 400.227134987712,
+          "event": "tool_wait",
+          "event_seq": 31,
+          "monotonic_ms": 91109146.523421,
+          "requested_ms": 400,
+          "schema_version": 1,
+          "strict_prefix_after": 0,
+          "strict_prefix_before": 0
+        },
+        {
+          "acceptance_signed": false,
+          "event": "device_summary",
+          "event_seq": 36,
+          "fixed_history": true,
+          "ledger_peak_bytes": 5023087968,
+          "mode": "e52_toolwait",
+          "monotonic_ms": 91109336.394879,
+          "reserved_bytes": 4561867776,
+          "schema_version": 1,
+          "simulation": false,
+          "strict_pass": true,
+          "tokens": 4,
+          "tool_return_to_first_output_ms": 173.905833005905,
+          "tool_return_to_read_ms": 134.646457999945,
+          "tool_window_ms": 400,
+          "wall_ms": 1185.93786399066
+        }
+      ],
+      "backends": [
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 3,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2975997280,
+          "ledger_reserved_bytes": 2516852736,
+          "loop_count": 4,
+          "monotonic_ms": 91105347.342849,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        },
+        {
+          "backend": "opencl",
+          "description": "QUALCOMM Adreno(TM) 840",
+          "dmabuf_error": "",
+          "dmabuf_tested": true,
+          "dmabuf_verified": true,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 4,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 5023087968,
+          "ledger_reserved_bytes": 4558525440,
+          "loop_count": 4,
+          "monotonic_ms": 91108150.050452,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 833713152,
+          "workspace_envelope_bytes": 536870912
+        }
+      ],
+      "rss_peak_bytes": 612974592,
+      "pss_peak_bytes": 589352960,
+      "mem_available_min_bytes": 5217075200,
+      "native_temperatures": {
+        "battery": 32.6,
+        "skin": 32.04424,
+        "nsp": 44.4
+      },
+      "source_commit": "fa0c17719c1dacb0018667a8db3cac838d5f9b1a",
+      "demo_accepted": false
+    },
+    "kv-demo-retry-tool": {
+      "events": 80,
+      "exit": {
+        "returncode": 0,
+        "wall_seconds": 7.357717897975817
+      },
+      "summaries": [
+        {
+          "acceptance_signed": false,
+          "event": "generation_summary",
+          "event_seq": 80,
+          "external_tool_executed": false,
+          "fixed_history": false,
+          "generated_tokens": 8,
+          "ledger_peak_bytes": 5023087968,
+          "monotonic_ms": 91148976.707937,
+          "output_bytes_hex": "6060600a0a23232320322e202a2a",
+          "prompt_tokens": 4,
+          "provided_tool_text": true,
+          "schema_version": 1,
+          "simulation": false,
+          "stop_reason": "max_new_tokens",
+          "text": "```\n\n### 2. **",
+          "token_ids": [
+            3725,
+            198,
+            198,
+            3757,
+            216,
+            34,
+            30,
+            1903
+          ],
+          "tool_prefill_tokens": 13,
+          "wall_ms": 3017.07161299884
+        }
+      ],
+      "backends": [
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 3,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2975997280,
+          "ledger_reserved_bytes": 2516852736,
+          "loop_count": 4,
+          "monotonic_ms": 91143219.43872,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        },
+        {
+          "backend": "opencl",
+          "description": "QUALCOMM Adreno(TM) 840",
+          "dmabuf_error": "",
+          "dmabuf_tested": true,
+          "dmabuf_verified": true,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 4,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 5023087968,
+          "ledger_reserved_bytes": 4558525440,
+          "loop_count": 4,
+          "monotonic_ms": 91145959.239292,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 833713152,
+          "workspace_envelope_bytes": 536870912
+        }
+      ],
+      "rss_peak_bytes": 638468096,
+      "pss_peak_bytes": 615233536,
+      "mem_available_min_bytes": 5127131136,
+      "native_temperatures": {
+        "battery": 32.6,
+        "skin": 32.102,
+        "nsp": 60.6
+      },
+      "source_commit": "fa0c17719c1dacb0018667a8db3cac838d5f9b1a",
+      "demo_accepted": false,
+      "rejection_reason": "NSP exceeded 60 C; retained as bug evidence only"
+    },
+    "kv-demo-safe-final-demand": {
+      "events": 36,
+      "exit": {
+        "returncode": 0,
+        "wall_seconds": 39.61185766500421
+      },
+      "summaries": [
+        {
+          "elapsed_ms": 400.203281000257,
+          "event": "tool_wait",
+          "event_seq": 31,
+          "monotonic_ms": 92575823.140778,
+          "requested_ms": 400,
+          "schema_version": 1,
+          "strict_prefix_after": 4,
+          "strict_prefix_before": 1
+        },
+        {
+          "acceptance_signed": false,
+          "event": "device_summary",
+          "event_seq": 36,
+          "fixed_history": true,
+          "ledger_peak_bytes": 5023087968,
+          "mode": "e52_toolwait",
+          "monotonic_ms": 92575879.306247,
+          "reserved_bytes": 4561867776,
+          "schema_version": 1,
+          "simulation": false,
+          "strict_pass": true,
+          "tokens": 4,
+          "tool_return_to_first_output_ms": 39.0965629965067,
+          "tool_return_to_read_ms": 0.37916699051857,
+          "tool_window_ms": 400,
+          "wall_ms": 1139.26031200588
+        }
+      ],
+      "backends": [
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 3,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2975997280,
+          "ledger_reserved_bytes": 2516852736,
+          "loop_count": 4,
+          "monotonic_ms": 92540394.062041,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        },
+        {
+          "backend": "opencl",
+          "description": "QUALCOMM Adreno(TM) 840",
+          "dmabuf_error": "",
+          "dmabuf_tested": true,
+          "dmabuf_verified": true,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 4,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 5023087968,
+          "ledger_reserved_bytes": 4558525440,
+          "loop_count": 4,
+          "monotonic_ms": 92574739.583278,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 833713152,
+          "workspace_envelope_bytes": 536870912
+        }
+      ],
+      "rss_peak_bytes": 631619584,
+      "pss_peak_bytes": 608278528,
+      "mem_available_min_bytes": 4949164032,
+      "native_temperatures": {
+        "battery": 32.9,
+        "skin": 33.20476,
+        "nsp": 56.3
+      },
+      "source_commit": "6ab584be57ea1c1f418df261b60267dba24505ec",
+      "demo_accepted": true
+    },
+    "kv-demo-safe-final-equiv": {
+      "events": 1544,
+      "exit": {
+        "returncode": 0,
+        "wall_seconds": 7.6607634899555705
+      },
+      "summaries": [
+        {
+          "acceptance_signed": false,
+          "event": "e1_equivalence",
+          "event_seq": 772,
+          "fp16_bitwise_equal": true,
+          "fp16_words_compared": 1572864,
+          "monotonic_ms": 92509291.493251,
+          "schema_version": 1,
+          "split": 1
+        },
+        {
+          "acceptance_signed": false,
+          "event": "e1_equivalence",
+          "event_seq": 1158,
+          "fp16_bitwise_equal": true,
+          "fp16_words_compared": 1572864,
+          "monotonic_ms": 92510635.436115,
+          "schema_version": 1,
+          "split": 2
+        },
+        {
+          "acceptance_signed": false,
+          "event": "e1_equivalence",
+          "event_seq": 1544,
+          "fp16_bitwise_equal": true,
+          "fp16_words_compared": 1572864,
+          "monotonic_ms": 92512024.990125,
+          "schema_version": 1,
+          "split": 3
+        }
+      ],
+      "backends": [
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 2,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2908888416,
+          "ledger_reserved_bytes": 2449743872,
+          "loop_count": 4,
+          "monotonic_ms": 92507177.434658,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        },
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 387,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2908888416,
+          "ledger_reserved_bytes": 2449743872,
+          "loop_count": 4,
+          "monotonic_ms": 92508531.292887,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        },
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 773,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2908888416,
+          "ledger_reserved_bytes": 2449743872,
+          "loop_count": 4,
+          "monotonic_ms": 92509865.501845,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        },
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 1159,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2908888416,
+          "ledger_reserved_bytes": 2449743872,
+          "loop_count": 4,
+          "monotonic_ms": 92511235.202105,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        }
+      ],
+      "source_commit": "6ab584be57ea1c1f418df261b60267dba24505ec",
+      "demo_accepted": true
+    },
+    "kv-demo-safe-final-generate": {
+      "events": 49,
+      "exit": {
+        "returncode": 0,
+        "wall_seconds": 18.776808357040863
+      },
+      "summaries": [
+        {
+          "acceptance_signed": false,
+          "event": "generation_summary",
+          "event_seq": 49,
+          "external_tool_executed": false,
+          "fixed_history": false,
+          "generated_tokens": 8,
+          "ledger_peak_bytes": 5023087968,
+          "monotonic_ms": 92692321.166463,
+          "output_bytes_hex": "0a42757420746865206578616d706c65206f7574707574206973202248656c6c6f",
+          "prompt_tokens": 4,
+          "provided_tool_text": false,
+          "schema_version": 1,
+          "simulation": false,
+          "stop_reason": "max_new_tokens",
+          "text": "\nBut the example output is \"Hello",
+          "token_ids": [
+            198,
+            2596,
+            260,
+            1183,
+            3124,
+            314,
+            476,
+            19556
+          ],
+          "tool_prefill_tokens": 0,
+          "wall_ms": 11124.039526999
+        }
+      ],
+      "backends": [
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 3,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2975997280,
+          "ledger_reserved_bytes": 2516852736,
+          "loop_count": 4,
+          "monotonic_ms": 92677707.153187,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        },
+        {
+          "backend": "opencl",
+          "description": "QUALCOMM Adreno(TM) 840",
+          "dmabuf_error": "",
+          "dmabuf_tested": true,
+          "dmabuf_verified": true,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 4,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 5023087968,
+          "ledger_reserved_bytes": 4558525440,
+          "loop_count": 4,
+          "monotonic_ms": 92681196.948134,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 833713152,
+          "workspace_envelope_bytes": 536870912
+        }
+      ],
+      "rss_peak_bytes": 619794432,
+      "pss_peak_bytes": 597152768,
+      "mem_available_min_bytes": 4995133440,
+      "native_temperatures": {
+        "battery": 33.2,
+        "skin": 32.77764,
+        "nsp": 43.2
+      },
+      "thermal_admission": {
+        "observations": 11,
+        "blocked_observations": 0,
+        "wait_ms": 9849.67989102006,
+        "all_allowed_samples_fresh": true
+      },
+      "source_commit": "6ab584be57ea1c1f418df261b60267dba24505ec",
+      "demo_accepted": true
+    },
+    "kv-demo-safe-final-ondemand": {
+      "events": 36,
+      "exit": {
+        "returncode": 0,
+        "wall_seconds": 8.183028461004142
+      },
+      "summaries": [
+        {
+          "elapsed_ms": 400.192811995745,
+          "event": "tool_wait",
+          "event_seq": 31,
+          "monotonic_ms": 92648478.526323,
+          "requested_ms": 400,
+          "schema_version": 1,
+          "strict_prefix_after": 0,
+          "strict_prefix_before": 0
+        },
+        {
+          "acceptance_signed": false,
+          "event": "device_summary",
+          "event_seq": 36,
+          "fixed_history": true,
+          "ledger_peak_bytes": 5023087968,
+          "mode": "e52_toolwait",
+          "monotonic_ms": 92648663.393927,
+          "reserved_bytes": 4561867776,
+          "schema_version": 1,
+          "simulation": false,
+          "strict_pass": true,
+          "tokens": 4,
+          "tool_return_to_first_output_ms": 168.774999991059,
+          "tool_return_to_read_ms": 130.783177003264,
+          "tool_window_ms": 400,
+          "wall_ms": 1200.91609399021
+        }
+      ],
+      "backends": [
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 3,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2975997280,
+          "ledger_reserved_bytes": 2516852736,
+          "loop_count": 4,
+          "monotonic_ms": 92644451.294814,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        },
+        {
+          "backend": "opencl",
+          "description": "QUALCOMM Adreno(TM) 840",
+          "dmabuf_error": "",
+          "dmabuf_tested": true,
+          "dmabuf_verified": true,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 4,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 5023087968,
+          "ledger_reserved_bytes": 4558525440,
+          "loop_count": 4,
+          "monotonic_ms": 92647459.960959,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 833713152,
+          "workspace_envelope_bytes": 536870912
+        }
+      ],
+      "rss_peak_bytes": 611921920,
+      "pss_peak_bytes": 588758016,
+      "mem_available_min_bytes": 5077639168,
+      "native_temperatures": {
+        "battery": 33.1,
+        "skin": 32.53748,
+        "nsp": 45.1
+      },
+      "source_commit": "6ab584be57ea1c1f418df261b60267dba24505ec",
+      "demo_accepted": true
+    },
+    "kv-demo-safe-final-tool": {
+      "events": 104,
+      "exit": {
+        "returncode": 0,
+        "wall_seconds": 33.754284407012165
+      },
+      "summaries": [
+        {
+          "acceptance_signed": false,
+          "event": "generation_summary",
+          "event_seq": 104,
+          "external_tool_executed": false,
+          "fixed_history": false,
+          "generated_tokens": 8,
+          "ledger_peak_bytes": 5023087968,
+          "monotonic_ms": 92761166.450238,
+          "output_bytes_hex": "6060600a0a23232320322e202a2a",
+          "prompt_tokens": 4,
+          "provided_tool_text": true,
+          "schema_version": 1,
+          "simulation": false,
+          "stop_reason": "max_new_tokens",
+          "text": "```\n\n### 2. **",
+          "token_ids": [
+            3725,
+            198,
+            198,
+            3757,
+            216,
+            34,
+            30,
+            1903
+          ],
+          "tool_prefill_tokens": 13,
+          "wall_ms": 25682.8843650073
+        }
+      ],
+      "backends": [
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 3,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2975997280,
+          "ledger_reserved_bytes": 2516852736,
+          "loop_count": 4,
+          "monotonic_ms": 92732593.323947,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        },
+        {
+          "backend": "opencl",
+          "description": "QUALCOMM Adreno(TM) 840",
+          "dmabuf_error": "",
+          "dmabuf_tested": true,
+          "dmabuf_verified": true,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 4,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 5023087968,
+          "ledger_reserved_bytes": 4558525440,
+          "loop_count": 4,
+          "monotonic_ms": 92735483.145457,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 833713152,
+          "workspace_envelope_bytes": 536870912
+        }
+      ],
+      "rss_peak_bytes": 624762880,
+      "pss_peak_bytes": 602171392,
+      "mem_available_min_bytes": 4959010816,
+      "native_temperatures": {
+        "battery": 33.3,
+        "skin": 32.9722,
+        "nsp": 43.2
+      },
+      "thermal_admission": {
+        "observations": 24,
+        "blocked_observations": 0,
+        "wait_ms": 22870.622177034616,
+        "all_allowed_samples_fresh": true
+      },
+      "source_commit": "6ab584be57ea1c1f418df261b60267dba24505ec",
+      "demo_accepted": true
+    },
+    "kv-demo-unit": {
+      "events": 25,
+      "exit": {
+        "returncode": 0,
+        "wall_seconds": 33.60472117399331
+      },
+      "summaries": [
+        {
+          "elapsed_ms": 12.1238019913435,
+          "event": "tool_wait",
+          "event_seq": 20,
+          "monotonic_ms": 90769365.823394,
+          "requested_ms": 0,
+          "schema_version": 1,
+          "strict_prefix_after": 4,
+          "strict_prefix_before": 4
+        },
+        {
+          "acceptance_signed": false,
+          "event": "device_summary",
+          "event_seq": 25,
+          "fixed_history": true,
+          "ledger_peak_bytes": 5023087968,
+          "mode": "unit",
+          "monotonic_ms": 90769445.127977,
+          "reserved_bytes": 4558525440,
+          "schema_version": 1,
+          "simulation": false,
+          "strict_pass": true,
+          "tokens": 4,
+          "tool_return_to_first_output_ms": 66.5238540023565,
+          "tool_return_to_read_ms": 0.305832996964455,
+          "tool_window_ms": 0,
+          "wall_ms": 779.794948011637
+        }
+      ],
+      "backends": [
+        {
+          "backend": "hexagon",
+          "description": "Hexagon",
+          "dmabuf_error": "",
+          "dmabuf_tested": false,
+          "dmabuf_verified": false,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 3,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 2975997280,
+          "ledger_reserved_bytes": 2516852736,
+          "loop_count": 4,
+          "monotonic_ms": 90738879.30351,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 839131136,
+          "workspace_envelope_bytes": 536870912
+        },
+        {
+          "backend": "opencl",
+          "description": "QUALCOMM Adreno(TM) 840",
+          "dmabuf_error": "",
+          "dmabuf_tested": true,
+          "dmabuf_verified": true,
+          "driver_envelope_bytes": 268435456,
+          "event": "sm8850_backend",
+          "event_seq": 4,
+          "hidden_dim": 2048,
+          "kv_bytes": 402653184,
+          "ledger_peak_bytes": 5023087968,
+          "ledger_reserved_bytes": 4558525440,
+          "loop_count": 4,
+          "monotonic_ms": 90768662.675582,
+          "physical_layers": 24,
+          "schema_version": 1,
+          "weights_bytes": 833713152,
+          "workspace_envelope_bytes": 536870912
+        }
+      ],
+      "rss_peak_bytes": 628776960,
+      "pss_peak_bytes": 611796992,
+      "mem_available_min_bytes": 6019108864,
+      "native_temperatures": {
+        "battery": 31.8,
+        "skin": 32.05032,
+        "nsp": 58.7
+      },
+      "source_commit": "fa0c17719c1dacb0018667a8db3cac838d5f9b1a",
+      "demo_accepted": true
+    }
+  },
+  "external_thermal": {
+    "kv-demo-cleanup": {
+      "battery": 31.9,
+      "skin": 32.00928,
+      "max_nsp": 39.3,
+      "thermal_status": 0
+    },
+    "kv-demo-equiv": {
+      "battery": 31.9,
+      "skin": 31.99636,
+      "max_nsp": 45.1,
+      "thermal_status": 0
+    },
+    "kv-demo-pre-equiv-0": {
+      "battery": 31.8,
+      "skin": 32.14076,
+      "max_nsp": 40.1,
+      "thermal_status": 0
+    },
+    "kv-demo-pre-equiv-1": {
+      "battery": 31.8,
+      "skin": 31.80636,
+      "max_nsp": 36.6,
+      "thermal_status": 0
+    },
+    "kv-demo-pre-unit-0": {
+      "battery": 31.7,
+      "skin": 30.83508,
+      "max_nsp": 35.1,
+      "thermal_status": 0
+    },
+    "kv-demo-preflight": {
+      "battery": 31.7,
+      "skin": 30.53716,
+      "max_nsp": 34.7,
+      "thermal_status": 0
+    },
+    "kv-demo-recheck-1": {
+      "battery": 32.5,
+      "skin": 31.437,
+      "max_nsp": 36.6,
+      "thermal_status": 0
+    },
+    "kv-demo-retry-cleanup": {
+      "battery": 32.7,
+      "skin": 32.17192,
+      "max_nsp": 39.0,
+      "thermal_status": 0
+    },
+    "kv-demo-retry-demand": {
+      "battery": 32.5,
+      "skin": 31.89528,
+      "max_nsp": 45.1,
+      "thermal_status": 0
+    },
+    "kv-demo-retry-equiv": {
+      "battery": 32.5,
+      "skin": 31.55632,
+      "max_nsp": 44.4,
+      "thermal_status": 0
+    },
+    "kv-demo-retry-generate": {
+      "battery": 32.6,
+      "skin": 32.27072,
+      "max_nsp": 57.5,
+      "thermal_status": 0
+    },
+    "kv-demo-retry-inventory": {
+      "battery": 32.7,
+      "skin": 32.1818,
+      "max_nsp": 39.3,
+      "thermal_status": 0
+    },
+    "kv-demo-retry-ondemand": {
+      "battery": 32.6,
+      "skin": 32.1096,
+      "max_nsp": 51.3,
+      "thermal_status": 0
+    },
+    "kv-demo-retry-pre-demand-0": {
+      "battery": 32.5,
+      "skin": 31.58292,
+      "max_nsp": 39.3,
+      "thermal_status": 0
+    },
+    "kv-demo-retry-pre-equiv-0": {
+      "battery": 32.5,
+      "skin": 31.39368,
+      "max_nsp": 36.6,
+      "thermal_status": 0
+    },
+    "kv-demo-retry-pre-generate-0": {
+      "battery": 32.6,
+      "skin": 32.12328,
+      "max_nsp": 39.7,
+      "thermal_status": 0
+    },
+    "kv-demo-retry-pre-inventory-0": {
+      "battery": 32.6,
+      "skin": 32.15444,
+      "max_nsp": 43.2,
+      "thermal_status": 0
+    },
+    "kv-demo-retry-pre-inventory-1": {
+      "battery": 32.7,
+      "skin": 32.18484,
+      "max_nsp": 37.4,
+      "thermal_status": 0
+    },
+    "kv-demo-retry-pre-ondemand-0": {
+      "battery": 32.5,
+      "skin": 31.92112,
+      "max_nsp": 39.3,
+      "thermal_status": 0
+    },
+    "kv-demo-retry-pre-tool-0": {
+      "battery": 32.6,
+      "skin": 32.2806,
+      "max_nsp": 40.1,
+      "thermal_status": 0
+    },
+    "kv-demo-retry-pre-tool-1": {
+      "battery": 32.6,
+      "skin": 32.09896,
+      "max_nsp": 37.4,
+      "thermal_status": 0
+    },
+    "kv-demo-retry-tool": {
+      "battery": 32.6,
+      "skin": 32.1324,
+      "max_nsp": 49.0,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-final-cleanup": {
+      "battery": 33.3,
+      "skin": 32.63324,
+      "max_nsp": 38.2,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-final-demand": {
+      "battery": 32.9,
+      "skin": 33.3028,
+      "max_nsp": 49.8,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-final-equiv": {
+      "battery": 32.9,
+      "skin": 31.93632,
+      "max_nsp": 52.5,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-final-generate": {
+      "battery": 33.2,
+      "skin": 32.83388,
+      "max_nsp": 43.6,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-final-inventory": {
+      "battery": 33.3,
+      "skin": 32.65984,
+      "max_nsp": 38.6,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-final-ondemand": {
+      "battery": 33.2,
+      "skin": 32.6188,
+      "max_nsp": 45.5,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-final-pre-demand-0": {
+      "battery": 32.9,
+      "skin": 31.99864,
+      "max_nsp": 39.3,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-final-pre-demand-1": {
+      "battery": 32.9,
+      "skin": 32.0602,
+      "max_nsp": 37.4,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-final-pre-equiv-0": {
+      "battery": 32.9,
+      "skin": 31.7752,
+      "max_nsp": 36.6,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-final-pre-generate-0": {
+      "battery": 33.2,
+      "skin": 32.66972,
+      "max_nsp": 39.3,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-final-pre-generate-1": {
+      "battery": 33.2,
+      "skin": 32.57396,
+      "max_nsp": 37.8,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-final-pre-inventory-0": {
+      "battery": 33.3,
+      "skin": 33.02008,
+      "max_nsp": 39.0,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-final-pre-inventory-1": {
+      "battery": 33.3,
+      "skin": 32.6796,
+      "max_nsp": 37.8,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-final-pre-ondemand-0": {
+      "battery": 33.0,
+      "skin": 33.32712,
+      "max_nsp": 40.5,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-final-pre-ondemand-1": {
+      "battery": 33.1,
+      "skin": 32.83236,
+      "max_nsp": 38.2,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-final-pre-ondemand-2": {
+      "battery": 33.1,
+      "skin": 32.53292,
+      "max_nsp": 37.8,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-final-pre-tool-0": {
+      "battery": 33.2,
+      "skin": 32.85364,
+      "max_nsp": 39.3,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-final-pre-tool-1": {
+      "battery": 33.2,
+      "skin": 32.57168,
+      "max_nsp": 37.8,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-final-tool": {
+      "battery": 33.3,
+      "skin": 33.01248,
+      "max_nsp": 54.0,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-pre-equiv-0": {
+      "battery": 32.8,
+      "skin": 31.91504,
+      "max_nsp": 37.0,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-pre-equiv-1": {
+      "battery": 32.8,
+      "skin": 31.85272,
+      "max_nsp": 37.0,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-pre-equiv-2": {
+      "battery": 32.8,
+      "skin": 31.83904,
+      "max_nsp": 37.0,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-pre-equiv-3": {
+      "battery": 32.8,
+      "skin": 31.80332,
+      "max_nsp": 37.0,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-pre-equiv-4": {
+      "battery": 32.8,
+      "skin": 31.7866,
+      "max_nsp": 37.0,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-pre-equiv-5": {
+      "battery": 32.8,
+      "skin": 31.7866,
+      "max_nsp": 37.0,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-pre-equiv-6": {
+      "battery": 32.9,
+      "skin": 32.14304,
+      "max_nsp": 37.4,
+      "thermal_status": 0
+    },
+    "kv-demo-safe-stage": {
+      "battery": 32.8,
+      "skin": 32.06324,
+      "max_nsp": 37.4,
+      "thermal_status": 0
+    },
+    "kv-demo-stage": {
+      "battery": 31.7,
+      "skin": 31.07144,
+      "max_nsp": 35.5,
+      "thermal_status": 0
+    },
+    "kv-demo-unit": {
+      "battery": 31.8,
+      "skin": 32.1172,
+      "max_nsp": 46.7,
+      "thermal_status": 0
+    }
+  },
+  "lock_released": true,
+  "lock_metadata_empty": true,
+  "last_process_matches": [],
+  "cleanup": "REMOVED",
+  "device_manifest_match": true,
+  "verified_device_files": [
+    "heteroloop_android_cli",
+    "heteroloop_replay",
+    "lib/libc++_shared.so",
+    "lib/libggml-base.so",
+    "lib/libggml-cpu.so",
+    "lib/libggml-hexagon.so",
+    "lib/libggml-htp-v81.so",
+    "lib/libggml-opencl.so",
+    "lib/libggml.so",
+    "lib/libllama.so",
+    "ouro-q4.gguf",
+    "prompts/smoke.txt"
+  ],
+  "status": "DEMO_PASS_AFTER_THERMAL_FIX",
+  "device": "PLK110",
+  "serial": "127.0.0.1:15002",
+  "capacity": 512,
+  "accepted_stages": [
+    "kv-demo-unit",
+    "kv-demo-safe-final-demand",
+    "kv-demo-safe-final-equiv",
+    "kv-demo-safe-final-generate",
+    "kv-demo-safe-final-ondemand",
+    "kv-demo-safe-final-tool"
+  ],
+  "invalidated_thermal_runs": {
+    "kv-demo-retry-generate": 61.7,
+    "kv-demo-retry-tool": 60.6
+  },
+  "authorized_exact_process_exception": "com.oplus.statistics.rom:infer1",
+  "foreign_processes_killed": 0,
+  "own_inference_processes_in_final_snapshot": 0,
+  "host_tests_passed": 66,
+  "host_tests_total": 66,
+  "evidence_sha256": "16df29c05ac83a2a480453163ad01054c95d6d004e410b14ea765e9c3996503c",
+  "remote_evidence_sha256": "c5b6a47f1ae8a40649997d66b6998b2a0a6da6076f0051fc9ca8a18c9f196a89"
+}
