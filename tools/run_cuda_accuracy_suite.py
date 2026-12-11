@@ -50,10 +50,14 @@ def verify_events(rows,mode):
     elif not any(r['event']=='device_summary' and r['strict_pass'] for r in rows):raise RuntimeError('Strict did not pass')
 
 def main():
+    global GPU
     import fcntl
     parser=argparse.ArgumentParser();parser.add_argument('--label',required=True);parser.add_argument('--build-label',required=True)
     parser.add_argument('--suite',choices=['accuracy','system'],default='accuracy')
+    parser.add_argument('--gpu-uuid',default=GPU)
     args=parser.parse_args()
+    if not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',args.gpu_uuid):raise ValueError('Explicit GPU UUID required')
+    GPU=args.gpu_uuid
     if socket.gethostname()!='flint-1058' or Path.cwd().resolve()!=ROOT:raise RuntimeError('Wrong host/root')
     if any(not re.fullmatch('[a-z0-9][a-z0-9_-]{0,50}',v) for v in (args.label,args.build_label)):raise ValueError('Unsafe identity')
     output=ROOT/'results'/args.label
