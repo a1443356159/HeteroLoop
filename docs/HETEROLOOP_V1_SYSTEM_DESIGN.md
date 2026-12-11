@@ -1,5 +1,7 @@
 # HeteroLoop V1.1 系统详细设计与实现规范（Full Paper & System Alignment）
 
+2026-12-11 实现更新：后续用户指令已授权指定 PLK110 与 `flint-1058` 独立目录中的 CUDA 实验；下方暂停说明保留为评审时历史。当前 hidden checkpoint 使用 FP32（8 KiB/token，64 MiB payload 池），KV 仍为 FP16；下文 FP16 hidden 的旧估算不再适用于当前实现。两端共享逻辑、精度边界与实测结果见 [CUDA_ACCURACY.md](CUDA_ACCURACY.md)。
+
 > **状态**：Design Freeze Review 草案 V1.1（对照《HeteroLoop 完整论文框架与系统设计方案 V1.0》全面对齐完善版；**所有手机与 4090 实验当前仍保持严格暂停**，等待 `D1–D9` 评审及 Codex 实现联调完成）。  
 > **英文标题**：*HeteroLoop: Scheduling Elastic Recurrent Computation for On-Device LLM Agents*  
 > **中文标题**：面向端侧语言模型智能体的弹性循环计算与异构资源调度系统  

@@ -10,7 +10,7 @@
 | `ContiguousKVPlaneManager` | V1 按层/轮次连续 FP16 存储与切片读写，容量上限仍为 2048 |
 | `HtpOwner` | 唯一权威写线程；设备提交、最终提交、失效和 reset 的执行顺序 |
 | `AdrenoWorker` | 私有后台计算、批次边界停启、结果入队、checkpoint 批量租约和 fence 后回收 |
-| `HiddenStatePool` | FP16 hidden 存储、租约代际和批量原子 in-flight 标记 |
+| `HiddenStatePool` | FP32 hidden 存储、租约代际和批量原子 in-flight 标记；保留 bridge 原始恢复输入精度 |
 | `PhysicalMemoryLedger` / 平台绑定 | CPU/设备驻留与快照的物理记账、设备平面和实际传输 |
 | 调度器 | 补齐时机、设备选择、QoS、债务合并及截止时间；不直接改写权威 KV |
 
@@ -71,7 +71,7 @@ stateDiagram-v2
 
 事务登记表保存弱引用，默认最多 64 个活跃待提交事务。放弃的描述符不会被登记表永久保留；终态事务不占待提交额度。取消仅撤销发布许可，物理快照仍由请求、执行中的 worker、结果或独立 payload 别名持有，最后一个别名销毁后才释放账本租约。只持有事务票据不会额外保留 payload。
 
-GPU batch 使用一组 checkpoint 租约。每个 token 的 hidden 写入一个槽，避免把多个真实 2048 维 hidden 塞进单个 4096 字节 FP16 槽。整组租约的 in-flight 标记先校验、后统一修改；重复槽、旧代际或已提交槽不会造成部分获取。队列背压拒绝后归还有效租约；运行中取消等设备边界结束后再归还。
+GPU batch 使用一组 checkpoint 租约。每个 token 的 2048 维 FP32 hidden 写入一个 8192 字节槽，默认 payload 池仍为 64 MiB。旧实现隐式转为 FP16，在 CUDA 真实运行时精度检查中发现补齐误差，现已移除该压缩；KV 平面仍为 FP16。整组租约的 in-flight 标记先校验、后统一修改；重复槽、旧代际或已提交槽不会造成部分获取。队列背压拒绝后归还有效租约；运行中取消等设备边界结束后再归还。
 
 运行时取消/销毁先关闭管理器，再排空后台结果和 Owner 队列。CPU KV/hidden 物理对象销毁后才解除其驻留账本预留。
 
@@ -89,6 +89,6 @@ ctest --test-dir build/host --output-on-failure --parallel 4
 python tools/verify_llama_bridge.py --reference ../loop-ar-edge/third_party/llama.cpp
 ```
 
-当前仍保留 CPU 权威副本和 HTP/GPU 私有连续平面；每次事务仍冻结保守的完整依赖集合。持久化设备镜像、按版本增量传输、减少 CPU 全量副本、分页、多会话及大前缀 DMA-BUF 硬件验收属于后续工作。本次没有改变 FP16 数值合同，也没有建立新的真机性能结论。
+当前仍保留 CPU 权威副本和后端私有连续平面；每次事务仍冻结保守的完整依赖集合。持久化设备镜像、按版本增量传输、减少 CPU 全量副本、分页、多会话及大前缀 DMA-BUF 硬件验收属于后续工作。CUDA 和手机使用相同管理器，但参考数值来源按会话域隔离；CUDA 两条队列均在同一 GPU 执行，见 [CUDA_ACCURACY.md](CUDA_ACCURACY.md)。
 
-后续 [PLK110 Demo 报告](KV_MANAGER_DEMO_REPORT.md) 记录了真实模型 E1、Tool-Wait、生成和工具文本 Prefill，以及发现的温控越限、修复与安全节流重跑；最新 Host 回归为 66/66。早先“本次未运行设备”的表述仅指统一接口提交本身。
+后续 [PLK110 Demo 报告](KV_MANAGER_DEMO_REPORT.md) 记录了真实模型 E1、Tool-Wait、生成和工具文本 Prefill，以及发现的温控越限、修复与安全节流重跑。加入 CUDA 和精度入口后，Host 回归为 75/75。历史报告仅证明当时受测版本和路径。

@@ -1,6 +1,6 @@
 # CUDA 桌面精度实验
 
-本入口复用手机的 `HeteroLoopRuntime`、`KvManager`、`HtpOwner`、`AdrenoWorker`、补齐计划、读屏障、取消和版本校验。两个可执行文件编译**同一份** `tools/heteroloop_android_cli.cpp`；差异只在平台工厂、资源探针和后端能力。本文的真实 GPU 结果在完成验证后补充；编译或 Host mock 通过不代表 CUDA 实测通过。
+本入口复用手机的 `HeteroLoopRuntime`、`KvManager`、`HtpOwner`、`AdrenoWorker`、补齐计划、读屏障、取消和版本校验。两个可执行文件编译**同一份** `tools/heteroloop_android_cli.cpp`；差异只在平台工厂、资源探针和后端能力。真实 4090 结果、checkpoint 精度修复和适用边界见 [CUDA_ACCURACY_REPORT.md](CUDA_ACCURACY_REPORT.md)；编译或 Host mock 通过不代表 CUDA 实测通过。
 
 ## 同一张 GPU 上如何补齐
 
@@ -10,7 +10,7 @@ CUDA 工厂把 foreground/reference 和 recovery 两种角色都绑定到显式�
 
 `OwnedLlamaState` 是两端共用的模型装载、geometry 校验、FP16 平面分配、snapshot 导入、workspace 账本、fence 与 teardown 实现；`MakeLlamaDeviceHooks` 和 `llama_hl_run` 也是同一份代码。手机的 DMA-BUF 扩展保留在 SM8850 工厂中，CUDA 不调用或伪造该能力。
 
-Hidden checkpoint 保留 bridge 导出的 FP32 值，默认每槽 8192 B（2048 float）；总池仍为 64 MiB。FP16 指 KV 平面精度，不代表可把恢复输入也无损降为 FP16。旧池的隐式 FP16 压缩曾在此次 CUDA 运行时精度检查中产生误差，已移除；手机也使用同一修复。
+Hidden checkpoint 保留 bridge 导出的 FP32 值，默认每槽 8192 B（2048 float）；payload 池仍为 64 MiB。FP16 指 KV 平面精度，不代表可把恢复输入也无损降为 FP16。旧池的隐式 FP16 压缩曾在此次 CUDA 运行时精度检查中产生误差，已移除；手机也使用同一修复。
 
 ## 数值来源与 Strict
 
