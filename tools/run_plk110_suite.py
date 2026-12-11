@@ -14,7 +14,7 @@ import time
 ROOT=Path('/home/yuanyiyan/heteroloop_v1_build')
 GUARD=Path(__file__).with_name('plk110_bringup.py')
 FLAGS={'--ablation','--experiment','--config','--fixed-output-depth','--tool-window-ms',
-       '--max-new-tokens','--tool-result-file','--warmup-tokens','--measure-tokens','--baseline-order','--dataset-file','--max-examples','--e1-recovery-lane'}
+       '--max-new-tokens','--tool-result-file','--warmup-tokens','--measure-tokens','--baseline-order','--dataset-file','--max-examples','--accuracy-kind','--e1-recovery-lane'}
 MODES={'unit','e1_equiv','e52_toolwait','e6_matrix','generate','baseline','weight_audit','accuracy'}
 
 def validate_manifest(value):

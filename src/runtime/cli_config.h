@@ -12,6 +12,7 @@ struct CliConfig {
     unsigned warmup_tokens=2,measure_tokens=8;
     unsigned cuda_device=0,cuda_vram_floor_mib=512,max_examples=128;
     std::string dataset_file;
+    std::string accuracy_kind="completion";
     std::string e1_recovery_lane="primary";
     std::string baseline_order="reference_first";
     std::string experiment="ablation";

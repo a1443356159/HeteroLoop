@@ -42,6 +42,8 @@ def main():
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);output.mkdir()
         extract(Path(args.archive),args.sha256,args.commit)
         extract(Path(args.llama_archive),args.llama_sha256)
+        for required in ('src/models/llama.cpp','src/models/arloop.cpp','src/models/heteroloop-ouro.cpp'):
+            if not (ROOT/'third_party/llama.cpp'/required).is_file():raise RuntimeError('Incomplete llama source archive: '+required)
         # Older isolated source archives already contain the bridge patch, but
         # not its standalone-example guard. Apply just this root CMake hunk.
         standalone=ROOT/'third_party/llama.cpp/CMakeLists.txt'

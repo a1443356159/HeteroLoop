@@ -81,6 +81,17 @@ JSONL 保存每 token/round/layer 的 FP16 哈希和直接位级比较。容量�
 
 输出包括每 token、每样本和总计的 logits max-abs/RMSE、KL(reference||candidate)、top1 一致率、对金标准的 token accuracy、条件 NLL 和 perplexity。reference logits 的 CPU 留存也记入 host 账本。任务精度不由进程 exit 0 判定：R2 有误差也是成功完成的测量。
 
+`--accuracy-kind repaired_prefix` 专门检查真实异步补齐后的输出：先按 candidate 策略喂入除最后一枚以外的 prompt，进入 Tool-Wait（默认 400 ms），返回后通过 Strict 屏障，再以相同的最后一枚 prompt 执行 R4 probe。reference 从原生 Full R4 前缀执行相同 probe。此模式每样本只评分第一枚 completion，同时比较完整前缀 FP16 KV 的位级差异、max-abs 和 RMSE；不把剩余 completion 算入样本数。
+
+```sh
+./build/cuda-accuracy/heteroloop_cuda_cli --model models/ouro-q4.gguf --capacity 512 \
+  --mode accuracy --dataset-file prompts/accuracy_smoke.jsonl --max-examples 3 \
+  --accuracy-kind repaired_prefix --tool-window-ms 400 --experiment custom \
+  --config configs/cuda_accuracy_r2_async.json --output accuracy-repaired-prefix.jsonl
+```
+
+`HeteroLoopRuntime::ProbeReference` 复用 owner、准入和 `KvManager::AcquireRead`，强制本域 Strict，不接受近似前缀。计算后取消 publication ticket，保留不可变 snapshot 用于比较，不增加会话 token、commit 序号或 Agent 输出。手机和 CUDA 都使用这个入口；未在窗口内完成的补齐仍由原有 Strict catch-up 处理。
+
 这是条件 next-token 精度，**不是自由生成任务 EM、工具调用成功率或 Agent 质量**；现有 `generate` 模式可另行收集真实生成文本。Full R4 和 candidate 共用同一份 GGUF，当前入口不自动把 Q4_0 与另一个 FP16 权重文件混合比较。自适应路由的未标定 guard 仍保守，不伪造 calibrated 特征。
 
 手机使用同一条 `--mode accuracy --dataset-file ...` 路径；由 `plk110_bringup.py` 锁定、检查进程和温度后启动，不能绕过手机准入。比较两平台时还需固定模型/词表 SHA256、数据、effective policy、实际输出深度和实际历史长度。

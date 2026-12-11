@@ -67,6 +67,7 @@ def main():
         ('e1-secondary','e1_equiv',['--ablation','B0','--config','configs/demo_b0.json','--e1-recovery-lane','secondary']),
         ('accuracy-r4','accuracy',['--experiment','custom','--config','configs/cuda_accuracy_r4.json','--dataset-file','prompts/accuracy_smoke.jsonl','--max-examples','3']),
         ('accuracy-r2','accuracy',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json','--dataset-file','prompts/accuracy_smoke.jsonl','--max-examples','3']),
+        ('accuracy-repaired-prefix','accuracy',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json','--dataset-file','prompts/accuracy_smoke.jsonl','--max-examples','3','--accuracy-kind','repaired_prefix','--tool-window-ms','400']),
         ('accuracy-adaptive','accuracy',['--experiment','custom','--config','configs/v1_full.json','--dataset-file','prompts/accuracy_smoke.jsonl','--max-examples','3']),
         ('toolwait-secondary','e52_toolwait',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json','--tool-window-ms','400']),
         ('baseline-reference-first','baseline',['--ablation','B0','--config','configs/demo_b0.json','--warmup-tokens','2','--measure-tokens','8','--baseline-order','reference_first']),
@@ -111,10 +112,13 @@ def main():
                     summary=next(r for r in rows if r['event']=='accuracy_summary')
                     if summary['logit_max_abs']!=0 or summary['top1_agreement']!=1:raise RuntimeError('Full R4 self-reference mismatch')
                 if name=='accuracy-adaptive' and not any(r['event']=='model_features' and r.get('entropy') is not None and r.get('margin') is not None for r in rows):raise RuntimeError('CUDA real feature export missing')
+                if name=='accuracy-repaired-prefix':
+                    repair=[r for r in rows if r['event']=='accuracy_repair_kv']
+                    if len(repair)!=3 or not all(r['fp16_words']>0 for r in repair):raise RuntimeError('No repaired-prefix KV comparisons')
                 if name=='toolwait-secondary':
                     if not any(r['event']=='cuda_admission' and r['role']=='recovery' for r in rows):raise RuntimeError('No actual secondary repair')
                     record['secondary_commits']=sum(r['event']=='recovery_complete' and r.get('lane')=='secondary' for r in rows)
-                record['summaries']=[r for r in rows if r['event'] in ('e1_equivalence','accuracy_summary','device_summary','baseline_summary','baseline_comparison','generation_summary','tool_wait')]
+                record['summaries']=[r for r in rows if r['event'] in ('e1_equivalence','accuracy_summary','accuracy_repair_kv','device_summary','baseline_summary','baseline_comparison','generation_summary','tool_wait')]
                 result['runs'].append(record);(output/'suite.json').write_text(json.dumps(result,indent=2));print('CUDA_PASS',name,flush=True)
             if any(digest(ROOT/name)!=sha for name,sha in hashes.items()):raise RuntimeError('Experiment input changed during suite')
             result['status']='pass'
@@ -122,6 +126,8 @@ def main():
             result.update(status='failed',error=str(error));raise
         finally:
             try:result['gpu_end']=gpu_state()
+            except BaseException as error:
+                result.update(status='failed',cleanup_error=str(error));raise
             finally:
                 lock.seek(0);lock.truncate();fcntl.flock(lock,fcntl.LOCK_UN)
                 (output/'suite.json').write_text(json.dumps(result,indent=2))

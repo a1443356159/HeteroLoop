@@ -75,6 +75,7 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
         if(a=="--profile")c.profile=v;
         else if(a=="--experiment")c.experiment=v;
         else if(a=="--dataset-file"&&target!=CliTarget::Replay)c.dataset_file=v;
+        else if(a=="--accuracy-kind"&&target!=CliTarget::Replay)c.accuracy_kind=v;
         else if(a=="--e1-recovery-lane"&&target!=CliTarget::Replay)c.e1_recovery_lane=v;
         else if(a=="--max-examples"&&target!=CliTarget::Replay){const auto n=number(v,1,1000000);if(n!=std::floor(n))throw std::invalid_argument("integer example count required");c.max_examples=unsigned(n);}
         else if((a=="--cuda-device"||a=="--cuda-vram-floor-mib")&&target==CliTarget::Cuda){const auto n=number(v,a=="--cuda-device"?0:512,a=="--cuda-device"?1024:1048576);if(n!=std::floor(n))throw std::invalid_argument("integer CUDA option required");if(a=="--cuda-device")c.cuda_device=unsigned(n);else c.cuda_vram_floor_mib=unsigned(n);}
@@ -109,6 +110,7 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
     }
     if(c.experiment!="ablation"&&c.experiment!="custom")throw std::invalid_argument("experiment must be ablation or custom");
     if(c.e1_recovery_lane!="primary"&&c.e1_recovery_lane!="secondary")throw std::invalid_argument("E1 recovery lane must be primary or secondary");
+    if(c.accuracy_kind!="completion"&&c.accuracy_kind!="repaired_prefix")throw std::invalid_argument("accuracy-kind must be completion or repaired_prefix");
     if(c.baseline_order!="reference_first"&&c.baseline_order!="runtime_first")throw std::invalid_argument("invalid baseline order");
     if(c.experiment=="custom"&&(c.ablation_explicit||c.matrix||c.mode==DeviceMode::Matrix))throw std::invalid_argument("custom experiment cannot carry an ablation label or matrix");
     for(const auto & f:files){const auto j=Json::ReadFile(f);for(const auto & e:j.object())c.file_values[e.first]=e.second;}
@@ -121,6 +123,7 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
     if(c.load!="Idle"&&c.load!="Steady-FG"&&c.load!="Burst-FG")throw std::invalid_argument("unknown foreground load");
     if(target!=CliTarget::Replay&&!c.help){
         if(c.e1_recovery_lane!="primary"&&c.mode!=DeviceMode::Equivalence)throw std::invalid_argument("e1-recovery-lane requires e1_equiv mode");
+        if(c.accuracy_kind!="completion"&&c.mode!=DeviceMode::Accuracy)throw std::invalid_argument("accuracy-kind requires accuracy mode");
         if(!c.tool_result_file.empty()&&c.mode!=DeviceMode::Generate)throw std::invalid_argument("tool-result-file requires generate mode");
         if(c.mode==DeviceMode::Accuracy&&c.dataset_file.empty())throw std::invalid_argument("accuracy requires --dataset-file");
         if(!c.dataset_file.empty()&&c.mode!=DeviceMode::Accuracy)throw std::invalid_argument("dataset-file requires accuracy mode");
@@ -137,7 +140,7 @@ std::string CliHelp(CliTarget t) {
     std::ostringstream o;
     o<<(t==CliTarget::Replay?"heteroloop_replay [--matrix] [--trace A|B|C] [--load Idle|Steady-FG|Burst-FG]":"heteroloop_android_cli --model GGUF --prompt-file FILE --mode unit|e1_equiv|e4_qos|e52_toolwait|e6_matrix|weight_audit|generate|baseline|accuracy [--max-new-tokens 32] [--tool-result-file FILE] [--foreground-socket PATH] [--capacity 2048] [--cl-cache .cl_cache] [--probe-timeout-ms 1000]");
     o<<" [--experiment ablation|custom] [--profile FILE] [--config FILE] [--ablation B0..B5] [--output JSONL] [--tool-window-ms N] [--warmup-tokens 2] [--measure-tokens 8] [--baseline-order reference_first|runtime_first]\nPrecedence: defaults < B arm < JSON files < CLI; B-arm feature flags and deployment safety bounds cannot be overridden. B0 requires R4; matrix fixes B1..B5 at R2. Custom mode has no B label.\n";
-    if(t!=CliTarget::Replay)o<<"  accuracy: --dataset-file JSONL [--max-examples 128]\n  e1_equiv: --e1-recovery-lane primary|secondary\n";
+    if(t!=CliTarget::Replay)o<<"  accuracy: --dataset-file JSONL [--max-examples 128] [--accuracy-kind completion|repaired_prefix]\n  e1_equiv: --e1-recovery-lane primary|secondary\n";
     if(t==CliTarget::Cuda)o<<"  CUDA: --cuda-device 0 --cuda-vram-floor-mib 512 (both lanes use this physical GPU)\n";
     const auto schema=PolicyConfig{}.ToJson();
     for(const auto & e:schema.object()){auto k=e.first;std::replace(k.begin(),k.end(),'_','-');o<<"  --"<<k<<" (V1 default "<<e.second.Dump()<<")\n";}

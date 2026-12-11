@@ -36,6 +36,14 @@ void async(){
     CHECK(runtime.snapshot().exact_prefix[3]==1&&gp->graph_builds>0&&hp->graph_builds==1);
     ReadContract read;read.end=1;read.round=4;CHECK(runtime.EnsureRead(read,120).action==BarrierAction::Pass);
     CHECK(hp->graph_builds==1&&runtime.pending_debt()==0);
+    const auto before=runtime.snapshot();const auto steps=runtime.committed_steps();
+    runtime.SetDeviceAdmission(false);CHECK(runtime.ProbeReference(12).status==BackendStatus::UNAVAILABLE);CHECK(hp->graph_builds==1);
+    runtime.SetDeviceAdmission(true);const auto probe=runtime.ProbeReference(12);
+    CHECK(probe.status==BackendStatus::OK&&!probe.logits.empty()&&probe.reference_domain==ReferenceDomain::CUDA);
+    CHECK(runtime.snapshot().length==before.length&&runtime.snapshot().commit_seq==before.commit_seq&&runtime.committed_steps()==steps);
+    e.revision=3;e.monotonic_us=2000000;e.stage=AgentStage::RESULT_REASONING;e.kind=AgentEventKind::ToolReturned;
+    CHECK(runtime.SubmitAgentEvent(e)==EventDisposition::Accepted);
+    CHECK(runtime.AdvanceStep(12,{}).status==StepStatus::Produced&&runtime.snapshot().length==2);
 }
 void metrics(){
     AccuracyMetrics metrics;auto row=metrics.Add({10000,9999},{10000,9999},1);
@@ -51,6 +59,9 @@ void cli(){
     CHECK(CliHelp(CliTarget::Cuda).rfind("heteroloop_cuda_cli --model",0)==0);
     auto phone=ParseCli({"android","--model","ouro.gguf","--mode","accuracy","--dataset-file","prompts/accuracy_smoke.jsonl"},CliTarget::Android);
     CHECK(c.Effective(5).ToJson().Dump()==phone.Effective(5).ToJson().Dump());
+    c=ParseCli({"cuda","--model","ouro.gguf","--mode","accuracy","--dataset-file","prompts/accuracy_smoke.jsonl","--accuracy-kind","repaired_prefix"},CliTarget::Cuda);
+    CHECK(c.accuracy_kind=="repaired_prefix");
+    Throws([]{ParseCli({"cuda","--model","ouro.gguf","--mode","generate","--accuracy-kind","repaired_prefix"},CliTarget::Cuda);});
     Throws([]{ParseCli({"cuda","--model","ouro.gguf","--mode","accuracy"},CliTarget::Cuda);});
     auto rows=LoadAccuracyDataset(std::string(HL_SOURCE_DIR)+"/prompts/accuracy_smoke.jsonl",2);CHECK(rows.size()==2);
     CudaOptions o;o.model="ouro.gguf";o.Validate();o.vram_floor_bytes=MiB;Throws([&]{o.Validate();});

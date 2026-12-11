@@ -60,6 +60,21 @@ EventDisposition HeteroLoopRuntime::SubmitAgentEvent(const AgentEvent & e) {
     if(deep)coordinator_.debt.RequireStrict();
     Tick(e.monotonic_us/1000.0,true);return status;
 }
+StagedResult HeteroLoopRuntime::ProbeReference(int32_t token) {
+    CheckCoordinator();PollCompletion();StagedResult unavailable;
+    unavailable.reference_domain=kv_->reference_domain();unavailable.status=BackendStatus::UNAVAILABLE;
+    if(cancelled_||config_.flags.profile_only||!device_admission_open_||memory_->urgent()||coordinator_.qos.tier()==QoS::URGENT)return unavailable;
+    const auto s=kv_->AcquireSnapshot();if(s.length>=config_.capacity)return unavailable;
+    ReadContract read;read.end=s.length;read.round=4;read.prefix_epoch=s.prefix_epoch;
+    GraphRequest request;request.id=++next_job_;request.begin=s.length;request.end=s.length+1;
+    request.tokens={token};request.device_generation=htp_->generation();ConfigureGraph(request,config_.policy);
+    auto strict_policy=config_.policy;strict_policy.barrier_mode_override="strict";
+    auto view=kv_->AcquireRead(std::move(request),read,strict_policy);
+    if(!view.request)return unavailable;
+    struct Cancel {KvManager & kv;GraphRequest request;~Cancel(){kv.Cancel(request);}} cancel{*kv_,*view.request};
+    auto result=htp_->Submit(std::move(*view.request)).get();
+    result.hidden.clear();result.slices.clear();return result;
+}
 StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
     CheckCoordinator();PollCompletion();
     if(cancelled_)return {StepStatus::Cancelled,0,0,{}};

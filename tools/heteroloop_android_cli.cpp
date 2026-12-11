@@ -283,19 +283,21 @@ EquivalenceData equivalence_pass(const CliConfig & c,const std::vector<llama_tok
     return values;
 }
 void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter & out) {
+    const bool repaired=c.accuracy_kind=="repaired_prefix";
     const auto candidate=c.Effective(c.ablation);auto reference=candidate;
     reference.htp_full=true;reference.fixed_output_depth=4;reference.adaptive_depth=false;reference.hetero_repair=false;
     reference.token_safety_guard=false;reference.profile_only=false;reference.Validate();
     const auto dataset=LoadAccuracyDataset(c.dataset_file,c.max_examples);AccuracyMetrics aggregate;
     out.Emit("accuracy_config",MonotonicMs(),{{"dataset",c.dataset_file},{"examples",int(dataset.size())},
         {"reference_domain",ReferenceDomainName(domain(c))},{"reference_policy",reference.ToJson()},{"candidate_policy",candidate.ToJson()},
-        {"tokenization","separate_prompt_completion_special_only_prompt"},{"teacher_forced",true},{"task_accuracy_claimed",false}});
+        {"tokenization","separate_prompt_completion_special_only_prompt"},{"teacher_forced",true},{"task_accuracy_claimed",false},
+        {"accuracy_kind",c.accuracy_kind},{"scope",repaired?"first_completion_token_after_strict_prefix_repair":"all_completion_tokens"}});
     for(const auto & row:dataset){
         const auto prompt=tokenize_text(c,row.prompt),completion=tokenize_text(c,row.completion,false);
         if(prompt.size()+completion.size()-1>c.capacity)throw std::invalid_argument("accuracy example exceeds KV capacity: "+row.id);
         auto memory=ledger(candidate);std::vector<std::vector<float>> reference_logits;std::vector<MemoryLease> leases;
         struct Release {std::shared_ptr<PhysicalMemoryLedger> memory;std::vector<MemoryLease> & leases;~Release(){for(auto l:leases)memory->Release(l,true);}} release{memory,leases};
-        AccuracyMetrics example;
+        AccuracyMetrics example;std::shared_ptr<const std::vector<KVSlice>> reference_prefix;
         auto pass=[&](const PolicyConfig & policy,bool baseline){
             auto thermal=thermal_monitor(c);auto pair=create_pair(c,policy,memory,&out,thermal);
             RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;
@@ -315,8 +317,40 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
                 if(step.status!=StepStatus::Produced||step.result.logits.empty())throw std::runtime_error("accuracy model step failed");
                 return step;
             };
-            StepOutput last;for(auto token:prompt)last=advance(token);
-            for(size_t pos=0;pos<completion.size();++pos){
+            StepOutput last;
+            if(repaired){
+                for(size_t i=0;i+1<prompt.size();++i)last=advance(prompt[i]);
+                auto stage=[&](AgentStage s,AgentEventKind kind){event.stage=s;event.kind=kind;event.call_id="accuracy-tool";
+                    ++event.revision;event.monotonic_us=uint64_t(MonotonicMs()*1000);
+                    if(runtime.SubmitAgentEvent(event)!=EventDisposition::Accepted)throw std::runtime_error("accuracy tool event rejected");};
+                stage(AgentStage::TOOL_WAIT,AgentEventKind::ToolIssued);
+                const auto deadline=MonotonicMs()+(c.tool_window_ms<0?400:c.tool_window_ms);
+                while(MonotonicMs()<deadline){observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);std::this_thread::sleep_for(std::chrono::milliseconds(2));}
+                stage(AgentStage::RESULT_REASONING,AgentEventKind::ToolReturned);
+                ReadContract read;read.end=runtime.snapshot().length;read.round=4;read.prefix_epoch=runtime.snapshot().prefix_epoch;
+                if(runtime.EnsureRead(read,policy.strict_escalation_ms).action!=BarrierAction::Pass)throw std::runtime_error("accuracy repaired-prefix Strict failed");
+                observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);
+                last.result=runtime.ProbeReference(prompt.back());last.commit_seq=runtime.snapshot().commit_seq;
+                if(last.result.status!=BackendStatus::OK||last.result.logits.empty())throw std::runtime_error("accuracy repaired-prefix R4 probe failed");
+                const auto prefix=last.result.request.snapshot_slices;
+                if(baseline)reference_prefix=prefix;
+                else {
+                    const size_t n=reference_prefix?reference_prefix->size():0;
+                    if((prefix?prefix->size():0)!=n)throw std::runtime_error("accuracy prefix slice count mismatch");
+                    uint64_t words=0,mismatches=0;double squared=0,max_abs=0;
+                    for(size_t i=0;i<n;++i){const auto & a=reference_prefix->at(i);const auto & b=prefix->at(i);
+                        if(a.position!=b.position||a.round!=b.round||a.data.size()!=b.data.size())throw std::runtime_error("accuracy prefix layout mismatch");
+                        for(size_t j=0;j<a.data.size();++j){const double av=ggml_fp16_to_fp32(a.data[j]),bv=ggml_fp16_to_fp32(b.data[j]);
+                            if(!std::isfinite(av)||!std::isfinite(bv))throw std::runtime_error("non-finite repaired KV");
+                            const auto d=std::abs(av-bv);max_abs=std::max(max_abs,d);squared+=d*d;++words;mismatches+=a.data[j]!=b.data[j];}
+                    }
+                    out.Emit("accuracy_repair_kv",MonotonicMs(),{{"id",row.id},{"prefix_tokens",int(read.end)},
+                        {"fp16_words",double(words)},{"mismatched_words",double(mismatches)},{"fp16_bitwise_equal",mismatches==0},
+                        {"kv_max_abs",max_abs},{"kv_rmse",words?std::sqrt(squared/words):0},{"probe_only",true}});
+                }
+            }else for(auto token:prompt)last=advance(token);
+            const auto scored=repaired?size_t(1):completion.size();
+            for(size_t pos=0;pos<scored;++pos){
                 if(baseline){
                     auto lease=memory->Reserve("accuracy.logits."+std::to_string(pos),last.result.logits.size()*sizeof(float));
                     if(!lease)throw std::runtime_error("accuracy reference logits memory admission");
@@ -328,16 +362,17 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
                     fields["output_depth"]=int(last.result.request.r_end);fields["kv_commit_seq"]=double(last.commit_seq);
                     out.Emit("accuracy_token",MonotonicMs(),std::move(fields));
                 }
-                if(pos+1<completion.size())last=advance(completion[pos]);
+                if(pos+1<scored)last=advance(completion[pos]);
             }
         };
         pass(reference,true);pass(candidate,false);
         auto summary=example.Summary().object();summary["id"]=row.id;summary["prompt_tokens"]=int(prompt.size());
-        summary["completion_tokens"]=int(completion.size());summary["acceptance_signed"]=false;
+        summary["completion_tokens_available"]=int(completion.size());summary["accuracy_kind"]=c.accuracy_kind;summary["acceptance_signed"]=false;
         out.Emit("accuracy_example",MonotonicMs(),std::move(summary));
     }
     auto summary=aggregate.Summary().object();summary["examples"]=int(dataset.size());summary["reference_domain"]=ReferenceDomainName(domain(c));
     summary["acceptance_signed"]=false;summary["simulation"]=false;summary["task_accuracy_claimed"]=false;
+    summary["accuracy_kind"]=c.accuracy_kind;
     out.Emit("accuracy_summary",MonotonicMs(),std::move(summary));
 }
 }

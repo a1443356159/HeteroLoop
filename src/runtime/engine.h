@@ -24,6 +24,9 @@ public:
     ~HeteroLoopRuntime();
     EventDisposition SubmitAgentEvent(const AgentEvent &);
     StepOutput AdvanceStep(int32_t token,RouterInput input);
+    // Diagnostic R4 read of the current canonical prefix. Runs the real owner
+    // and admission path but cancels its ticket: no token/KV/Agent publication.
+    StagedResult ProbeReference(int32_t token);
     BarrierDecision EnsureRead(const ReadContract &,double blocked_ms,double hard_deadline_ms=1000);
     void ObserveResources(const ResourceSample &);
     // Collector admission gate: closing stops new foreground/repair work;

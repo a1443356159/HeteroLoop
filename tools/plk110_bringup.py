@@ -112,7 +112,7 @@ def main():
         raise ValueError('Label must be a single filename component')
     if not re.fullmatch(r'prompts/[A-Za-z0-9_-]+\.txt', args.prompt_file):
         raise ValueError('Prompt file must be inside prompts/*.txt')
-    allowed = {'--ablation', '--experiment', '--config', '--fixed-output-depth', '--tool-window-ms', '--max-new-tokens', '--tool-result-file', '--warmup-tokens', '--measure-tokens', '--baseline-order', '--dataset-file', '--max-examples', '--e1-recovery-lane'}
+    allowed = {'--ablation', '--experiment', '--config', '--fixed-output-depth', '--tool-window-ms', '--max-new-tokens', '--tool-result-file', '--warmup-tokens', '--measure-tokens', '--baseline-order', '--dataset-file', '--max-examples', '--accuracy-kind', '--e1-recovery-lane'}
     if len(args.extra) % 2:
         raise ValueError('Expected flag/value pairs')
     for flag, value in zip(args.extra[::2], args.extra[1::2]):
