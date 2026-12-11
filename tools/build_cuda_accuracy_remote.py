@@ -46,8 +46,10 @@ def main():
                                  ('heteroloop-ouro.cpp','src/models/heteroloop-ouro.cpp'),('heteroloop-opencl.inc','ggml/src/ggml-opencl/heteroloop-opencl.inc')]:
             shutil.copyfile(ROOT/'patches/bridge'/name,ROOT/'third_party/llama.cpp'/destination)
         prefix=ROOT/'toolchain/env';build=ROOT/'build/cuda-accuracy'
+        (ROOT/'cache/cuda').mkdir(parents=True,exist_ok=True)
         env=os.environ.copy();env.update(PATH=str(prefix/'bin')+':'+env['PATH'],TMPDIR=str(ROOT/'tmp'),
             XDG_CACHE_HOME=str(ROOT/'cache'),PYTHONDONTWRITEBYTECODE='1',CUDA_VISIBLE_DEVICES=GPU,
+            CUDA_CACHE_PATH=str(ROOT/'cache/cuda'),
             LD_LIBRARY_PATH=':'.join(map(str,[build/'bin',prefix/'lib',prefix/'targets/x86_64-linux/lib'])),
             CUDAToolkit_ROOT=str(prefix),LLAMA_CPP_DIR=str(ROOT/'third_party/llama.cpp'))
         cmake=str(prefix/'bin/cmake');cxx=str(prefix/'bin/x86_64-conda-linux-gnu-c++')
@@ -56,10 +58,13 @@ def main():
             [cmake,'--preset','cuda-accuracy','-DCMAKE_C_COMPILER='+str(prefix/'bin/x86_64-conda-linux-gnu-cc'),
              '-DCMAKE_CXX_COMPILER='+cxx,'-DCMAKE_CUDA_COMPILER='+str(prefix/'bin/nvcc'),
              '-DCMAKE_CUDA_HOST_COMPILER='+cxx,'-DCUDAToolkit_ROOT='+str(prefix),
+             '-DCUDAToolkit_TARGET_DIR='+str(prefix/'targets/x86_64-linux'),
+             '-DCMAKE_PREFIX_PATH='+str(prefix/'targets/x86_64-linux')+';'+str(prefix),
              '-DCMAKE_MAKE_PROGRAM='+str(prefix/'bin/ninja')],
             [cmake,'--build',str(build),'--parallel','6'],
             [str(prefix/'bin/ctest'),'--test-dir',str(build),'--output-on-failure','--parallel','4']]
         record={'source_commit':args.commit,'source_archive_sha256':args.sha256,'llama_archive_sha256':args.llama_sha256,
+                'builder_sha256':digest(Path(__file__)),
                 'commands':commands,'status':'building'}
         started=time.monotonic()
         try:

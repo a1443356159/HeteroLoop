@@ -57,7 +57,9 @@ def main():
     binary=ROOT/'build/cuda-accuracy/heteroloop_cuda_cli';model=ROOT/'models/ouro-q4.gguf'
     if build_record['status']!='pass' or digest(binary)!=build_record['binary_sha256'] or digest(model)!=MODEL_SHA:raise RuntimeError('Build/model identity mismatch')
     env=os.environ.copy();prefix=ROOT/'toolchain/env'
+    (ROOT/'cache/cuda').mkdir(parents=True,exist_ok=True)
     env.update(CUDA_VISIBLE_DEVICES=GPU,PYTHONDONTWRITEBYTECODE='1',TMPDIR=str(ROOT/'tmp'),XDG_CACHE_HOME=str(ROOT/'cache'),
+        CUDA_CACHE_PATH=str(ROOT/'cache/cuda'),
         LD_LIBRARY_PATH=':'.join(map(str,[binary.parent/'bin',prefix/'lib',prefix/'targets/x86_64-linux/lib'])))
     common=[str(binary),'--model',str(model),'--capacity','512','--prompt-file','prompts/smoke.txt']
     cases=[
@@ -65,6 +67,7 @@ def main():
         ('e1-secondary','e1_equiv',['--ablation','B0','--config','configs/demo_b0.json','--e1-recovery-lane','secondary']),
         ('accuracy-r4','accuracy',['--experiment','custom','--config','configs/cuda_accuracy_r4.json','--dataset-file','prompts/accuracy_smoke.jsonl','--max-examples','3']),
         ('accuracy-r2','accuracy',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json','--dataset-file','prompts/accuracy_smoke.jsonl','--max-examples','3']),
+        ('accuracy-adaptive','accuracy',['--experiment','custom','--config','configs/v1_full.json','--dataset-file','prompts/accuracy_smoke.jsonl','--max-examples','3']),
         ('toolwait-secondary','e52_toolwait',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json','--tool-window-ms','400']),
         ('baseline-reference-first','baseline',['--ablation','B0','--config','configs/demo_b0.json','--warmup-tokens','2','--measure-tokens','8','--baseline-order','reference_first']),
         ('baseline-runtime-first','baseline',['--ablation','B0','--config','configs/demo_b0.json','--warmup-tokens','2','--measure-tokens','8','--baseline-order','runtime_first']),
@@ -107,6 +110,7 @@ def main():
                 if name=='accuracy-r4':
                     summary=next(r for r in rows if r['event']=='accuracy_summary')
                     if summary['logit_max_abs']!=0 or summary['top1_agreement']!=1:raise RuntimeError('Full R4 self-reference mismatch')
+                if name=='accuracy-adaptive' and not any(r['event']=='model_features' and r.get('entropy') is not None and r.get('margin') is not None for r in rows):raise RuntimeError('CUDA real feature export missing')
                 if name=='toolwait-secondary':
                     if not any(r['event']=='cuda_admission' and r['role']=='recovery' for r in rows):raise RuntimeError('No actual secondary repair')
                     record['secondary_commits']=sum(r['event']=='recovery_complete' and r.get('lane')=='secondary' for r in rows)

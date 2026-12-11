@@ -27,11 +27,15 @@ CUDA 工厂把 foreground/reference 和 recovery 两种角色都绑定到显式�
 
 ```sh
 export LLAMA_CPP_DIR="$PWD/third_party/llama.cpp"
+export CUDA_CACHE_PATH="$PWD/.cuda_cache"
+mkdir -p "$CUDA_CACHE_PATH"
 cmake --preset cuda-accuracy -DCMAKE_CUDA_ARCHITECTURES=89
 cmake --build --preset cuda-accuracy --parallel 6 --target heteroloop_cuda_cli
 ```
 
 `HETEROLOOP_CUDA=ON` 打开共享 llama bridge 和 `ggml-cuda`。CUDA preset 关闭 Hexagon/OpenCL，使用当前 Ouro 架构与连续 FP16 KV 布局，capacity 为 32 的倍数且 <=2048。
+
+Conda 的 CUDA 多目标布局可能把头文件放在 `$CONDA_PREFIX/targets/x86_64-linux/include`；此时还需 `-DCUDAToolkit_TARGET_DIR=$CONDA_PREFIX/targets/x86_64-linux`。隔离主机的 `build_cuda_accuracy_remote.py` 已显式处理该布局，所有编译临时文件和 CUDA cache 也保留在该工作目录内。
 
 运行前必须显式设置 `CUDA_VISIBLE_DEVICES` 为获授权 GPU 的 UUID；未设置时 CLI 拒绝执行。`--cuda-device` 选择屏蔽后的逻辑编号，单 GPU mask 时使用 0。CUDA 工厂不会自动寻找另一张卡作为 recovery。
 
