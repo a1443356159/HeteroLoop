@@ -24,6 +24,7 @@ public:
     double number() const;
     bool boolean() const;
     const std::string & string() const;
+    bool is_null() const {return std::holds_alternative<std::nullptr_t>(value_);}
     std::string Dump() const;
     static Json Parse(const std::string &);
     static Json ReadFile(const std::string &);

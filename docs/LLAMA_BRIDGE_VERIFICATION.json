@@ -14,7 +14,7 @@
   "additional_android_branch_checks": 2,
   "opencl_import": "FP16 KHR extension compiled against API/private-type syntax fixture; NDK/backend link pending",
   "device_factory": "real patched llama/ggml headers; paired loader, planes and bindings syntax-only",
-  "patch_lines": 676,
+  "patch_lines": 690,
   "reference_files_sha256": {
     "CMakeLists.txt": "0393c9d462206bedec8364d9826f573221081fa0fd2a6434ffad5ff8992e3fad",
     "src/llama-arch.h": "3c276f5a2429a9094007ba0d36752b21a04db8f6f85fef23ba47b58402194c64",

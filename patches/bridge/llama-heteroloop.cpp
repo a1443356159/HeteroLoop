@@ -40,6 +40,7 @@ struct CachedGraph {
     T * t_row_ids=nullptr;
     T * t_causal_mask=nullptr;
     T * t_hidden_out=nullptr;
+    T * t_hidden_before=nullptr;
     T * t_logits=nullptr;
     T * t_feature_logits=nullptr;
     T * t_gate=nullptr;
@@ -209,7 +210,8 @@ std::string llama_hl_graph_key(const llama_hl_request & r) {
     std::ostringstream s;
     s<<"ouro24x4.f16.L"<<((r.begin+r.batch+31)/32*32)<<".B"<<r.batch
      <<".rounds"<<r.r_begin<<'-'<<r.r_end<<".embedding"<<!r.skip_tok_embd
-     <<".head"<<!r.skip_lm_head<<".features"<<r.export_features;
+     <<".head"<<!r.skip_lm_head<<".features"<<r.export_features
+     <<".continuation"<<r.token_continuation<<".current"<<r.current_round_features<<".probe"<<r.export_attention_probe;
     return s.str();
 }
 
@@ -234,8 +236,11 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
     if(!llama_hl_is_owner(backend)||!r.batch||r.batch>8||(r.batch&(r.batch-1))||r.begin>2048-r.batch||r.r_begin>=r.r_end||r.r_end>R)
         return GGML_STATUS_FAILED;
     const bool resume=r.r_begin!=0;
-    if(resume!=r.skip_tok_embd||resume!=r.skip_lm_head||(resume&&r.export_features)||
-       (resume?r.hidden.size()!=size_t(D)*r.batch:r.tokens.size()!=r.batch))return GGML_STATUS_FAILED;
+    if(resume!=r.skip_tok_embd||(resume?r.hidden.size()!=size_t(D)*r.batch:r.tokens.size()!=r.batch))return GGML_STATUS_FAILED;
+    if(r.token_continuation){
+        if(!resume||r.batch!=1||r.skip_lm_head||!r.export_features||!r.current_round_features||r.tokens.size()!=1)return GGML_STATUS_FAILED;
+    }else if(resume!=r.skip_lm_head||(resume&&r.export_features))return GGML_STATUS_FAILED;
+    if(r.current_round_features&&r.batch!=1)return GGML_STATUS_FAILED;
     const auto & hp=model.hparams;
     llama_hl_geometry geometry;
     if(!llama_hl_model_geometry(model,geometry))
@@ -277,6 +282,7 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
             T * r1_hidden=nullptr;
             const float eps=hp.f_norm_rms_eps;
             for(unsigned q=r.r_begin;q<r.r_end;++q) {
+                if(r.current_round_features&&q+1==r.r_end){built->t_hidden_before=h;built->mark_output(h);}
                 for(int l=0;l<L;++l) {
                     const auto & w=model.layers[l];const auto & p=planes[q*L+l];
                     auto * x=norm(c,h,w.attn_norm,eps);
@@ -297,7 +303,7 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
                     x=ggml_swiglu_split(c,ggml_mul_mat(c,w.ffn_gate,x),ggml_mul_mat(c,w.ffn_up,x));
                     x=ggml_mul_mat(c,w.ffn_down,x);
                     h=ggml_add(c,h,norm(c,x,w.ffn_post_norm,eps));
-                    if(r.export_features&&q==0&&l==0){built->mark_output(query);built->t_probe_q=query;built->t_probe_k=p.k;}
+                    if(r.export_features&&r.export_attention_probe&&(r.current_round_features?q+1==r.r_end:q==0)&&l==0){built->mark_output(query);built->t_probe_q=query;built->t_probe_k=p.k;}
                 }
                 h=norm(c,h,model.output_norm,eps);
                 if(q==0)r1_hidden=h;
@@ -306,11 +312,12 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
             built->mark_output(h);
             if(!r.skip_lm_head){built->t_logits=ggml_mul_mat(c,model.output,h);built->mark_output(built->t_logits);}
             if(r.export_features) {
-                built->t_feature_logits=r.r_end==1?built->t_logits:ggml_mul_mat(c,model.output,r1_hidden);
+                auto * feature_hidden=r.current_round_features?h:r1_hidden;
+                built->t_feature_logits=(r.current_round_features||r.r_end==1)?built->t_logits:ggml_mul_mat(c,model.output,feature_hidden);
                 if(built->t_feature_logits)built->mark_output(built->t_feature_logits);
                 auto * gw=const_cast<T *>(model.get_tensor("cls.weight"));
                 auto * gb=const_cast<T *>(model.get_tensor("cls.bias"));
-                if(gw&&gb){built->t_gate=ggml_sigmoid(c,ggml_add(c,ggml_mul_mat(c,gw,r1_hidden),gb));built->mark_output(built->t_gate);}
+                if(gw&&gb){built->t_gate=ggml_sigmoid(c,ggml_add(c,ggml_mul_mat(c,gw,feature_hidden),gb));built->mark_output(built->t_gate);}
             }
             if(r.workspace_limit_bytes&&llama_hl_workspace_bytes(backend)>=r.workspace_limit_bytes)llama_hl_clear_cache(backend);
             size_t used=llama_hl_workspace_bytes(backend);
@@ -346,6 +353,11 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
             if(g->t_feature_logits){std::vector<float> first(size_t(g->t_feature_logits->ne[0]));ggml_backend_tensor_get(g->t_feature_logits,first.data(),0,first.size()*sizeof(float));features(first,out);}
             if(g->t_gate){float probability=0;ggml_backend_tensor_get(g->t_gate,&probability,0,sizeof(probability));out.exit_gate_prob=probability;}
             if(g->t_probe_q)out.far_attention_mass=far_mass(g->t_probe_q,g->t_probe_k,r.begin,r.batch);
+            if(g->t_hidden_before){
+                std::vector<float> previous(size_t(D)*n);ggml_backend_tensor_get(g->t_hidden_before,previous.data(),0,previous.size()*sizeof(float));
+                double squared=0,scale=0;for(size_t i=0;i<previous.size();++i){const double d=double(out.hidden[i])-previous[i];squared+=d*d;scale+=double(previous[i])*previous[i];}
+                out.hidden_delta=std::sqrt(squared/std::max(scale,1e-20));
+            }
         }
         for(unsigned p=r.begin;p<r.begin+r.batch;++p)for(unsigned q=r.r_begin;q<r.r_end;++q) {
             llama_hl_slice s;s.position=p;s.round=q+1;s.data.resize(size_t(L)*D*2);

@@ -1,0 +1,10 @@
+{
+  "adaptive_depth": true,
+  "fixed_output_depth": 0,
+  "htp_full": false,
+  "token_safety_guard": true,
+  "stage_prior_enabled": true,
+  "hetero_repair": true,
+  "affinity_mode": "bidirectional",
+  "timing_policy": "demand_aware"
+}

@@ -69,11 +69,14 @@ def main():
         ('accuracy-r2','accuracy',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json','--dataset-file','prompts/accuracy_smoke.jsonl','--max-examples','3']),
         ('accuracy-repaired-prefix','accuracy',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json','--dataset-file','prompts/accuracy_smoke.jsonl','--max-examples','3','--accuracy-kind','repaired_prefix','--tool-window-ms','400']),
         ('accuracy-adaptive','accuracy',['--experiment','custom','--config','configs/v1_full.json','--dataset-file','prompts/accuracy_smoke.jsonl','--max-examples','3']),
+        ('accuracy-token-force-r4','accuracy',['--experiment','custom','--config','configs/token_adaptive.json','--dataset-file','prompts/accuracy_smoke.jsonl','--max-examples','3','--token-exit-config','experiments/token_exit/force_continue.json','--allow-r1-exit','true']),
+        ('accuracy-token-confidence','accuracy',['--experiment','custom','--config','configs/token_adaptive.json','--dataset-file','prompts/accuracy_smoke.jsonl','--max-examples','3','--token-exit-config','experiments/token_exit/experimental_logits.json']),
         ('toolwait-secondary','e52_toolwait',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json','--tool-window-ms','400']),
         ('baseline-reference-first','baseline',['--ablation','B0','--config','configs/demo_b0.json','--warmup-tokens','2','--measure-tokens','8','--baseline-order','reference_first']),
         ('baseline-runtime-first','baseline',['--ablation','B0','--config','configs/demo_b0.json','--warmup-tokens','2','--measure-tokens','8','--baseline-order','runtime_first']),
-        ('generate-r4','generate',['--ablation','B0','--config','configs/demo_b0.json','--max-new-tokens','8'])]
-    inputs=[binary,model,*sorted((binary.parent/'bin').glob('lib*.so*')),*sorted((ROOT/'configs').glob('*.json')),*sorted((ROOT/'profiles').glob('*.json')),*sorted((ROOT/'prompts').glob('*'))]
+        ('generate-r4','generate',['--ablation','B0','--config','configs/demo_b0.json','--max-new-tokens','8']),
+        ('generate-token-confidence','generate',['--experiment','custom','--config','configs/token_adaptive.json','--token-exit-config','experiments/token_exit/experimental_logits.json','--max-new-tokens','8'])]
+    inputs=[binary,model,*sorted((binary.parent/'bin').glob('lib*.so*')),*sorted((ROOT/'configs').glob('*.json')),*sorted((ROOT/'profiles').glob('*.json')),*sorted((ROOT/'prompts').glob('*')),*sorted((ROOT/'experiments/token_exit').glob('*.json'))]
     hashes={str(p.relative_to(ROOT)):digest(p) for p in inputs if p.is_file()}
     result={'source_commit':build_record['source_commit'],'model_sha256':MODEL_SHA,'gpu_uuid':GPU,'status':'running','runs':[],'input_sha256':hashes,'acceptance_signed':False}
     signal.signal(signal.SIGTERM,lambda *_:(_ for _ in ()).throw(KeyboardInterrupt()))
@@ -112,6 +115,16 @@ def main():
                     summary=next(r for r in rows if r['event']=='accuracy_summary')
                     if summary['logit_max_abs']!=0 or summary['top1_agreement']!=1:raise RuntimeError('Full R4 self-reference mismatch')
                 if name=='accuracy-adaptive' and not any(r['event']=='model_features' and r.get('entropy') is not None and r.get('margin') is not None for r in rows):raise RuntimeError('CUDA real feature export missing')
+                if name in ('accuracy-token-force-r4','accuracy-token-confidence','generate-token-confidence'):
+                    decisions=[r for r in rows if r['event']=='token_exit_decision']
+                    if not decisions or not all(r['quality_calibrated'] is False and r['output_committed'] is False for r in decisions):raise RuntimeError('Missing staged current-token decisions')
+                    commits=[r for r in rows if r['event']=='token_output_commit']
+                    if not commits or len({(r['session'],r['position']) for r in commits})!=len(commits):raise RuntimeError('Duplicate or absent token publication')
+                    record['token_exit_depth_counts']={str(d):sum(r['depth']==d for r in commits) for d in range(1,5)}
+                    record['continuation_decisions']=sum(r['round_begin']>0 for r in decisions)
+                if name=='accuracy-token-force-r4':
+                    summary=next(r for r in rows if r['event']=='accuracy_summary')
+                    if summary['logit_max_abs']!=0 or summary['top1_agreement']!=1 or not any(r['round_begin']>0 for r in decisions):raise RuntimeError('Continued R4 differs from fused reference')
                 if name=='accuracy-repaired-prefix':
                     repair=[r for r in rows if r['event']=='accuracy_repair_kv']
                     if len(repair)!=3 or not all(r['fp16_words']>0 for r in repair):raise RuntimeError('No repaired-prefix KV comparisons')

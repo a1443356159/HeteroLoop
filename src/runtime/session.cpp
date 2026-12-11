@@ -1,28 +1,95 @@
 #include "runtime/session.h"
 #include <algorithm>
+#include <cmath>
 
 namespace heteroloop {
+namespace {
+struct CancelPending {
+    KvManager & store;GraphRequest request;
+    CancelPending(KvManager & s,const GraphRequest & r):store(s){Reset(r);}
+    void Reset(const GraphRequest & r){request.kv_transaction=r.kv_transaction;}
+    ~CancelPending(){store.Cancel(request);}
+};
+bool Finite(const std::vector<float> & v){return !v.empty()&&std::all_of(v.begin(),v.end(),[](float f){return std::isfinite(f);});}
+}
+std::optional<StepOutput> InferenceSession::Cached(const StepKey & key,int32_t input) const {
+    const auto old=committed_.find(key);if(old==committed_.end())return {};
+    const auto & r=old->second;if(r.input!=input)throw std::invalid_argument("committed token input mismatch");
+    StagedResult result;result.request.begin=key.position;result.request.end=key.position+1;result.request.r_end=r.depth;
+    result.reference_domain=r.domain;result.features=r.features;
+    return StepOutput{StepStatus::Produced,r.next,r.seq,std::move(result)};
+}
+StagedResult InferenceSession::RunPrepared(GraphRequest r) {
+    try{return owner_.Submit(r).get();}catch(...){store_.Cancel(r);throw;}
+}
+StepOutput InferenceSession::Finish(const StepKey & key,int32_t input,StagedResult x,bool retry_conflict) {
+    CancelPending cancel{store_,x.request};
+    if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
+    if(x.status!=BackendStatus::OK||!Finite(x.logits))return {StepStatus::Error,0,0,std::move(x)};
+    const auto sampled=int32_t(std::max_element(x.logits.begin(),x.logits.end())-x.logits.begin());
+    const auto status=owner_.Commit(x).get();
+    if(status!=CommitStatus::Committed){
+        if(status==CommitStatus::Cancelled)return {StepStatus::Cancelled,0,0,{}};
+        return {retry_conflict&&(status==CommitStatus::Conflict||status==CommitStatus::StaleGeneration)?StepStatus::Blocked:StepStatus::Error,0,0,{}};
+    }
+    const auto receipt=store_.Receipt(x.request);
+    if(!receipt||receipt->status!=CommitStatus::Committed)throw std::logic_error("missing KV commit receipt");
+    committed_.emplace(key,Receipt{input,sampled,receipt->commit_seq,x.request.r_end,x.features,x.reference_domain});
+    x.request.snapshot_slices.reset();x.request.snapshot_reservation.reset();x.request.kv_transaction.reset();
+    return {StepStatus::Produced,sampled,receipt->commit_seq,std::move(x)};
+}
 StepOutput InferenceSession::AdvanceStep(const StepKey & key,int32_t input,unsigned depth,ReadMode mode,bool calibrated) {
-    auto old=committed_.find(key);if(old!=committed_.end())return old->second;
+    if(auto old=Cached(key,input))return *old;
     if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
     ReadContract contract;contract.end=key.position;contract.round=depth;contract.prefix_epoch=key.epoch;contract.mode=mode;contract.low_risk_calibrated=calibrated;
     contract.allow_cross_backend=policy_.allow_calibrated_gpu_strict;
-    GraphRequest r;r.id=next_id_++;r.begin=key.position;r.end=key.position+1;r.r_end=depth;r.tokens={input};r.device_generation=owner_.generation();r.export_features=true;
+    GraphRequest r;r.id=next_id_++;r.begin=key.position;r.end=key.position+1;r.r_end=depth;r.tokens={input};r.device_generation=owner_.generation();
     ConfigureGraph(r,policy_);r.export_features=policy_.token_safety_guard;
     auto view=store_.AcquireRead(std::move(r),contract,policy_);
     if(!view.request)return {StepStatus::Blocked,0,0,{}};
-    auto x=owner_.Submit(std::move(*view.request)).get();
-    if(x.status!=BackendStatus::OK){store_.Cancel(x.request);return {StepStatus::Error,0,0,std::move(x)};}
-    if(x.logits.empty()){store_.Cancel(x.request);return {StepStatus::Error,0,0,std::move(x)};}
-    const int32_t sampled=int32_t(std::max_element(x.logits.begin(),x.logits.end())-x.logits.begin());
-    if(owner_.Commit(x).get()!=CommitStatus::Committed)return {StepStatus::Error,0,0,std::move(x)};
-    const auto receipt=store_.Receipt(x.request);
-    if(!receipt||receipt->status!=CommitStatus::Committed)throw std::logic_error("missing KV commit receipt");
-    const bool device_payload=bool(x.request.snapshot_reservation);
-    x.request.snapshot_slices.reset();x.request.snapshot_reservation.reset();x.request.kv_transaction.reset();
-    StepOutput out{StepStatus::Produced,sampled,receipt->commit_seq,std::move(x)};
-    auto cached=out;
-    if(device_payload){cached.result.slices.clear();cached.result.logits.clear();}
-    committed_.emplace(key,std::move(cached));return out;
+    return Finish(key,input,RunPrepared(std::move(*view.request)));
+}
+StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t input,const TokenExitPolicy & exit_policy,bool allow_early_exit,
+    const std::function<void(const StagedResult &,const TokenExitDecision &)> & trace,const std::function<bool()> & admitted) {
+    if(auto old=Cached(key,input))return *old;
+    if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
+    exit_policy.Validate();if(!exit_policy.enabled)throw std::invalid_argument("token exit policy disabled");
+    if(admitted&&!admitted())return {StepStatus::Blocked,0,0,{}};
+    std::shared_ptr<void> charge;
+    constexpr uint64_t envelope=4*MiB;
+    if(memory_){
+        static std::atomic<uint64_t> serial{0};const auto lease=memory_->Reserve("token.staging."+std::to_string(++serial),envelope);
+        if(!lease)return {StepStatus::Blocked,0,0,{}};
+        charge=std::shared_ptr<void>(new MemoryLease(*lease),[m=memory_](void * p){auto * l=static_cast<MemoryLease *>(p);m->Release(*l,true);delete l;});
+    }
+    auto strict=policy_;strict.barrier_mode_override="strict";strict.allow_calibrated_gpu_strict=false;
+    auto request=[&](unsigned begin,unsigned end){GraphRequest r;r.id=next_id_++;r.begin=key.position;r.end=key.position+1;
+        r.r_begin=begin;r.r_end=end;r.tokens={input};r.device_generation=owner_.generation();ConfigureGraph(r,policy_);
+        r.export_features=true;r.current_round_features=true;r.export_attention_probe=exit_policy.max_far_attention.has_value();return r;};
+    ReadContract contract;contract.end=key.position;contract.round=allow_early_exit?exit_policy.min_depth:4;contract.prefix_epoch=key.epoch;
+    auto view=store_.AcquireRead(request(0,contract.round),contract,strict);
+    if(!view.request)return {StepStatus::Blocked,0,0,{}};
+    auto x=RunPrepared(std::move(*view.request));CancelPending cancel{store_,x.request};
+    for(;;){
+        if(cancelled_||x.status==BackendStatus::CANCELLED)return {StepStatus::Cancelled,0,0,{}};
+        if(x.status!=BackendStatus::OK||!Finite(x.logits)||!Finite(x.hidden))return {StepStatus::Error,0,0,{}};
+        uint64_t bytes=(x.hidden.size()+x.logits.size()+x.request.hidden.size())*sizeof(float);
+        for(const auto & s:x.slices)bytes+=s.data.size()*sizeof(uint16_t);
+        if(bytes>envelope/2)return {StepStatus::Error,0,0,{}};
+        const auto decision=allow_early_exit?EvaluateTokenExit(exit_policy,x.features,key.position,x.request.r_end):TokenExitDecision{true,"protected_stage"};
+        if(trace)trace(x,decision);
+        if(decision.exit){x.host_reservation=std::move(charge);return Finish(key,input,std::move(x),true);}
+        if(admitted&&!admitted())return {StepStatus::Blocked,0,0,{}};
+        auto next=request(x.request.r_end,x.request.r_end+1);next.token_continuation=true;next.skip_tok_embd=true;next.hidden=x.hidden;
+        contract.round=next.r_end;
+        auto continuation=store_.ContinueToken(std::move(next),x,contract,strict,owner_.generation());
+        if(!continuation.request){if(trace)trace(x,{false,"history_not_ready_or_changed"});return {StepStatus::Blocked,0,0,{}};}
+        auto y=RunPrepared(std::move(*continuation.request));
+        auto slices=std::move(x.slices);for(auto & s:y.slices)slices.push_back(std::move(s));y.slices=std::move(slices);
+        y.elapsed_ms+=x.elapsed_ms;y.graph_compute_ms+=x.graph_compute_ms;y.backend_wall_ms+=x.backend_wall_ms;
+        y.admission_wait_ms+=x.admission_wait_ms;y.admission_probe_ms+=x.admission_probe_ms;y.queue_wait_ms+=x.queue_wait_ms;
+        x=std::move(y);
+        cancel.Reset(x.request);
+    }
 }
 } // namespace heteroloop

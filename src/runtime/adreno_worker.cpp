@@ -16,7 +16,7 @@ std::future<GpuCompletion> AdrenoWorker::Submit(GraphRequest r,HiddenLease lease
     return Submit(std::move(r),std::vector<HiddenLease>{lease});
 }
 std::future<GpuCompletion> AdrenoWorker::Submit(GraphRequest r,std::vector<HiddenLease> leases) {
-    if(leases.empty())throw std::invalid_argument("GPU checkpoint leases");
+    if(leases.empty()&&r.recovery)throw std::invalid_argument("GPU resume requires checkpoint leases");
     auto p=std::make_shared<std::promise<GpuCompletion>>();auto f=p->get_future();
     std::lock_guard<std::mutex> lock(mutex_);
     pool_.MarkInFlight(leases);

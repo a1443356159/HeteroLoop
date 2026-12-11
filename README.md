@@ -24,13 +24,15 @@ cmake --build build/host --parallel
 ctest --test-dir build/host --output-on-failure
 ```
 
-The current suite has 75 CTest cases when Python is available, including reference-domain isolation, same-GPU asynchronous recovery and accuracy metrics. Historical verification records retain their original test counts.
+The current suite has 83 CTest cases when Python is available, including staged token exit, continuation conflicts/cancellation, mixed-depth checkpoint rebuild, reference-domain isolation and accuracy metrics. Historical verification records retain their original test counts.
 
 ## CUDA accuracy experiments
 
 The CUDA CLI and Android CLI compile the same experiment driver and use the same runtime, `KvManager`, recovery, version checks and barriers. CUDA uses two logical submission lanes on one explicitly selected GPU; it does not emulate mobile heterogeneous performance. Reference provenance is scoped to the platform, so CUDA results cannot be committed to a Hexagon KV session.
 
 See [CUDA build, E1 recovery and dataset accuracy instructions](docs/CUDA_ACCURACY.md). `--mode accuracy` measures teacher-forced logits error, KL, NLL/perplexity and token accuracy against same-model Full R4; the same mode is available on Android. E1 also compares a fresh R4 output after repairing the prefix. CUDA hardware results are recorded separately from Host tests.
+
+[Current-token dynamic exit](docs/TOKEN_DYNAMIC_EXIT.md) adds `--token-exit-config`: inspect confidence at the candidate round, continue from FP32 hidden when needed, and publish the token/KV once. The experimental logits thresholds are explicitly uncalibrated; missing required gate signals continue to R4. Chunk-level policy remains a separate [locality research direction](docs/CHUNK_LOCALITY_RESEARCH_NOTE.md).
 
 ## Replay
 

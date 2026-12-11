@@ -1,5 +1,7 @@
 # CUDA 桌面精度实验
 
+单 token 当前轮置信度早退/续跑入口见 [TOKEN_DYNAMIC_EXIT.md](TOKEN_DYNAMIC_EXIT.md)。它复用本实验驱动，Chunk 策略暂不参与；下面的旧版 10 项硬件报告保留原受测版本，不能代替新版逐轮路径的验证。
+
 本入口复用手机的 `HeteroLoopRuntime`、`KvManager`、`HtpOwner`、`AdrenoWorker`、补齐计划、读屏障、取消和版本校验。两个可执行文件编译**同一份** `tools/heteroloop_android_cli.cpp`；差异只在平台工厂、资源探针和后端能力。真实 4090 结果、checkpoint 精度修复和适用边界见 [CUDA_ACCURACY_REPORT.md](CUDA_ACCURACY_REPORT.md)；编译或 Host mock 通过不代表 CUDA 实测通过。
 
 ## 同一张 GPU 上如何补齐

@@ -13,14 +13,20 @@ RuntimeConfig HeteroLoopRuntime::Normalize(RuntimeConfig c) {
     if(c.flags.hetero_repair!=defaults.hetero_repair)c.policy.hetero_repair=c.flags.hetero_repair;
     if(c.flags.htp_full!=defaults.htp_full)c.policy.htp_full=c.flags.htp_full;
     if(c.flags.profile_only!=defaults.profile_only)c.policy.profile_only=c.flags.profile_only;
-    c.policy.allow_b8=c.policy.allow_b8||c.allow_b8;c.policy.Validate();c.flags=c.policy.Flags();c.allow_b8=c.policy.allow_b8;return c;
+    c.policy.allow_b8=c.policy.allow_b8||c.allow_b8;c.policy.Validate();c.flags=c.policy.Flags();c.allow_b8=c.policy.allow_b8;
+    c.token_exit.Validate();
+    if(c.token_exit.enabled&&(!c.policy.adaptive_depth||c.policy.fixed_output_depth||c.policy.htp_full))throw std::invalid_argument("token exit requires adaptive custom policy without a fixed depth");
+    if(c.token_exit.enabled&&c.token_exit.min_depth==1&&!c.policy.allow_r1_exit)throw std::invalid_argument("R1 token exit requires allow_r1_exit");
+    return c;
 }
 HeteroLoopRuntime::HeteroLoopRuntime(Profile p,std::unique_ptr<ExecutionBackend> htp,std::unique_ptr<ExecutionBackend> gpu,RuntimeConfig config)
     :profile_(p),config_(Normalize(config)),coordinator_thread_(std::this_thread::get_id()),memory_(config.physical_memory?config.physical_memory:std::make_shared<PhysicalMemoryLedger>(config.mem_available,4*1024*MiB,uint64_t(config_.policy.mem_floor_mib)*MiB)),coordinator_(p,config_.policy,gpu&&gpu->produces_reference()) {
     try {
         if(!htp||!gpu||htp->reference_domain()!=gpu->reference_domain())throw std::invalid_argument("paired backend reference domain mismatch");
-        if(config_.telemetry)config_.telemetry->Emit("runtime_contract",0,{{"reference_domain",ReferenceDomainName(htp->reference_domain())},{"secondary_reference",gpu->produces_reference()}});
+        if(config_.telemetry)config_.telemetry->Emit("runtime_contract",0,{{"reference_domain",ReferenceDomainName(htp->reference_domain())},{"secondary_reference",gpu->produces_reference()},
+            {"execution_mode",config_.token_exit.enabled?"token_confidence":"planned_depth"},{"chunk_router_active",!config_.token_exit.enabled&&config_.policy.adaptive_depth&&!config_.policy.fixed_output_depth}});
         if(config_.telemetry)config_.telemetry->Emit("policy_config",0,config_.policy.ToJson().object());
+        if(config_.telemetry&&config_.token_exit.enabled)config_.telemetry->Emit("token_exit_config",0,config_.token_exit.ToJson().object());
         const auto kv_bytes=uint64_t(config.capacity)*config.words_per_layer*24*4*2;
         for(const auto & entry:{std::pair<std::string,uint64_t>{"kv.master",kv_bytes},{"hidden.pool",config.hidden_pool_bytes}}) {
             auto lease=memory_->Reserve(entry.first,entry.second);if(!lease)throw std::runtime_error("RESOURCE_EXHAUSTED");resident_.push_back(*lease);
@@ -29,7 +35,7 @@ HeteroLoopRuntime::HeteroLoopRuntime(Profile p,std::unique_ptr<ExecutionBackend>
         pool_=std::make_unique<HiddenStatePool>(config.hidden_pool_bytes);
         htp_=std::make_unique<HtpOwner>(std::move(htp),*kv_);
         gpu_=std::make_unique<AdrenoWorker>(std::move(gpu),*htp_,*pool_,8,config_.policy);
-        session_=std::make_unique<InferenceSession>(*htp_,*kv_,config_.policy);
+        session_=std::make_unique<InferenceSession>(*htp_,*kv_,config_.policy,memory_);
     }catch(...){
         gpu_.reset();htp_.reset();pool_.reset();kv_.reset();
         for(auto l:resident_)memory_->Release(l,true);
@@ -83,14 +89,32 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
     auto s=kv_->AcquireSnapshot();input.position=s.length;input.stage=coordinator_.agent.stage();input.qos=coordinator_.qos.tier();input.pending_debt=coordinator_.debt.pending_rounds();
     if(!input.features.valid)input.features=LatestFeatures();
     future_deep_=input.future_demand_probability>=config_.policy.future_demand_threshold;
-    const auto decision=coordinator_.PlanStep(input,false);
+    const bool token_exit=config_.token_exit.enabled;
+    const bool protected_stage=config_.policy.stage_prior_enabled&&(input.stage==AgentStage::PLANNING||input.stage==AgentStage::RESULT_REASONING);
+    const auto decision=token_exit?ExitDecision{protected_stage?4:config_.token_exit.min_depth,4,false,input.stage!=AgentStage::TOOL_WAIT}:coordinator_.PlanStep(input,false);
     if(!decision.decode_allowed)return {StepStatus::Blocked,0,0,{}};
     const bool low_risk=input.features.valid&&input.features.calibrated_low_risk&&!input.features.protected_slot&&
         GuardAllowsShallow(input.features,s.length,config_.policy);
     const auto mode=low_risk&&input.stage!=AgentStage::PLANNING&&input.stage!=AgentStage::RESULT_REASONING?ReadMode::BEST_AVAILABLE:ReadMode::STRICT_RECOVERY;
-    auto out=session_->AdvanceStep({session_id_,s.prefix_epoch,s.length},token,decision.target_out_depth,mode,low_risk);
+    auto trace=[this](const StagedResult & result,const TokenExitDecision & d){
+        if(!config_.telemetry)return;
+        auto finite=[](double v){return std::isfinite(v)?Json(v):Json();};const auto & f=result.features;
+        config_.telemetry->Emit("token_exit_decision",now_,{{"position",int(result.request.begin)},
+            {"session",session_id_},
+            {"round_begin",int(result.request.r_begin)},{"depth",int(result.request.r_end)},{"exit",d.exit},{"reason",d.reason},
+            {"entropy",finite(f.logits_entropy)},{"margin",finite(f.top1_top2_margin)},{"gate",finite(f.exit_gate_prob)},
+            {"hidden_delta",finite(f.hidden_delta)},{"far_attention",finite(f.far_attention_mass)},
+            {"graph_compute_ms_cumulative",result.graph_compute_ms},{"quality_calibrated",false},{"output_committed",false}});
+    };
+    auto out=token_exit?session_->AdvanceAdaptiveStep({session_id_,s.prefix_epoch,s.length},token,config_.token_exit,!protected_stage,trace,
+        [this]{return !cancelled_&&device_admission_open_&&!memory_->urgent()&&coordinator_.qos.tier()!=QoS::URGENT;}):
+        session_->AdvanceStep({session_id_,s.prefix_epoch,s.length},token,decision.target_out_depth,mode,low_risk);
     if(out.status!=StepStatus::Produced)return out;
-    (void)coordinator_.PlanStep(input); // blocked/error attempts do not advance router hysteresis
+    if(!token_exit)(void)coordinator_.PlanStep(input); // chunk router is separate from token-local exit
+    const auto actual_depth=out.result.request.r_end;
+    if(token_exit&&config_.telemetry)config_.telemetry->Emit("token_output_commit",now_,{
+        {"session",session_id_},{"position",int(s.length)},{"depth",int(actual_depth)},
+        {"commit_seq",double(out.commit_seq)},{"next_token",int(out.next_token)},{"quality_calibrated",false}});
     latest_features_=out.result.features;features_epoch_=s.prefix_epoch;
     if(config_.telemetry){const auto & f=out.result.features;
         auto finite=[](double v){return std::isfinite(v)?Json(v):Json();};
@@ -98,15 +122,15 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
             {"valid",f.valid},{"calibrated_low_risk",f.calibrated_low_risk},{"entropy",finite(f.logits_entropy)},
             {"margin",finite(f.top1_top2_margin)},{"exit_gate_prob",finite(f.exit_gate_prob)},
             {"far_attention_mass",finite(f.far_attention_mass)},{"router_feature_position",int(input.features.observed_position)},
-            {"router_feature_valid",input.features.valid},{"output_depth",int(decision.target_out_depth)}});
+            {"router_feature_valid",input.features.valid},{"output_depth",int(actual_depth)}});
     }
     tokens_.push_back(token);
-    if(decision.target_out_depth<4) {
-        if(decision.target_out_depth<decision.target_kv_depth) {
-            auto lease=pool_->Reserve(s.prefix_epoch);if(lease){pool_->Write(*lease,out.result.hidden);checkpoints_.emplace(s.length,Checkpoint{*lease,decision.target_out_depth,out.result.hidden.size(),out.commit_seq,s.prefix_epoch});}
-            coordinator_.debt.Register(s.length,decision.target_out_depth,decision.target_kv_depth,s.prefix_epoch,mode,now_,now_+1000);
+    if(actual_depth<4) {
+        if(actual_depth<decision.target_kv_depth) {
+            auto lease=pool_->Reserve(s.prefix_epoch);if(lease){pool_->Write(*lease,out.result.hidden);checkpoints_.emplace(s.length,Checkpoint{*lease,actual_depth,out.result.hidden.size(),out.commit_seq,s.prefix_epoch});}
+            coordinator_.debt.Register(s.length,actual_depth,decision.target_kv_depth,s.prefix_epoch,token_exit?ReadMode::STRICT_RECOVERY:mode,now_,now_+1000);
         }
-        htp_->Control([p=s.length,d=decision.target_out_depth](KvManager & kv){for(unsigned q=d+1;q<=4;++q)kv.Materialize(p,p+1,q);}).get();
+        htp_->Control([p=s.length,d=actual_depth](KvManager & kv){for(unsigned q=d+1;q<=4;++q)kv.Materialize(p,p+1,q);}).get();
         coordinator_.debt.SetDemand(config_.policy.timing_policy!="demand_aware"||!config_.flags.demand_admission||input.stage!=AgentStage::FINAL_RESPONSE||future_deep_);
     }
     if(config_.policy.timing_policy=="immediate"||config_.policy.timing_policy=="periodic"||config_.policy.timing_policy=="fixed_lag")Tick(now_,true);
@@ -208,9 +232,11 @@ void HeteroLoopRuntime::PollCompletion(bool wait) {
     if(job!=jobs.end()&&(job->state==DebtState::DISPATCHED_GPU||job->state==DebtState::DISPATCHED_HTP)) {
         if(completion.commit==CommitStatus::Committed){
             const auto s=kv_->AcquireSnapshot();bool exact=true;
+            const auto completed_begin=job->begin;
             for(unsigned p=job->begin;p<pending_->end;++p)exact=exact&&strict_slot(s.slots[p][3]);
             if(config_.telemetry)config_.telemetry->Emit("recovery_complete",now_,{{"lane","secondary"},{"begin",int(job->begin)},{"end",int(pending_->end)},{"native_exact",exact},{"reference_domain",ReferenceDomainName(s.reference_domain)}});
             coordinator_.debt.Advance(id,pending_->end,exact);
+            if(exact)for(unsigned p=completed_begin;p<pending_->end;++p){auto i=checkpoints_.find(p);if(i!=checkpoints_.end()){pool_->Release(i->second.lease);checkpoints_.erase(i);}}
         }
         else coordinator_.debt.Transition(id,cancelled_?DebtState::CANCELLED_REUSED:DebtState::READY_COALESCED);
     }
@@ -256,9 +282,11 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
     std::vector<HiddenLease> hidden;
     GraphRequest request;
     try{
-        request=RecoveryRequest(job->begin,end);request.id=job->id;request.idle_evidence=last_idle_;request.allow_b8=config_.allow_b8;
+        request=RepairRequest(job->begin,end);request.id=job->id;request.idle_evidence=last_idle_;request.allow_b8=config_.allow_b8;
+        if(!request.recovery&&config_.telemetry)config_.telemetry->Emit("recovery_rebuild",now_,{
+            {"lane","secondary"},{"begin",int(job->begin)},{"end",int(end)},{"reason","missing_stale_or_incompatible_checkpoint"},{"fixed_token_replay",true}});
         request=PrepareRequest(std::move(request));size_t offset=0;
-        for(unsigned p=job->begin;p<end;++p){
+        for(unsigned p=job->begin;request.recovery&&p<end;++p){
             const auto lease=pool_->Reserve(s.prefix_epoch);if(!lease)throw std::runtime_error("GPU checkpoint capacity");
             hidden.push_back(*lease);const auto words=checkpoints_.at(p).words;
             pool_->Write(*lease,{request.hidden.begin()+offset,request.hidden.begin()+offset+words});offset+=words;

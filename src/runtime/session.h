@@ -1,6 +1,7 @@
 #pragma once
 #include "runtime/htp_owner.h"
 #include "scheduler/barrier.h"
+#include "runtime/token_exit.h"
 #include <map>
 
 namespace heteroloop {
@@ -12,13 +13,21 @@ enum class StepStatus { Produced, Blocked, Cancelled, Error };
 struct StepOutput {StepStatus status=StepStatus::Error;int32_t next_token=0;uint64_t commit_seq=0;StagedResult result;};
 class InferenceSession {
 public:
-    InferenceSession(HtpOwner & h,KvManager & s,PolicyConfig p={}):owner_(h),store_(s),policy_(std::move(p)){policy_.Validate();}
+    InferenceSession(HtpOwner & h,KvManager & s,PolicyConfig p={},std::shared_ptr<PhysicalMemoryLedger> memory={}):owner_(h),store_(s),policy_(std::move(p)),memory_(std::move(memory)){policy_.Validate();}
     StepOutput AdvanceStep(const StepKey &,int32_t input,unsigned depth,ReadMode,bool calibrated=false);
+    StepOutput AdvanceAdaptiveStep(const StepKey &,int32_t,const TokenExitPolicy &,bool allow_early_exit,
+        const std::function<void(const StagedResult &,const TokenExitDecision &)> & trace={},
+        const std::function<bool()> & admitted={});
     void Cancel(){cancelled_=true;}
     size_t committed_steps() const {return committed_.size();}
 private:
+    StepOutput Finish(const StepKey &,int32_t,StagedResult,bool retry_conflict=false);
+    std::optional<StepOutput> Cached(const StepKey &,int32_t) const;
+    StagedResult RunPrepared(GraphRequest);
+    struct Receipt {int32_t input,next;uint64_t seq;unsigned depth;Features features;ReferenceDomain domain;};
     HtpOwner & owner_;KvManager & store_;bool cancelled_=false;uint64_t next_id_=1;
     PolicyConfig policy_;
-    std::map<StepKey,StepOutput> committed_;
+    std::shared_ptr<PhysicalMemoryLedger> memory_;
+    std::map<StepKey,Receipt> committed_;
 };
 } // namespace heteroloop

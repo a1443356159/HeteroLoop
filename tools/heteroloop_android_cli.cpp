@@ -42,6 +42,10 @@ DeviceBackendPair create_pair(const CliConfig & c,PolicyConfig p,std::shared_ptr
     return Sm8850DeviceFactory(std::move(o),std::move(memory)).CreatePair();
 }
 void validate_platform(const CliConfig & c,const PolicyConfig & p) {
+    if(!c.token_exit_file.empty()){
+        const auto exit=TokenExitPolicy::Load(c.token_exit_file);
+        if(!p.adaptive_depth||p.fixed_output_depth||p.htp_full||(exit.min_depth==1&&!p.allow_r1_exit))throw std::invalid_argument("incompatible token exit runtime policy");
+    }
     if(c.target==CliTarget::Cuda){CudaOptions o;o.model=c.model;o.capacity=c.capacity;o.device=c.cuda_device;o.vram_floor_bytes=uint64_t(c.cuda_vram_floor_mib)*MiB;o.policy=p;o.Validate();}
     else {Sm8850Options o;o.model=c.model;o.cl_cache=c.cl_cache;o.capacity=c.capacity;o.policy=p;o.Validate();}
 }
@@ -68,6 +72,7 @@ void run_runtime(const CliConfig & c,const Profile & profile,const std::vector<l
     auto thermal=thermal_monitor(c);
     auto memory=ledger(policy);auto pair=create_pair(c,policy,memory,&out,thermal);
     RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;config.telemetry=&out;
+    if(!c.token_exit_file.empty())config.token_exit=TokenExitPolicy::Load(c.token_exit_file);
     config.physical_memory=memory;config.capture_device_snapshots=true;
     HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
     HtpInflationTracker inflation(profile);ForegroundFrameProbe foreground(c.probe_timeout_ms);ProcMemReader proc;
@@ -192,6 +197,7 @@ void run_generation(const CliConfig & c,const Profile & profile,const std::vecto
     auto thermal=thermal_monitor(c);auto memory=ledger(policy);auto pair=create_pair(c,policy,memory,&out,thermal);
     RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;
     config.telemetry=&out;config.physical_memory=memory;config.capture_device_snapshots=true;
+    if(!c.token_exit_file.empty())config.token_exit=TokenExitPolicy::Load(c.token_exit_file);
     HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
     ForegroundFrameProbe foreground(c.probe_timeout_ms);HtpInflationTracker inflation(profile);ProcMemReader proc;
     if(!c.foreground_socket.empty()){std::string error;if(!foreground.Open(c.foreground_socket,error))throw std::runtime_error(error);}
@@ -302,6 +308,7 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
             auto thermal=thermal_monitor(c);auto pair=create_pair(c,policy,memory,&out,thermal);
             RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;
             config.physical_memory=memory;config.capture_device_snapshots=true;config.telemetry=&out;
+            if(!baseline&&!c.token_exit_file.empty())config.token_exit=TokenExitPolicy::Load(c.token_exit_file);
             HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
             HtpInflationTracker inflation(profile);ForegroundFrameProbe foreground(c.probe_timeout_ms);ProcMemReader proc;
             AgentEvent event;event.session_id="accuracy-"+row.id;event.turn_id=1;event.revision=1;

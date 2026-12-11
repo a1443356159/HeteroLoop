@@ -37,10 +37,10 @@ bool SameSnapshot(const Snapshot & a,const Snapshot & b) {
 bool SameRequest(const GraphRequest & a,const GraphRequest & b) {
     return std::tie(a.id,a.revision,a.device_generation,a.begin,a.end,a.r_begin,a.r_end,a.recovery,
                a.skip_tok_embd,a.skip_lm_head,a.export_hidden,a.export_features,a.idle_evidence,a.allow_b8,
-               a.graph_cache_enabled,a.transport_policy,a.dmabuf_threshold_bytes,a.tokens,a.hidden)==
+               a.graph_cache_enabled,a.token_continuation,a.current_round_features,a.export_attention_probe,a.transport_policy,a.dmabuf_threshold_bytes,a.tokens,a.hidden)==
            std::tie(b.id,b.revision,b.device_generation,b.begin,b.end,b.r_begin,b.r_end,b.recovery,
                b.skip_tok_embd,b.skip_lm_head,b.export_hidden,b.export_features,b.idle_evidence,b.allow_b8,
-               b.graph_cache_enabled,b.transport_policy,b.dmabuf_threshold_bytes,b.tokens,b.hidden)&&
+               b.graph_cache_enabled,b.token_continuation,b.current_round_features,b.export_attention_probe,b.transport_policy,b.dmabuf_threshold_bytes,b.tokens,b.hidden)&&
            SameSnapshot(a.snapshot,b.snapshot)&&SameStamps(a.read_set,b.read_set)&&SameStamps(a.target_set,b.target_set);
 }
 template<class T> bool SameOwner(const std::shared_ptr<T> & a,const std::weak_ptr<T> & b) {
@@ -73,10 +73,11 @@ SpanKVVersion KvManager::SpanVersion(unsigned b,unsigned e,unsigned target) cons
     if(v.completed_depth<target){v.exact_dependency=false;v.quality_class=ApproxQualityClass::REUSE_APPROX;}
     v.target_depth=std::max(v.target_depth,v.completed_depth);return v;
 }
-GraphRequest KvManager::PrepareLocked(GraphRequest r) {
+GraphRequest KvManager::PrepareLocked(GraphRequest r,bool token_extension) {
     if(stats_.closed)throw std::logic_error("KV manager closed");
+    if(r.token_continuation&&!token_extension)throw std::invalid_argument("use ContinueToken for unpublished token state");
     if(r.end>state_.slots.size()||r.begin>=r.end||r.r_begin>=r.r_end||r.r_end>kRounds||
-       (r.recovery&&r.r_begin==0)||(!r.recovery&&r.r_begin!=0))throw std::invalid_argument("KV preparation range");
+       (r.recovery&&r.r_begin==0)||(!r.recovery&&!r.token_continuation&&r.r_begin!=0))throw std::invalid_argument("KV preparation range");
     // Re-preparing always issues a new ticket and a fresh physical read view.
     r.kv_transaction.reset();r.snapshot_slices.reset();r.snapshot_reservation.reset();
     PruneTransactions();
@@ -88,7 +89,7 @@ GraphRequest KvManager::PrepareLocked(GraphRequest r) {
         for (unsigned q = 1; q <= r.r_end; ++q) r.read_set.push_back({p, q, state_.slots[p][q-1].version});
     for (unsigned p = r.begin; p < r.end; ++p) {
         if (r.recovery) r.read_set.push_back({p, r.r_begin, state_.slots[p][r.r_begin-1].version});
-        for (unsigned q = r.r_begin + 1; q <= r.r_end; ++q) r.target_set.push_back({p, q, state_.slots[p][q-1].version});
+        for (unsigned q = (r.token_continuation?0:r.r_begin) + 1; q <= r.r_end; ++q) r.target_set.push_back({p, q, state_.slots[p][q-1].version});
     }
     if(capture_ledger_&&!r.read_set.empty()) {
         const auto bytes=uint64_t(r.read_set.size())*planes_.words_per_token()*sizeof(uint16_t);
@@ -140,11 +141,28 @@ KvReadView KvManager::AcquireRead(GraphRequest r,const ReadContract & c,const Po
     std::lock_guard<std::mutex> lock(mutex_);
     if(stats_.closed)return {{BarrierAction::Blocked,0,0},{}};
     // A caller cannot validate a shorter/shallower history than its graph reads.
-    if(c.end!=r.begin||c.round!=r.r_end||r.recovery)
+    if(c.end!=r.begin||c.round!=r.r_end||r.recovery||r.token_continuation)
         throw std::invalid_argument("KV read contract does not cover decode");
     const auto decision=DemandDrivenCausalBarrier{p}.Check(state_,c);
     if(decision.action!=BarrierAction::Pass)return {decision,{}};
     return {decision,PrepareLocked(std::move(r))};
+}
+KvReadView KvManager::ContinueToken(GraphRequest r,const StagedResult & previous,const ReadContract & c,const PolicyConfig & p,uint64_t generation) {
+    validate_graph(r);
+    const auto & old=previous.request;
+    if(!r.token_continuation||r.begin!=old.begin||r.end!=old.end||r.r_begin!=old.r_end||
+       r.device_generation!=old.device_generation||r.tokens!=old.tokens||r.hidden!=previous.hidden||
+       old.recovery||!old.current_round_features||c.end!=r.begin||c.round!=r.r_end)
+        throw std::invalid_argument("token continuation origin mismatch");
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(stats_.closed||state_.length!=r.begin||previous.numeric!=NumericClass::REFERENCE||ValidatePreparedLocked(previous,generation)!=CommitStatus::Committed||
+       CommitPayload(previous,generation,false)!=CommitStatus::Committed)return {{BarrierAction::Conflict,0,0},{}};
+    auto strict=p;strict.barrier_mode_override="strict";strict.allow_calibrated_gpu_strict=false;
+    auto contract=c;contract.low_risk_calibrated=false;contract.allow_cross_backend=false;
+    const auto decision=DemandDrivenCausalBarrier{strict}.Check(state_,contract);
+    if(decision.action!=BarrierAction::Pass)return {decision,{}};
+    CancelLocked(old.kv_transaction);PruneTransactions();
+    return {decision,PrepareLocked(std::move(r),true)};
 }
 void KvManager::PruneTransactions() {
     for(auto i=transactions_.begin();i!=transactions_.end();) {
@@ -187,18 +205,25 @@ std::optional<KvCommitReceipt> KvManager::Receipt(const GraphRequest & r) const 
     if(!r.kv_transaction||r.kv_transaction->owner!=identity_)return {};
     return r.kv_transaction->receipt;
 }
+CommitStatus KvManager::ValidatePreparedLocked(const StagedResult & result,uint64_t generation) const {
+    const auto & t=result.request.kv_transaction;
+    if(!t||t->owner!=identity_)return CommitStatus::Invalid;
+    if(t->state==KvTransactionState::Cancelled)return CommitStatus::Cancelled;
+    if(t->state!=KvTransactionState::Prepared)return CommitStatus::Conflict;
+    if(result.request.device_generation!=generation)return CommitStatus::StaleGeneration;
+    if(result.request.snapshot.prefix_epoch!=state_.prefix_epoch)return CommitStatus::Conflict;
+    if(!SameRequest(result.request,*t->prepared)||!SameOwner(result.request.snapshot_slices,t->payload)||
+       !SameOwner(result.request.snapshot_reservation,t->reservation))return CommitStatus::Invalid;
+    return CommitStatus::Committed;
+}
 CommitStatus KvManager::Commit(const StagedResult & result,uint64_t generation) {
     std::lock_guard<std::mutex> lock(mutex_);CheckWriter();
     const auto & t=result.request.kv_transaction;
     if(!t||t->owner!=identity_){++stats_.rejected;return CommitStatus::Invalid;}
     if(t->state==KvTransactionState::Cancelled)return CommitStatus::Cancelled;
     if(t->state!=KvTransactionState::Prepared)return CommitStatus::Conflict;
-    CommitStatus status;
-    if(result.request.device_generation!=generation)status=CommitStatus::StaleGeneration;
-    else if(result.request.snapshot.prefix_epoch!=state_.prefix_epoch)status=CommitStatus::Conflict;
-    else if(!SameRequest(result.request,*t->prepared)||!SameOwner(result.request.snapshot_slices,t->payload)||
-            !SameOwner(result.request.snapshot_reservation,t->reservation))status=CommitStatus::Invalid;
-    else status=CommitPayload(result,generation);
+    auto status=ValidatePreparedLocked(result,generation);
+    if(status==CommitStatus::Committed)status=CommitPayload(result,generation);
     t->state=status==CommitStatus::Committed?KvTransactionState::Committed:
         status==CommitStatus::Cancelled?KvTransactionState::Cancelled:KvTransactionState::Rejected;
     t->receipt=KvCommitReceipt{status,status==CommitStatus::Committed?state_.commit_seq:0};
@@ -209,7 +234,7 @@ CommitStatus KvManager::Commit(const StagedResult & result,uint64_t generation) 
     else ++stats_.rejected;
     return status;
 }
-CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t generation) {
+CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t generation,bool publish) {
     const auto & r = result.request;
     if(result.reference_domain!=reference_domain_)return CommitStatus::Invalid;
     if (r.device_generation != generation) return CommitStatus::StaleGeneration;
@@ -223,10 +248,12 @@ CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t gene
     for (const auto & s : r.read_set) if (!matches(s)) return CommitStatus::Conflict;
     for (const auto & s : r.target_set) if (!matches(s)) return CommitStatus::Conflict;
     // An old global seq is legal after an unrelated append, but every actual dependency/target must match.
-    if (r.snapshot.commit_seq > state_.commit_seq || r.target_set.size() != (r.end-r.begin)*(r.r_end-r.r_begin)) return CommitStatus::Conflict;
+    const auto first_round=r.token_continuation?0:r.r_begin;
+    if(r.token_continuation&&state_.length!=r.begin)return CommitStatus::Conflict;
+    if (r.snapshot.commit_seq > state_.commit_seq || r.target_set.size() != (r.end-r.begin)*(r.r_end-first_round)) return CommitStatus::Conflict;
     std::set<std::pair<unsigned,unsigned>> targets,reads;
     for(const auto & s:r.target_set) {
-        if(s.position<r.begin||s.position>=r.end||s.round<=r.r_begin||s.round>r.r_end||!targets.emplace(s.position,s.round).second)return CommitStatus::Invalid;
+        if(s.position<r.begin||s.position>=r.end||s.round<=first_round||s.round>r.r_end||!targets.emplace(s.position,s.round).second)return CommitStatus::Invalid;
     }
     for(const auto & s:r.read_set)if(!reads.emplace(s.position,s.round).second)return CommitStatus::Invalid;
     for(unsigned p=0;p<r.begin;++p)for(unsigned q=1;q<=r.r_end;++q)if(!reads.count({p,q}))return CommitStatus::Invalid;
@@ -234,9 +261,10 @@ CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t gene
     if (result.slices.size() != r.target_set.size()) return CommitStatus::Invalid;
     std::set<std::pair<unsigned,unsigned>> coords;
     for (const auto & s : result.slices) {
-        if (s.position < r.begin || s.position >= r.end || s.round <= r.r_begin || s.round > r.r_end ||
+        if (s.position < r.begin || s.position >= r.end || s.round <= first_round || s.round > r.r_end ||
             s.data.size() != planes_.words_per_token() || !coords.emplace(s.position,s.round).second) return CommitStatus::Invalid;
     }
+    if(!publish)return CommitStatus::Committed;
     // Derive closure from authoritative provenance, never trust a backend's 'exact' flag.
     bool closure = true;
     NumericClass numeric=result.numeric;
@@ -258,7 +286,7 @@ CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t gene
     for (unsigned p = r.begin; p < state_.length; ++p) {
         for (unsigned q = 1; q <= 4; ++q) {
             auto & slot = state_.slots[p][q-1];
-            if (q > r.r_begin && (p >= r.end || q > r.r_end)) { slot.valid = false; slot.version = seq; }
+            if (q > first_round && (p >= r.end || q > r.r_end)) { slot.valid = false; slot.version = seq; }
         }
     }
     for (const auto & s : result.slices) {

@@ -16,6 +16,7 @@ struct RuntimeConfig {
     TelemetryEmitter * telemetry=nullptr; // caller retains lifetime; full effective policy emitted at construction
     std::shared_ptr<PhysicalMemoryLedger> physical_memory;
     bool capture_device_snapshots=false;
+    TokenExitPolicy token_exit;
 };
 // Coordinator calls are confined to the creating thread. There are exactly two device worker threads.
 class HeteroLoopRuntime {

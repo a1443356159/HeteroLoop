@@ -106,6 +106,8 @@ def main():
                     copy(source, package/directory/source.name)
             for source in sorted((ROOT/'prompts').glob('*.jsonl')):
                 copy(source, package/'prompts'/source.name)
+            for source in sorted((ROOT/'experiments/token_exit').glob('*.json')):
+                copy(source, package/'experiments/token_exit'/source.name)
             if digest(package/'ouro-q4.gguf') != MODEL_SHA:
                 raise ValueError('Staged GGUF hash mismatch')
             record.update(status='pass', package_sha256={str(p.relative_to(package)): digest(p)

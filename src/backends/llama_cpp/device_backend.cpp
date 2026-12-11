@@ -30,6 +30,7 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         if(!binding->model||!binding->backend||!binding->import_snapshot||!binding->import_snapshot(r)){x.status=BackendStatus::INVALID;return x;}
         llama_hl_request q;q.begin=r.begin;q.batch=r.end-r.begin;q.r_begin=r.r_begin;q.r_end=r.r_end;
         q.skip_tok_embd=r.skip_tok_embd;q.skip_lm_head=r.skip_lm_head;q.export_features=r.export_features;
+        q.token_continuation=r.token_continuation;q.current_round_features=r.current_round_features;q.export_attention_probe=r.export_attention_probe;
         q.graph_cache_enabled=r.graph_cache_enabled&&binding->graph_cache_enabled;
         q.workspace_limit_bytes=binding->workspace_limit_bytes;
         q.tokens=r.tokens;q.hidden=r.hidden;
@@ -43,7 +44,8 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         x.hidden=std::move(y.hidden);x.logits=std::move(y.logits);
         const bool complete=r.export_features&&r.r_begin==0&&std::isfinite(y.entropy)&&std::isfinite(y.margin)&&
             std::isfinite(y.exit_gate_prob)&&std::isfinite(y.far_attention_mass);
-        x.features={r.begin,r.export_features?1u:0u,y.entropy,y.margin,y.exit_gate_prob,y.far_attention_mass,complete,false,false};
+        x.features={r.begin,r.export_features?(r.current_round_features?r.r_end:1u):0u,y.entropy,y.margin,y.exit_gate_prob,y.far_attention_mass,complete,false,false,y.hidden_delta,
+            r.export_features&&r.current_round_features&&std::isfinite(y.entropy)&&std::isfinite(y.margin)};
         for(auto & s:y.slices)x.slices.push_back({s.position,s.round,std::move(s.data)});
         if(binding->gpu_worker&&!transfer(TransferDirection::GPU_TO_HTP_WRITEBACK,size_t(r.end-r.begin)*(r.r_end-r.r_begin)*24*4096*2)){x.status=BackendStatus::SYNC_FAIL;return x;}
         drain.visible=AsymmetricTransport::PublishVisible(x,[&]{

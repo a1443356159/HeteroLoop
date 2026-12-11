@@ -112,7 +112,7 @@ def main():
         raise ValueError('Label must be a single filename component')
     if not re.fullmatch(r'prompts/[A-Za-z0-9_-]+\.txt', args.prompt_file):
         raise ValueError('Prompt file must be inside prompts/*.txt')
-    allowed = {'--ablation', '--experiment', '--config', '--fixed-output-depth', '--tool-window-ms', '--max-new-tokens', '--tool-result-file', '--warmup-tokens', '--measure-tokens', '--baseline-order', '--dataset-file', '--max-examples', '--accuracy-kind', '--e1-recovery-lane'}
+    allowed = {'--ablation', '--experiment', '--config', '--fixed-output-depth', '--tool-window-ms', '--max-new-tokens', '--tool-result-file', '--warmup-tokens', '--measure-tokens', '--baseline-order', '--dataset-file', '--max-examples', '--accuracy-kind', '--token-exit-config', '--e1-recovery-lane'}
     if len(args.extra) % 2:
         raise ValueError('Expected flag/value pairs')
     for flag, value in zip(args.extra[::2], args.extra[1::2]):
@@ -124,6 +124,8 @@ def main():
             raise ValueError('Tool text must stay inside prompts/*.txt')
         if flag == '--dataset-file' and not re.fullmatch(r'prompts/[A-Za-z0-9_-]+\.jsonl', value):
             raise ValueError('Accuracy data must stay inside prompts/*.jsonl')
+        if flag == '--token-exit-config' and not re.fullmatch(r'experiments/token_exit/[A-Za-z0-9_-]+\.json',value):
+            raise ValueError('Token exit policy must stay inside the dedicated package')
     if socket.gethostname() != 'flint-1063' or Path.cwd().resolve() != ROOT:
         raise RuntimeError('Wrong host or isolated working directory')
     directory = ROOT / 'results' / args.label

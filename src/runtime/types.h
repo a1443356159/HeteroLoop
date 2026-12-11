@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <memory>
+#include <limits>
 #include "runtime/policy.h"
 
 namespace heteroloop {
@@ -31,6 +32,8 @@ struct Features {
     unsigned observed_position = 0, computed_depth = 1;
     double logits_entropy = 0.2, top1_top2_margin = 0.8, exit_gate_prob = 0.99, far_attention_mass = 0.0;
     bool valid = false, calibrated_low_risk = false, protected_slot = false;
+    double hidden_delta=std::numeric_limits<double>::quiet_NaN();
+    bool current_round_observed=false;
 };
 struct Slot {
     bool valid = false, computed = false, exact_dependency = false;
@@ -60,6 +63,7 @@ struct GraphRequest {
     bool recovery = false, skip_tok_embd = false, skip_lm_head = false, export_hidden = true, export_features = false;
     bool idle_evidence = false, allow_b8 = false;
     bool graph_cache_enabled = true;
+    bool token_continuation=false,current_round_features=false,export_attention_probe=true;
     std::string transport_policy = "asymmetric";
     size_t dmabuf_threshold_bytes = 2*1024*1024;
     std::vector<int32_t> tokens;
@@ -87,13 +91,17 @@ struct StagedResult {
     std::vector<float> hidden, logits;
     Features features;
     ReferenceDomain reference_domain=ReferenceDomain::HEXAGON;
+    std::shared_ptr<void> host_reservation;
 };
 inline void validate_graph(const GraphRequest & r, bool gpu = false) {
     const unsigned b = r.end - r.begin;
     if (r.end <= r.begin || r.end > kContextLimit || r.r_begin >= r.r_end || r.r_end > 4 ||
         (b != 1 && b != 2 && b != 4 && !(b == 8 && gpu && r.allow_b8 && r.idle_evidence)))
         throw std::invalid_argument("invalid graph shape");
-    if (r.recovery) {
+    if(r.token_continuation){
+        if(r.recovery||b!=1||!r.r_begin||!r.skip_tok_embd||r.skip_lm_head||r.hidden.empty()||r.tokens.size()!=1||!r.current_round_features)
+            throw std::invalid_argument("token continuation resumes FP32 hidden and retains output head");
+    } else if (r.recovery) {
         if (!r.skip_tok_embd || !r.skip_lm_head || r.hidden.empty() || r.r_begin == 0 || r.export_features)
             throw std::invalid_argument("recovery must resume a loop boundary and skip embedding/head");
     } else if (r.r_begin != 0 || r.tokens.size() != b || r.skip_tok_embd || r.skip_lm_head) {

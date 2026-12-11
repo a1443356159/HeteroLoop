@@ -42,14 +42,17 @@ StagedResult MockBackend::Execute(const GraphRequest & r) {
         const int32_t token=r.recovery?int32_t(r.hidden.at((p-r.begin)*4)):r.tokens[p-r.begin];
         for(unsigned q=r.r_begin+1;q<=r.r_end;++q) {
             KVSlice s{p,q,{}};s.data.resize(width_*24);
-            for(unsigned w=0;w<s.data.size();++w)s.data[w]=MathKV(token,p,q,w)+(gpu_?1:0);
+            for(unsigned w=0;w<s.data.size();++w)s.data[w]=MathKV(token,p,q,w)+(gpu_&&!produces_reference()?1:0);
             x.slices.push_back(std::move(s));
         }
         if(r.export_hidden){auto h=MathHidden(token,p,r.r_end);x.hidden.insert(x.hidden.end(),h.begin(),h.end());}
         if(!r.skip_lm_head)x.logits.insert(x.logits.end(),{float(token+r.r_end),0.2f,0.1f});
     }
-    x.features.observed_position=r.begin;x.features.computed_depth=1;
+    x.features.observed_position=r.begin;x.features.computed_depth=r.current_round_features?r.r_end:1;
     x.features.valid=r.export_features;
+    x.features.hidden_delta=0.1;
+    x.features.current_round_observed=r.current_round_features&&r.export_features;
+    if(probe_->transform_result)probe_->transform_result(r,x);
     x.exact_dependency=true;
     AsymmetricTransport::PublishVisible(x,[fault]{return fault!=MockFault::EarlyVisibility;});
     return x;

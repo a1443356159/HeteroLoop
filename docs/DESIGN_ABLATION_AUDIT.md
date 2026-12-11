@@ -1,5 +1,9 @@
 # Design & Paper-Storyline Cross-Verification Audit
 
+## 用户完整 V1.0 设计的最新对照
+
+基于 `adc7122` 的逐项差距和本轮 Host 复现见 [V1_DESIGN_GAP_AUDIT.md](V1_DESIGN_GAP_AUDIT.md)。重点更正：真实模型自适应路径目前保守保持 R4，固定 R2 仅证明诊断/恢复链路；当前 token 内按置信度决定续跑尚未实现。新增发现包括混合 R1/R2 后台 checkpoint 失效后的重建缺口，以及 Session 全量历史请求元数据的额外内存留存。此对照没有修改运行时或进行设备实验。
+
 ## 2026-12-11 实现与真机证据更新
 
 本节更新以 `96cf750` 为起点。后面的原始矩阵保留为 2026-12-10 Host 审计历史，不能再直接当作当前缺口清单。新一轮接线、运行命令及证据见 [MECHANISM_WIRING_REPORT.md](MECHANISM_WIRING_REPORT.md)；此前完整诊断套件见 [PLK110_BRINGUP_REPORT.md](PLK110_BRINGUP_REPORT.md)。

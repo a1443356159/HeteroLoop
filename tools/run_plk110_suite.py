@@ -14,7 +14,7 @@ import time
 ROOT=Path('/home/yuanyiyan/heteroloop_v1_build')
 GUARD=Path(__file__).with_name('plk110_bringup.py')
 FLAGS={'--ablation','--experiment','--config','--fixed-output-depth','--tool-window-ms',
-       '--max-new-tokens','--tool-result-file','--warmup-tokens','--measure-tokens','--baseline-order','--dataset-file','--max-examples','--accuracy-kind','--e1-recovery-lane'}
+       '--max-new-tokens','--tool-result-file','--warmup-tokens','--measure-tokens','--baseline-order','--dataset-file','--max-examples','--accuracy-kind','--token-exit-config','--e1-recovery-lane'}
 MODES={'unit','e1_equiv','e52_toolwait','e6_matrix','generate','baseline','weight_audit','accuracy'}
 
 def validate_manifest(value):
@@ -35,6 +35,7 @@ def validate_manifest(value):
             if flag=='--config' and not re.fullmatch(r'configs/[A-Za-z0-9_-]+\.json',arg):raise ValueError('Unsafe config path')
             if flag=='--tool-result-file' and not re.fullmatch(r'prompts/[A-Za-z0-9_-]+\.txt',arg):raise ValueError('Unsafe tool path')
             if flag=='--dataset-file' and not re.fullmatch(r'prompts/[A-Za-z0-9_-]+\.jsonl',arg):raise ValueError('Unsafe dataset path')
+            if flag=='--token-exit-config' and not re.fullmatch(r'experiments/token_exit/[A-Za-z0-9_-]+\.json',arg):raise ValueError('Unsafe token exit policy path')
     return value
 
 def check_events(events,mode):

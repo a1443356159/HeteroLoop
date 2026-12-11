@@ -19,6 +19,7 @@ struct MockProbe {
     std::atomic<MockFault> next_fault{MockFault::None};
     std::atomic<unsigned> wall_delay_ms{0};
     std::function<void()> on_execute;
+    std::function<void(const GraphRequest &,StagedResult &)> transform_result;
 };
 class MockBackend : public ExecutionBackend {
 public:

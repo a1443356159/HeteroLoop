@@ -40,6 +40,10 @@ public:
     BarrierDecision CheckRead(const ReadContract &,const PolicyConfig & = {},double blocked_ms=0,double hard_ms=1000) const;
     // Barrier evaluation and snapshot capture use the same lock and metadata version.
     KvReadView AcquireRead(GraphRequest,const ReadContract &,const PolicyConfig & = {});
+    // Atomically validate a fenced, unpublished token result and extend its
+    // transaction. Earlier slices remain private; final Commit publishes all
+    // rounds once. A changed dependency blocks extension and requires replay.
+    KvReadView ContinueToken(GraphRequest,const StagedResult &,const ReadContract &,const PolicyConfig &,uint64_t generation);
     GraphRequest Prepare(GraphRequest);
     GraphRequest PrepareRecovery(GraphRequest,const std::vector<KvResumeBoundary> &);
     CommitStatus Commit(const StagedResult &,uint64_t device_generation);
@@ -64,12 +68,13 @@ public:
     }
     CommitStatus CommitRecovery(const StagedResult & r,uint64_t generation) { return Commit(r,generation); }
 private:
-    GraphRequest PrepareLocked(GraphRequest);
+    GraphRequest PrepareLocked(GraphRequest,bool token_extension=false);
+    CommitStatus ValidatePreparedLocked(const StagedResult &,uint64_t) const;
     void CheckWriter() const;
     void RecomputeFrontiers();
     void PruneTransactions();
     bool CancelLocked(const std::shared_ptr<KvTransaction> &);
-    CommitStatus CommitPayload(const StagedResult &,uint64_t generation);
+    CommitStatus CommitPayload(const StagedResult &,uint64_t generation,bool publish=true);
     mutable std::mutex mutex_;
     std::thread::id writer_{};
     Snapshot state_;
