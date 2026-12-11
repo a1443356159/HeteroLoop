@@ -35,6 +35,7 @@ DeviceMode ParseDeviceMode(const std::string & s) {
     if(s=="weight_audit")return DeviceMode::WeightAudit;
     if(s=="generate")return DeviceMode::Generate;
     if(s=="baseline")return DeviceMode::Baseline;
+    if(s=="accuracy")return DeviceMode::Accuracy;
     throw std::invalid_argument("unknown device mode "+s);
 }
 const char * DeviceModeName(DeviceMode m) {
@@ -44,6 +45,7 @@ const char * DeviceModeName(DeviceMode m) {
     case DeviceMode::Matrix:return "e6_matrix";case DeviceMode::WeightAudit:return "weight_audit";
     case DeviceMode::Generate:return "generate";
     case DeviceMode::Baseline:return "baseline";
+    case DeviceMode::Accuracy:return "accuracy";
     }
     throw std::invalid_argument("invalid device mode");
 }
@@ -62,7 +64,7 @@ PolicyConfig CliConfig::Effective(unsigned arm) const {
     p.Validate();return p;
 }
 CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
-    CliConfig c;std::vector<std::string> files;const auto schema=PolicyConfig{}.ToJson();
+    CliConfig c;c.target=target;if(target==CliTarget::Cuda)c.profile="profiles/cuda_accuracy.json";std::vector<std::string> files;const auto schema=PolicyConfig{}.ToJson();
     auto number=[](const std::string & v,double lo,double hi){const auto n=Json::Parse(v).number();if(!std::isfinite(n)||n<lo||n>hi)throw std::invalid_argument("CLI number out of range");return n;};
     for(size_t i=1;i<args.size();++i){
         const auto & a=args[i];
@@ -72,23 +74,27 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
         const auto & v=args[++i];
         if(a=="--profile")c.profile=v;
         else if(a=="--experiment")c.experiment=v;
-        else if(a=="--baseline-order"&&target==CliTarget::Android)c.baseline_order=v;
+        else if(a=="--dataset-file"&&target!=CliTarget::Replay)c.dataset_file=v;
+        else if(a=="--e1-recovery-lane"&&target!=CliTarget::Replay)c.e1_recovery_lane=v;
+        else if(a=="--max-examples"&&target!=CliTarget::Replay){const auto n=number(v,1,1000000);if(n!=std::floor(n))throw std::invalid_argument("integer example count required");c.max_examples=unsigned(n);}
+        else if((a=="--cuda-device"||a=="--cuda-vram-floor-mib")&&target==CliTarget::Cuda){const auto n=number(v,a=="--cuda-device"?0:512,a=="--cuda-device"?1024:1048576);if(n!=std::floor(n))throw std::invalid_argument("integer CUDA option required");if(a=="--cuda-device")c.cuda_device=unsigned(n);else c.cuda_vram_floor_mib=unsigned(n);}
+        else if(a=="--baseline-order"&&target!=CliTarget::Replay)c.baseline_order=v;
         else if(a=="--output")c.output=v;
         else if(a=="--config")files.push_back(v);
         else if(a=="--tool-window-ms")c.tool_window_ms=number(v,0,1000000);
         else if(a=="--ablation"){if(v.size()!=2||v[0]!='B'||v[1]<'0'||v[1]>'5')throw std::invalid_argument("ablation must be B0..B5");c.ablation=unsigned(v[1]-'0');c.ablation_explicit=true;}
         else if(a=="--trace"&&target==CliTarget::Replay)c.trace=v;
         else if(a=="--load"&&target==CliTarget::Replay)c.load=v;
-        else if(a=="--model"&&target==CliTarget::Android)c.model=v;
-        else if(a=="--prompt-file"&&target==CliTarget::Android)c.prompt_file=v;
-        else if(a=="--tool-result-file"&&target==CliTarget::Android)c.tool_result_file=v;
-        else if(a=="--max-new-tokens"&&target==CliTarget::Android){const auto n=number(v,1,2048);if(std::floor(n)!=n)throw std::invalid_argument("integer token count required");c.max_new_tokens=unsigned(n);}
-        else if((a=="--warmup-tokens"||a=="--measure-tokens")&&target==CliTarget::Android){const auto n=number(v,a=="--warmup-tokens"?0:1,2048);if(std::floor(n)!=n)throw std::invalid_argument("integer token count required");if(a=="--warmup-tokens")c.warmup_tokens=unsigned(n);else c.measure_tokens=unsigned(n);}
-        else if(a=="--foreground-socket"&&target==CliTarget::Android)c.foreground_socket=v;
+        else if(a=="--model"&&target!=CliTarget::Replay)c.model=v;
+        else if(a=="--prompt-file"&&target!=CliTarget::Replay)c.prompt_file=v;
+        else if(a=="--tool-result-file"&&target!=CliTarget::Replay)c.tool_result_file=v;
+        else if(a=="--max-new-tokens"&&target!=CliTarget::Replay){const auto n=number(v,1,2048);if(std::floor(n)!=n)throw std::invalid_argument("integer token count required");c.max_new_tokens=unsigned(n);}
+        else if((a=="--warmup-tokens"||a=="--measure-tokens")&&target!=CliTarget::Replay){const auto n=number(v,a=="--warmup-tokens"?0:1,2048);if(std::floor(n)!=n)throw std::invalid_argument("integer token count required");if(a=="--warmup-tokens")c.warmup_tokens=unsigned(n);else c.measure_tokens=unsigned(n);}
+        else if(a=="--foreground-socket"&&target!=CliTarget::Replay)c.foreground_socket=v;
         else if(a=="--cl-cache"&&target==CliTarget::Android)c.cl_cache=v;
-        else if(a=="--probe-timeout-ms"&&target==CliTarget::Android)c.probe_timeout_ms=number(v,1,60000);
-        else if(a=="--capacity"&&target==CliTarget::Android){const auto n=number(v,1,2048);if(std::floor(n)!=n)throw std::invalid_argument("integer capacity required");c.capacity=unsigned(n);}
-        else if(a=="--mode"&&target==CliTarget::Android)c.mode=ParseDeviceMode(v);
+        else if(a=="--probe-timeout-ms"&&target!=CliTarget::Replay)c.probe_timeout_ms=number(v,1,60000);
+        else if(a=="--capacity"&&target!=CliTarget::Replay){const auto n=number(v,1,2048);if(std::floor(n)!=n)throw std::invalid_argument("integer capacity required");c.capacity=unsigned(n);}
+        else if(a=="--mode"&&target!=CliTarget::Replay)c.mode=ParseDeviceMode(v);
         else {
             if(a.rfind("--",0)!=0)throw std::invalid_argument("unknown option "+a);
             auto k=a.substr(2);std::replace(k.begin(),k.end(),'-','_');
@@ -102,21 +108,26 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
         }
     }
     if(c.experiment!="ablation"&&c.experiment!="custom")throw std::invalid_argument("experiment must be ablation or custom");
+    if(c.e1_recovery_lane!="primary"&&c.e1_recovery_lane!="secondary")throw std::invalid_argument("E1 recovery lane must be primary or secondary");
     if(c.baseline_order!="reference_first"&&c.baseline_order!="runtime_first")throw std::invalid_argument("invalid baseline order");
     if(c.experiment=="custom"&&(c.ablation_explicit||c.matrix||c.mode==DeviceMode::Matrix))throw std::invalid_argument("custom experiment cannot carry an ablation label or matrix");
     for(const auto & f:files){const auto j=Json::ReadFile(f);for(const auto & e:j.object())c.file_values[e.first]=e.second;}
     if((c.matrix||c.mode==DeviceMode::Matrix)&&(c.file_values.count("fixed_output_depth")||c.overrides.count("fixed_output_depth")))
         throw std::invalid_argument("matrix freezes per-arm depth: B0 R4, B1..B5 R2");
-    if(c.matrix||(target==CliTarget::Android&&c.mode==DeviceMode::Matrix))for(const auto * k:{"adaptive_depth","demand_admission","resource_admission","hetero_repair","htp_full","profile_only"})
+    if(c.matrix||(target!=CliTarget::Replay&&c.mode==DeviceMode::Matrix))for(const auto * k:{"adaptive_depth","demand_admission","resource_admission","hetero_repair","htp_full","profile_only"})
         if(c.file_values.count(k)||c.overrides.count(k))throw std::invalid_argument("matrix freezes B0..B5 feature flags; use single-arm overrides");
     (void)c.Effective(c.ablation);
     if(c.trace!="A"&&c.trace!="B"&&c.trace!="C")throw std::invalid_argument("trace must be A, B or C");
     if(c.load!="Idle"&&c.load!="Steady-FG"&&c.load!="Burst-FG")throw std::invalid_argument("unknown foreground load");
-    if(target==CliTarget::Android&&!c.help){
+    if(target!=CliTarget::Replay&&!c.help){
+        if(c.e1_recovery_lane!="primary"&&c.mode!=DeviceMode::Equivalence)throw std::invalid_argument("e1-recovery-lane requires e1_equiv mode");
         if(!c.tool_result_file.empty()&&c.mode!=DeviceMode::Generate)throw std::invalid_argument("tool-result-file requires generate mode");
+        if(c.mode==DeviceMode::Accuracy&&c.dataset_file.empty())throw std::invalid_argument("accuracy requires --dataset-file");
+        if(!c.dataset_file.empty()&&c.mode!=DeviceMode::Accuracy)throw std::invalid_argument("dataset-file requires accuracy mode");
+        if(target==CliTarget::Cuda&&c.mode==DeviceMode::WeightAudit)throw std::invalid_argument("Android weight-sharing audit is unavailable on CUDA");
         if(c.capacity%32)throw std::invalid_argument("device capacity must be a multiple of 32");
         if(c.model.empty())throw std::invalid_argument("--model required");
-        if(c.mode!=DeviceMode::WeightAudit&&c.prompt_file.empty())throw std::invalid_argument("--prompt-file required");
+        if(c.mode!=DeviceMode::WeightAudit&&c.mode!=DeviceMode::Accuracy&&c.prompt_file.empty())throw std::invalid_argument("--prompt-file required");
         if(c.mode==DeviceMode::QoS&&c.foreground_socket.empty())throw std::invalid_argument("e4_qos requires --foreground-socket");
         if(c.mode==DeviceMode::Baseline&&(!c.Effective(c.ablation).htp_full||c.warmup_tokens+c.measure_tokens>c.capacity))throw std::invalid_argument("baseline requires B0/R4 and warmup+measure <=capacity");
     }
@@ -124,10 +135,17 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
 }
 std::string CliHelp(CliTarget t) {
     std::ostringstream o;
-    o<<(t==CliTarget::Replay?"heteroloop_replay [--matrix] [--trace A|B|C] [--load Idle|Steady-FG|Burst-FG]":"heteroloop_android_cli --model GGUF --prompt-file FILE --mode unit|e1_equiv|e4_qos|e52_toolwait|e6_matrix|weight_audit|generate|baseline [--max-new-tokens 32] [--tool-result-file FILE] [--foreground-socket PATH] [--capacity 2048] [--cl-cache .cl_cache] [--probe-timeout-ms 1000]");
+    o<<(t==CliTarget::Replay?"heteroloop_replay [--matrix] [--trace A|B|C] [--load Idle|Steady-FG|Burst-FG]":"heteroloop_android_cli --model GGUF --prompt-file FILE --mode unit|e1_equiv|e4_qos|e52_toolwait|e6_matrix|weight_audit|generate|baseline|accuracy [--max-new-tokens 32] [--tool-result-file FILE] [--foreground-socket PATH] [--capacity 2048] [--cl-cache .cl_cache] [--probe-timeout-ms 1000]");
     o<<" [--experiment ablation|custom] [--profile FILE] [--config FILE] [--ablation B0..B5] [--output JSONL] [--tool-window-ms N] [--warmup-tokens 2] [--measure-tokens 8] [--baseline-order reference_first|runtime_first]\nPrecedence: defaults < B arm < JSON files < CLI; B-arm feature flags and deployment safety bounds cannot be overridden. B0 requires R4; matrix fixes B1..B5 at R2. Custom mode has no B label.\n";
+    if(t!=CliTarget::Replay)o<<"  accuracy: --dataset-file JSONL [--max-examples 128]\n  e1_equiv: --e1-recovery-lane primary|secondary\n";
+    if(t==CliTarget::Cuda)o<<"  CUDA: --cuda-device 0 --cuda-vram-floor-mib 512 (both lanes use this physical GPU)\n";
     const auto schema=PolicyConfig{}.ToJson();
     for(const auto & e:schema.object()){auto k=e.first;std::replace(k.begin(),k.end(),'_','-');o<<"  --"<<k<<" (V1 default "<<e.second.Dump()<<")\n";}
-    return o.str();
+    auto result=o.str();
+    if(t==CliTarget::Cuda){
+        const auto pos=result.find("heteroloop_android_cli");if(pos!=std::string::npos)result.replace(pos,22,"heteroloop_cuda_cli");
+        for(const std::string option:{" [--cl-cache .cl_cache]","|weight_audit"}){const auto at=result.find(option);if(at!=std::string::npos)result.erase(at,option.size());}
+    }
+    return result;
 }
 }

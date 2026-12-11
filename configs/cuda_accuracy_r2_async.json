@@ -1,0 +1,10 @@
+{
+  "adaptive_depth": false,
+  "htp_full": false,
+  "fixed_output_depth": 2,
+  "hetero_repair": true,
+  "affinity_mode": "gpu_only",
+  "timing_policy": "demand_aware",
+  "token_safety_guard": false,
+  "graph_cache_enabled": true
+}

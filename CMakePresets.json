@@ -23,6 +23,24 @@
         "OpenCL_INCLUDE_DIR": "$env{OPENCL_INCLUDE_DIR}",
         "OpenCL_LIBRARY": "$env{OPENCL_LIBRARY}"
       }
+    },
+    {
+      "name": "cuda-accuracy",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/cuda-accuracy",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_TESTING": "ON",
+        "HETEROLOOP_CUDA": "ON",
+        "BUILD_SHARED_LIBS": "ON",
+        "LLAMA_CPP_DIR": "$env{LLAMA_CPP_DIR}",
+        "CMAKE_CUDA_ARCHITECTURES": "89",
+        "GGML_HEXAGON": "OFF",
+        "GGML_OPENCL": "OFF",
+        "GGML_NATIVE": "OFF",
+        "GGML_OPENMP": "OFF",
+        "GGML_BACKEND_DL": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -33,6 +51,10 @@
     {
       "name": "android-sm8850",
       "configurePreset": "android-sm8850"
+    },
+    {
+      "name": "cuda-accuracy",
+      "configurePreset": "cuda-accuracy"
     }
   ],
   "testPresets": [

@@ -21,7 +21,6 @@ struct Sm8850Options {
     void Validate() const;
     uint64_t plane_bytes() const;
 };
-struct DeviceBackendPair {std::unique_ptr<ExecutionBackend> htp,gpu;};
 class Sm8850DeviceFactory {
 public:
     Sm8850DeviceFactory(Sm8850Options,std::shared_ptr<PhysicalMemoryLedger>);

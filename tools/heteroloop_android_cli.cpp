@@ -3,6 +3,8 @@
 #include "runtime/generation.h"
 #include "platform/android/probes.h"
 #include "platform/sm8850/device_factory.h"
+#include "platform/cuda/device_factory.h"
+#include "experiments/accuracy.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -10,12 +12,11 @@
 #include <thread>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <cstdlib>
 using namespace heteroloop;
 namespace {
-std::vector<llama_token> tokenize(const CliConfig & c,const std::string & path,bool special=true) {
-    std::ifstream in(std::filesystem::u8path(path),std::ios::binary);
-    if(!in)throw std::runtime_error("cannot read prompt file");
-    const std::string text((std::istreambuf_iterator<char>(in)),{});
+std::vector<llama_token> tokenize_text(const CliConfig & c,const std::string & text,bool special=true) {
     if(text.empty()||text.size()>1024*1024)throw std::invalid_argument("prompt must contain 1..1MiB bytes");
     auto params=llama_model_default_params();params.vocab_only=true;params.n_gpu_layers=0;
     std::unique_ptr<llama_model,decltype(&llama_model_free)> model(llama_model_load_from_file(c.model.c_str(),params),llama_model_free);
@@ -28,14 +29,29 @@ std::vector<llama_token> tokenize(const CliConfig & c,const std::string & path,b
     if(n<1)throw std::runtime_error("tokenization failed");
     tokens.resize(size_t(n));return tokens;
 }
-Sm8850Options options(const CliConfig & c,PolicyConfig p,TelemetryEmitter * telemetry=nullptr,std::shared_ptr<ThermalMonitor> monitor={}){Sm8850Options o;o.model=c.model;o.cl_cache=c.cl_cache;o.capacity=c.capacity;o.policy=std::move(p);o.telemetry=telemetry;o.thermal_monitor=std::move(monitor);o.Validate();return o;}
+std::vector<llama_token> tokenize(const CliConfig & c,const std::string & path,bool special=true) {
+    std::ifstream in(std::filesystem::u8path(path),std::ios::binary);
+    if(!in)throw std::runtime_error("cannot read prompt file");
+    return tokenize_text(c,std::string((std::istreambuf_iterator<char>(in)),{}),special);
+}
+ReferenceDomain domain(const CliConfig & c){return c.target==CliTarget::Cuda?ReferenceDomain::CUDA:ReferenceDomain::HEXAGON;}
+std::shared_ptr<ThermalMonitor> thermal_monitor(const CliConfig & c){return c.target==CliTarget::Cuda?nullptr:std::make_shared<ThermalMonitor>();}
+DeviceBackendPair create_pair(const CliConfig & c,PolicyConfig p,std::shared_ptr<PhysicalMemoryLedger> memory,TelemetryEmitter * telemetry=nullptr,std::shared_ptr<ThermalMonitor> monitor={}) {
+    if(c.target==CliTarget::Cuda){CudaOptions o;o.model=c.model;o.capacity=c.capacity;o.device=c.cuda_device;o.vram_floor_bytes=uint64_t(c.cuda_vram_floor_mib)*MiB;o.policy=std::move(p);o.telemetry=telemetry;return CudaDeviceFactory(std::move(o),std::move(memory)).CreatePair();}
+    Sm8850Options o;o.model=c.model;o.cl_cache=c.cl_cache;o.capacity=c.capacity;o.policy=std::move(p);o.telemetry=telemetry;o.thermal_monitor=std::move(monitor);
+    return Sm8850DeviceFactory(std::move(o),std::move(memory)).CreatePair();
+}
+void validate_platform(const CliConfig & c,const PolicyConfig & p) {
+    if(c.target==CliTarget::Cuda){CudaOptions o;o.model=c.model;o.capacity=c.capacity;o.device=c.cuda_device;o.vram_floor_bytes=uint64_t(c.cuda_vram_floor_mib)*MiB;o.policy=p;o.Validate();}
+    else {Sm8850Options o;o.model=c.model;o.cl_cache=c.cl_cache;o.capacity=c.capacity;o.policy=p;o.Validate();}
+}
 std::shared_ptr<PhysicalMemoryLedger> ledger(const PolicyConfig & p) {
-    const auto m=ProcMemReader{}.Read();if(!m.mem_known)throw std::runtime_error("MemAvailable unavailable");
+    const auto m=ReadSystemMemory();if(!m.mem_known)throw std::runtime_error("MemAvailable unavailable");
     return std::make_shared<PhysicalMemoryLedger>(m.mem_available,m.mem_available,uint64_t(p.mem_floor_mib)*MiB);
 }
-void observe_resources(HeteroLoopRuntime & runtime,ForegroundFrameProbe & foreground,ThermalMonitor & thermal,
+void observe_resources(const CliConfig & c,HeteroLoopRuntime & runtime,ForegroundFrameProbe & foreground,ThermalMonitor * thermal,
     ProcMemReader & proc,HtpInflationTracker & inflation,TelemetryEmitter & out) {
-    const auto now=MonotonicMs();foreground.Poll(now);const auto m=proc.Read();const auto t=thermal.Read();
+    const auto now=MonotonicMs();foreground.Poll(now);const auto m=c.target==CliTarget::Cuda?ReadSystemMemory():proc.Read();const auto t=thermal?thermal->Read():ThermalSample{};
     const auto sample=foreground.Sample(now,m,t,inflation);runtime.ObserveResources(sample);
     Json::Object temperatures;for(const auto & entry:t.celsius)temperatures.emplace(entry.first,entry.second);
     out.Emit("resource_sample",now,{{"probe_known",sample.probe_known},
@@ -49,8 +65,8 @@ void observe_resources(HeteroLoopRuntime & runtime,ForegroundFrameProbe & foregr
         {"webgl_p95_ms",std::isfinite(sample.webgl_p95_ms)?Json(sample.webgl_p95_ms):Json()},{"qos",int(runtime.qos())}});
 }
 void run_runtime(const CliConfig & c,const Profile & profile,const std::vector<llama_token> & tokens,PolicyConfig policy,double window,TelemetryEmitter & out) {
-    auto thermal=std::make_shared<ThermalMonitor>();
-    auto memory=ledger(policy);auto pair=Sm8850DeviceFactory(options(c,policy,&out,thermal),memory).CreatePair();
+    auto thermal=thermal_monitor(c);
+    auto memory=ledger(policy);auto pair=create_pair(c,policy,memory,&out,thermal);
     RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;config.telemetry=&out;
     config.physical_memory=memory;config.capture_device_snapshots=true;
     HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
@@ -62,7 +78,7 @@ void run_runtime(const CliConfig & c,const Profile & profile,const std::vector<l
         if(runtime.SubmitAgentEvent(e)!=EventDisposition::Accepted)throw std::runtime_error("agent event rejected");
         out.Emit("agent_event",e.monotonic_us/1000.0,{{"stage",int(stage)},{"kind",int(kind)},{"call_id",e.call_id}});
     };
-    auto observe=[&]{observe_resources(runtime,foreground,*thermal,proc,inflation,out);};
+    auto observe=[&]{observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);};
     event(AgentStage::TOOL_CALL,AgentEventKind::StartRequest);
     const auto start=MonotonicMs();int32_t next_token=0;
     for(size_t i=0;i<tokens.size();++i){
@@ -111,7 +127,7 @@ struct BaselineTotals {
 void run_baseline(const CliConfig & c,const Profile & profile,const std::vector<llama_token> & prompt,TelemetryEmitter & out) {
     const auto policy=c.Effective(c.ablation);const auto count=c.warmup_tokens+c.measure_tokens;
     auto pass=[&](bool reference){
-        auto memory=ledger(policy);auto pair=Sm8850DeviceFactory(options(c,policy,&out),memory).CreatePair();
+        auto memory=ledger(policy);auto pair=create_pair(c,policy,memory,&out);
         BaselineTotals totals;
         auto record=[&](unsigned pos,const StagedResult & x,int32_t sampled,double wall){
             if(x.status!=BackendStatus::OK||x.graph_compute_ms<=0)throw std::runtime_error("baseline graph failed");
@@ -128,7 +144,7 @@ void run_baseline(const CliConfig & c,const Profile & profile,const std::vector<
             auto master=memory->Reserve("baseline.master",PhysicalMemoryLedger::KVBytes(c.capacity));
             auto hidden=memory->Reserve("baseline.hidden",64*MiB);if(!master||!hidden)throw std::runtime_error("baseline admission");
             struct Release {std::shared_ptr<PhysicalMemoryLedger> m;MemoryLease a,b;~Release(){m->Release(a,true);m->Release(b,true);}} release{memory,*master,*hidden};
-            KvManager kv(c.capacity,4096,memory);HiddenStatePool pool;HtpOwner owner(std::move(pair.htp),kv);
+            KvManager kv(c.capacity,4096,memory,64,domain(c));HiddenStatePool pool;HtpOwner owner(std::move(pair.htp),kv);
             AdrenoWorker gpu(std::move(pair.gpu),owner,pool,8,policy); // same dual residency as runtime B0
             for(unsigned pos=0;pos<count;++pos){
                 const auto started=MonotonicMs();GraphRequest r;r.id=pos+1;r.begin=pos;r.end=pos+1;r.tokens={prompt[pos%prompt.size()]};
@@ -173,7 +189,7 @@ void run_generation(const CliConfig & c,const Profile & profile,const std::vecto
     std::unique_ptr<llama_model,decltype(&llama_model_free)> vocabulary(llama_model_load_from_file(c.model.c_str(),params),llama_model_free);
     if(!vocabulary)throw std::runtime_error("generation vocabulary unavailable");
     const auto * vocab=llama_model_get_vocab(vocabulary.get());
-    auto thermal=std::make_shared<ThermalMonitor>();auto memory=ledger(policy);auto pair=Sm8850DeviceFactory(options(c,policy,&out,thermal),memory).CreatePair();
+    auto thermal=thermal_monitor(c);auto memory=ledger(policy);auto pair=create_pair(c,policy,memory,&out,thermal);
     RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;
     config.telemetry=&out;config.physical_memory=memory;config.capture_device_snapshots=true;
     HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
@@ -181,11 +197,11 @@ void run_generation(const CliConfig & c,const Profile & profile,const std::vecto
     if(!c.foreground_socket.empty()){std::string error;if(!foreground.Open(c.foreground_socket,error))throw std::runtime_error(error);}
     std::string text,bytes_hex;Json::Array token_ids;
     GenerationHooks hooks;hooks.now_ms=MonotonicMs;
-    hooks.observe=[&]{observe_resources(runtime,foreground,*thermal,proc,inflation,out);};
+    hooks.observe=[&]{observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);};
     hooks.is_eog=[vocab](int32_t token){return llama_vocab_is_eog(vocab,token);};
     hooks.event=[&](const AgentEvent & e){out.Emit("agent_event",e.monotonic_us/1000.0,
         {{"stage",int(e.stage)},{"kind",int(e.kind)},{"call_id",e.call_id}});};
-    hooks.tool_wait=[&](double ms){const auto start=MonotonicMs();do{observe_resources(runtime,foreground,*thermal,proc,inflation,out);
+    hooks.tool_wait=[&](double ms){const auto start=MonotonicMs();do{observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);
         const auto remaining=ms-(MonotonicMs()-start);if(remaining<=0)break;
         std::this_thread::sleep_for(std::chrono::duration<double,std::milli>(std::min(policy.epoch_ms,remaining)));
     }while(true);};
@@ -206,12 +222,28 @@ void run_generation(const CliConfig & c,const Profile & profile,const std::vecto
         {"stop_reason",result.stop_reason},{"token_ids",std::move(token_ids)},{"text",Utf8Display(text)},
         {"output_bytes_hex",bytes_hex},{"wall_ms",MonotonicMs()-start},{"ledger_peak_bytes",double(memory->peak())}});
 }
-std::vector<uint16_t> equivalence_pass(const CliConfig & c,const std::vector<llama_token> & tokens,unsigned split,TelemetryEmitter & out) {
+struct EquivalenceData {
+    std::shared_ptr<void> host_charge; // destroyed after the returned CPU vectors
+    std::vector<uint16_t> words;std::vector<float> probe_logits;
+};
+EquivalenceData equivalence_pass(const CliConfig & c,const std::vector<llama_token> & tokens,unsigned split,TelemetryEmitter & out) {
     auto policy=c.Effective(c.ablation);auto memory=ledger(policy);
-    auto pair=Sm8850DeviceFactory(options(c,policy,&out),memory).CreatePair();
+    auto pair=create_pair(c,policy,memory,&out);
     auto master=memory->Reserve("equiv.master",PhysicalMemoryLedger::KVBytes(c.capacity));if(!master)throw std::runtime_error("equivalence master admission");
     struct Release {std::shared_ptr<PhysicalMemoryLedger> m;MemoryLease l;~Release(){m->Release(l,true);}} release{memory,*master};
-    KvManager kv(c.capacity,4096,memory);HtpOwner owner(std::move(pair.htp),kv);std::vector<uint16_t> values;
+    std::optional<MemoryLease> hidden;
+    struct HiddenRelease {std::shared_ptr<PhysicalMemoryLedger> ledger;std::optional<MemoryLease> & lease;~HiddenRelease(){if(lease)ledger->Release(*lease,true);}} hidden_release{memory,hidden};
+    EquivalenceData values;const auto word_count=tokens.size()*4*24*4096;
+    auto output_charge=memory->Reserve("equiv.output",word_count*sizeof(uint16_t)+4*MiB);
+    if(!output_charge)throw std::runtime_error("E1 retained comparison output admission");
+    values.host_charge=std::shared_ptr<void>(new MemoryLease(*output_charge),[memory](void * p){auto * lease=static_cast<MemoryLease *>(p);memory->Release(*lease,true);delete lease;});
+    values.words.reserve(word_count);
+    KvManager kv(c.capacity,4096,memory,64,domain(c));HtpOwner owner(std::move(pair.htp),kv);
+    HiddenStatePool pool;std::unique_ptr<AdrenoWorker> secondary;
+    if(c.e1_recovery_lane=="secondary"){
+        hidden=memory->Reserve("equiv.hidden",64*MiB);if(!hidden)throw std::runtime_error("E1 hidden pool admission");
+        secondary=std::make_unique<AdrenoWorker>(std::move(pair.gpu),owner,pool,8,policy);
+    }
     uint64_t id=0;
     for(unsigned pos=0;pos<tokens.size();++pos){
         GraphRequest request;request.id=++id;request.begin=pos;request.end=pos+1;request.r_end=split?split:4;request.tokens={tokens[pos]};request.device_generation=owner.generation();ConfigureGraph(request,policy);
@@ -220,38 +252,136 @@ std::vector<uint16_t> equivalence_pass(const CliConfig & c,const std::vector<lla
         if(split){
             request.id=++id;request.recovery=true;request.tokens.clear();request.hidden=result.hidden;request.r_begin=split;request.r_end=4;request.skip_tok_embd=true;request.skip_lm_head=true;
             const auto boundary=kv.AcquireSnapshot().slots[pos][split-1];
-            result=owner.Submit(kv.PrepareRecovery(request,{{pos,split,boundary.version,boundary.epoch}})).get();
-            if(result.status!=BackendStatus::OK||owner.Commit(result).get()!=CommitStatus::Committed)throw std::runtime_error("E1 sliced recovery failure");
+            auto prepared=kv.PrepareRecovery(request,{{pos,split,boundary.version,boundary.epoch}});
+            if(secondary){
+                const auto lease=pool.Reserve(kv.AcquireSnapshot().prefix_epoch);if(!lease)throw std::runtime_error("E1 secondary checkpoint admission");
+                pool.Write(*lease,request.hidden);auto completion=secondary->Submit(std::move(prepared),*lease).get();
+                if(completion.commit!=CommitStatus::Committed)throw std::runtime_error("E1 secondary commit failure");
+                result=std::move(completion.staged);
+            }else {
+                result=owner.Submit(std::move(prepared)).get();
+                if(result.status!=BackendStatus::OK||owner.Commit(result).get()!=CommitStatus::Committed)throw std::runtime_error("E1 sliced recovery failure");
+            }
         }
         for(unsigned round=1;round<=4;++round){const auto payload=kv.ReadSlice(pos,round);
-            values.insert(values.end(),payload.begin(),payload.end());
+            values.words.insert(values.words.end(),payload.begin(),payload.end());
             for(unsigned layer=0;layer<24;++layer){std::vector<uint16_t> words(payload.begin()+layer*4096,payload.begin()+(layer+1)*4096);const auto h=hash_words(words);
                 out.Emit("e1_layer",MonotonicMs(),{{"split",int(split)},{"position",int(pos)},{"round",int(round)},{"layer",int(layer)},{"fp16_hash",std::to_string(h)}});
             }
         }
     }
+    // A fresh R4 token reads the repaired prefix through the same canonical KV
+    // import path, checking the output-head consequence as well as stored words.
+    if(tokens.size()<c.capacity){
+        GraphRequest probe;probe.id=++id;probe.begin=unsigned(tokens.size());probe.end=probe.begin+1;
+        probe.tokens={tokens.back()};probe.device_generation=owner.generation();ConfigureGraph(probe,policy);
+        auto result=owner.Submit(kv.Prepare(probe)).get();
+        if(result.status!=BackendStatus::OK||result.logits.empty()||owner.Commit(result).get()!=CommitStatus::Committed)throw std::runtime_error("E1 repaired-prefix R4 probe failed");
+        if(result.logits.size()*sizeof(float)>4*MiB)throw std::runtime_error("E1 probe exceeds retained logits envelope");
+        values.probe_logits=std::move(result.logits);
+    }
     return values;
+}
+void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter & out) {
+    const auto candidate=c.Effective(c.ablation);auto reference=candidate;
+    reference.htp_full=true;reference.fixed_output_depth=4;reference.adaptive_depth=false;reference.hetero_repair=false;
+    reference.token_safety_guard=false;reference.profile_only=false;reference.Validate();
+    const auto dataset=LoadAccuracyDataset(c.dataset_file,c.max_examples);AccuracyMetrics aggregate;
+    out.Emit("accuracy_config",MonotonicMs(),{{"dataset",c.dataset_file},{"examples",int(dataset.size())},
+        {"reference_domain",ReferenceDomainName(domain(c))},{"reference_policy",reference.ToJson()},{"candidate_policy",candidate.ToJson()},
+        {"tokenization","separate_prompt_completion_special_only_prompt"},{"teacher_forced",true},{"task_accuracy_claimed",false}});
+    for(const auto & row:dataset){
+        const auto prompt=tokenize_text(c,row.prompt),completion=tokenize_text(c,row.completion,false);
+        if(prompt.size()+completion.size()-1>c.capacity)throw std::invalid_argument("accuracy example exceeds KV capacity: "+row.id);
+        auto memory=ledger(candidate);std::vector<std::vector<float>> reference_logits;std::vector<MemoryLease> leases;
+        struct Release {std::shared_ptr<PhysicalMemoryLedger> memory;std::vector<MemoryLease> & leases;~Release(){for(auto l:leases)memory->Release(l,true);}} release{memory,leases};
+        AccuracyMetrics example;
+        auto pass=[&](const PolicyConfig & policy,bool baseline){
+            auto thermal=thermal_monitor(c);auto pair=create_pair(c,policy,memory,&out,thermal);
+            RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;
+            config.physical_memory=memory;config.capture_device_snapshots=true;config.telemetry=&out;
+            HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
+            HtpInflationTracker inflation(profile);ForegroundFrameProbe foreground(c.probe_timeout_ms);ProcMemReader proc;
+            AgentEvent event;event.session_id="accuracy-"+row.id;event.turn_id=1;event.revision=1;
+            event.monotonic_us=uint64_t(MonotonicMs()*1000);event.stage=AgentStage::TOOL_CALL;event.kind=AgentEventKind::StartRequest;
+            if(runtime.SubmitAgentEvent(event)!=EventDisposition::Accepted)throw std::runtime_error("accuracy start rejected");
+            auto advance=[&](int32_t token){
+                observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);
+                auto step=runtime.AdvanceStep(token,{});
+                if(step.status==StepStatus::Blocked){ReadContract read;read.end=runtime.snapshot().length;read.round=4;read.prefix_epoch=runtime.snapshot().prefix_epoch;
+                    if(runtime.EnsureRead(read,policy.strict_escalation_ms).action!=BarrierAction::Pass)throw std::runtime_error("accuracy Strict catch-up failed");
+                    step=runtime.AdvanceStep(token,{});
+                }
+                if(step.status!=StepStatus::Produced||step.result.logits.empty())throw std::runtime_error("accuracy model step failed");
+                return step;
+            };
+            StepOutput last;for(auto token:prompt)last=advance(token);
+            for(size_t pos=0;pos<completion.size();++pos){
+                if(baseline){
+                    auto lease=memory->Reserve("accuracy.logits."+std::to_string(pos),last.result.logits.size()*sizeof(float));
+                    if(!lease)throw std::runtime_error("accuracy reference logits memory admission");
+                    leases.push_back(*lease);reference_logits.push_back(std::move(last.result.logits));
+                }else{
+                    const auto metrics=aggregate.Add(reference_logits.at(pos),last.result.logits,completion[pos]);
+                    example.Add(reference_logits.at(pos),last.result.logits,completion[pos]);
+                    auto fields=metrics.object();fields["id"]=row.id;fields["continuation_position"]=int(pos);
+                    fields["output_depth"]=int(last.result.request.r_end);fields["kv_commit_seq"]=double(last.commit_seq);
+                    out.Emit("accuracy_token",MonotonicMs(),std::move(fields));
+                }
+                if(pos+1<completion.size())last=advance(completion[pos]);
+            }
+        };
+        pass(reference,true);pass(candidate,false);
+        auto summary=example.Summary().object();summary["id"]=row.id;summary["prompt_tokens"]=int(prompt.size());
+        summary["completion_tokens"]=int(completion.size());summary["acceptance_signed"]=false;
+        out.Emit("accuracy_example",MonotonicMs(),std::move(summary));
+    }
+    auto summary=aggregate.Summary().object();summary["examples"]=int(dataset.size());summary["reference_domain"]=ReferenceDomainName(domain(c));
+    summary["acceptance_signed"]=false;summary["simulation"]=false;summary["task_accuracy_claimed"]=false;
+    out.Emit("accuracy_summary",MonotonicMs(),std::move(summary));
 }
 }
 int main(int argc,char ** argv) {
     try{
-        const auto c=ParseCli(CommandLineUtf8(argc,argv),CliTarget::Android);
-        if(c.help){std::cout<<CliHelp(CliTarget::Android);return 0;}
-#ifndef __ANDROID__
+        #ifdef HETEROLOOP_CUDA_CLI
+        constexpr auto target=CliTarget::Cuda;
+#else
+        constexpr auto target=CliTarget::Android;
+#endif
+        const auto c=ParseCli(CommandLineUtf8(argc,argv),target);
+        if(c.help){std::cout<<CliHelp(target);return 0;}
+        if(target==CliTarget::Cuda){
+            const auto * visible=std::getenv("CUDA_VISIBLE_DEVICES");
+            if(!visible||!*visible)throw std::invalid_argument("Set CUDA_VISIBLE_DEVICES explicitly before CUDA execution");
+        }
+#if !defined(__ANDROID__) && !defined(HETEROLOOP_CUDA_CLI)
         throw std::runtime_error("device CLI execution requires Android; use host CTests for local verification");
 #endif
-        const auto profile=Profile::Load(c.profile);const auto p=c.Effective(c.ablation);options(c,p).Validate();
-        const auto tokens=c.mode==DeviceMode::WeightAudit?std::vector<llama_token>{}:tokenize(c,c.prompt_file);
+        const auto profile=Profile::Load(c.profile);const auto p=c.Effective(c.ablation);validate_platform(c,p);
+        const auto tokens=(c.mode==DeviceMode::WeightAudit||c.mode==DeviceMode::Accuracy)?std::vector<llama_token>{}:tokenize(c,c.prompt_file);
         std::ofstream file;if(!c.output.empty()){file.open(std::filesystem::u8path(c.output));if(!file)throw std::runtime_error("cannot open output");}
         TelemetryEmitter out(c.output.empty()?std::cout:file);
         out.Emit("device_run",MonotonicMs(),{{"mode",DeviceModeName(c.mode)},{"experiment",c.experiment},{"ablation",c.experiment=="ablation"?Json(int(c.ablation)):Json()},
-            {"device","PLK110"},{"platform","SM8850/v81/Adreno840"},{"simulation",false},{"acceptance_signed",false},{"model",c.model},{"policy",p.ToJson()}});
+            {"device",c.target==CliTarget::Cuda?"CUDA GPU":"PLK110"},{"platform",c.target==CliTarget::Cuda?"CUDA/same-GPU logical lanes":"SM8850/v81/Adreno840"},{"reference_domain",ReferenceDomainName(domain(c))},{"heterogeneous_hardware",c.target!=CliTarget::Cuda},{"simulation",false},{"acceptance_signed",false},{"model",c.model},{"policy",p.ToJson()}});
         if(c.mode==DeviceMode::WeightAudit){out.Emit("weight_audit",MonotonicMs(),Sm8850DeviceFactory::AuditWeights().ToJson().object());return 0;}
         if(p.profile_only){out.Emit("policy_config",MonotonicMs(),p.ToJson().object());return 0;}
+        if(c.mode==DeviceMode::Accuracy){run_accuracy(c,profile,out);return 0;}
         if(c.mode==DeviceMode::Generate){run_generation(c,profile,tokens,out);return 0;}
         if(c.mode==DeviceMode::Baseline){run_baseline(c,profile,tokens,out);return 0;}
         if(c.mode==DeviceMode::Equivalence){const auto reference=equivalence_pass(c,tokens,0,out);bool equal=true;
-            for(unsigned split=1;split<4;++split){const bool match=reference==equivalence_pass(c,tokens,split,out);equal=equal&&match;out.Emit("e1_equivalence",MonotonicMs(),{{"split",int(split)},{"fp16_bitwise_equal",match},{"fp16_words_compared",double(reference.size())},{"acceptance_signed",false}});}return equal?0:2;
+            for(unsigned split=1;split<4;++split){
+                const auto candidate=equivalence_pass(c,tokens,split,out);const bool match=reference.words==candidate.words;
+                const bool probe=!reference.probe_logits.empty();bool logits_equal=true;Json maximum,rmse,top1;
+                if(probe){AccuracyMetrics comparison;const auto metrics=comparison.Add(reference.probe_logits,candidate.probe_logits,0);
+                    maximum=metrics.at("logit_max_abs");rmse=metrics.at("logit_rmse");top1=metrics.at("top1_agreement");
+                    logits_equal=std::memcmp(reference.probe_logits.data(),candidate.probe_logits.data(),reference.probe_logits.size()*sizeof(float))==0;
+                }
+                equal=equal&&match&&logits_equal;
+                out.Emit("e1_equivalence",MonotonicMs(),{{"split",int(split)},{"recovery_lane",c.e1_recovery_lane},
+                    {"fp16_bitwise_equal",match},{"fp16_words_compared",double(reference.words.size())},
+                    {"probe_checked",probe},{"fp32_logits_bitwise_equal",probe?Json(logits_equal):Json()},
+                    {"probe_logit_max_abs",maximum},{"probe_logit_rmse",rmse},{"probe_top1_equal",top1},{"acceptance_signed",false}});
+            }return equal?0:2;
         }
         if(c.mode==DeviceMode::Matrix){for(unsigned arm=0;arm<6;++arm){auto arm_policy=c.Effective(arm);
             out.Emit("matrix_arm",MonotonicMs(),{{"ablation",int(arm)},{"foreground_source",c.foreground_socket}});run_runtime(c,profile,tokens,arm_policy,c.tool_window_ms<0?400:c.tool_window_ms,out);}}

@@ -1,14 +1,18 @@
 #pragma once
 #include "runtime/policy.h"
 namespace heteroloop {
-enum class CliTarget { Replay, Android };
-enum class DeviceMode { Unit, Equivalence, QoS, ToolWait, Matrix, WeightAudit, Generate, Baseline };
+enum class CliTarget { Replay, Android, Cuda };
+enum class DeviceMode { Unit, Equivalence, QoS, ToolWait, Matrix, WeightAudit, Generate, Baseline, Accuracy };
 struct CliConfig {
+    CliTarget target=CliTarget::Replay;
     std::string profile="profiles/plk110_sm8850_ouro14_q4.json",trace="B",load="Idle",output;
     std::string model,prompt_file,foreground_socket,cl_cache=".cl_cache";
     std::string tool_result_file;
     unsigned max_new_tokens=32;
     unsigned warmup_tokens=2,measure_tokens=8;
+    unsigned cuda_device=0,cuda_vram_floor_mib=512,max_examples=128;
+    std::string dataset_file;
+    std::string e1_recovery_lane="primary";
     std::string baseline_order="reference_first";
     std::string experiment="ablation";
     bool ablation_explicit=false;

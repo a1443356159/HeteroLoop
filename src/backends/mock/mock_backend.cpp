@@ -4,14 +4,14 @@
 #include <chrono>
 
 namespace heteroloop {
-MockBackend::MockBackend(Profile p,bool gpu,std::shared_ptr<MockProbe> probe,unsigned w):profile_(std::move(p)),gpu_(gpu),probe_(std::move(probe)),width_(w) {}
+MockBackend::MockBackend(Profile p,bool gpu,std::shared_ptr<MockProbe> probe,unsigned w,ReferenceDomain domain,bool secondary_reference):ExecutionBackend(domain,!gpu||secondary_reference),profile_(std::move(p)),gpu_(gpu),probe_(std::move(probe)),width_(w) {}
 void MockBackend::BindOwner(std::thread::id id){if(owner_!=std::thread::id{}&&owner_!=id)throw std::logic_error("mock backend already bound");owner_=id;}
 void MockBackend::AssertOwner() const {if(owner_!=std::this_thread::get_id())throw std::logic_error("cross-thread backend invocation");}
 std::vector<float> MockBackend::MathHidden(int32_t t,unsigned p,unsigned d){return {float(t),float(p),float(d),float(t+int32_t(p)+int32_t(d))};}
 uint16_t MockBackend::MathKV(int32_t t,unsigned p,unsigned r,unsigned w){return uint16_t(0x3000+((uint32_t(t)*17+p*13+r*7+w)%1024));}
 StagedResult MockBackend::Execute(const GraphRequest & r) {
     AssertOwner();validate_graph(r,gpu_);
-    StagedResult x;x.request=r;x.numeric=gpu_?NumericClass::CROSS_BACKEND_FP16:NumericClass::HTP_REFERENCE;
+    StagedResult x;x.request=r;x.numeric=produces_reference()?NumericClass::REFERENCE:NumericClass::CROSS_BACKEND_FP16;x.reference_domain=reference_domain();
     if(r.device_generation!=generation_){x.status=BackendStatus::STALE_GENERATION;return x;}
     const unsigned active=++probe_->active;unsigned peak=probe_->max_active.load();
     while(active>peak&&!probe_->max_active.compare_exchange_weak(peak,active)){}

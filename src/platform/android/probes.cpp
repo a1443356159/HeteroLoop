@@ -8,6 +8,12 @@
 #include <cctype>
 #include <regex>
 #include <set>
+#if defined(_WIN32) && !defined(__ANDROID__)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #ifdef __ANDROID__
 #include <dlfcn.h>
 #endif
@@ -64,6 +70,15 @@ ProcMemSample ProcMemReader::Read() const {
     auto a=m.find("MemAvailable:");if(a!=m.end()){s.mem_known=true;s.mem_available=a->second;}
     s.smaps_known=p.count("Pss:")&&p.count("Rss:")&&p.count("Private_Dirty:");
     if(s.smaps_known){s.pss=p.at("Pss:");s.rss=p.at("Rss:");s.private_dirty=p.at("Private_Dirty:");}return s;
+}
+ProcMemSample ReadSystemMemory() {
+#if defined(_WIN32) && !defined(__ANDROID__)
+    MEMORYSTATUSEX status{};status.dwLength=sizeof(status);ProcMemSample s;
+    if(GlobalMemoryStatusEx(&status)){s.mem_known=true;s.mem_available=status.ullAvailPhys;}
+    return s;
+#else
+    return ProcMemReader{}.Read();
+#endif
 }
 std::vector<ThermalZoneConfig> ThermalZoneReader::Plk110Zones() {
     return {{"skin",34.5,35,36,43,1000},{"battery",38,39.5,40,40.5,1000},{"nsp",52,55,58,60,1000}};

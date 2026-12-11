@@ -14,8 +14,8 @@ import time
 ROOT=Path('/home/yuanyiyan/heteroloop_v1_build')
 GUARD=Path(__file__).with_name('plk110_bringup.py')
 FLAGS={'--ablation','--experiment','--config','--fixed-output-depth','--tool-window-ms',
-       '--max-new-tokens','--tool-result-file','--warmup-tokens','--measure-tokens','--baseline-order'}
-MODES={'unit','e1_equiv','e52_toolwait','e6_matrix','generate','baseline','weight_audit'}
+       '--max-new-tokens','--tool-result-file','--warmup-tokens','--measure-tokens','--baseline-order','--dataset-file','--max-examples','--e1-recovery-lane'}
+MODES={'unit','e1_equiv','e52_toolwait','e6_matrix','generate','baseline','weight_audit','accuracy'}
 
 def validate_manifest(value):
     if set(value)!={'schema_version','capacity','prompt_file','stages'} or value['schema_version']!=1 or value['capacity']!=512:
@@ -34,6 +34,7 @@ def validate_manifest(value):
             flags.add(flag)
             if flag=='--config' and not re.fullmatch(r'configs/[A-Za-z0-9_-]+\.json',arg):raise ValueError('Unsafe config path')
             if flag=='--tool-result-file' and not re.fullmatch(r'prompts/[A-Za-z0-9_-]+\.txt',arg):raise ValueError('Unsafe tool path')
+            if flag=='--dataset-file' and not re.fullmatch(r'prompts/[A-Za-z0-9_-]+\.jsonl',arg):raise ValueError('Unsafe dataset path')
     return value
 
 def check_events(events,mode):
@@ -55,6 +56,9 @@ def check_events(events,mode):
         comparison=[r for r in events if r['event']=='baseline_comparison']
         if len(rows)!=2 or len(comparison)!=1 or not comparison[0]['sampled_ids_equal']:raise ValueError('Baseline mismatch')
         if any(r['graph_ms']<=0 or r['measured_tokens']<=0 for r in rows):raise ValueError('Invalid baseline timing')
+    elif mode=='accuracy':
+        rows=[r for r in events if r['event']=='accuracy_summary']
+        if len(rows)!=1 or rows[0]['scored_tokens']<=0 or not rows[0]['teacher_forced']:raise ValueError('No real accuracy scores')
     elif mode=='generate':
         if not any(r['event']=='generation_summary' and r['generated_tokens']>0 and not r['fixed_history'] for r in events):raise ValueError('No generation')
     elif mode not in ('weight_audit',):

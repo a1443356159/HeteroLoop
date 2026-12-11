@@ -8,7 +8,8 @@
     "-Werror"
   ],
   "graph_cache_toggle": "compiled cached and transient request paths; execution not validated",
-  "translation_units": 10,
+  "translation_units": 12,
+  "cuda_path_checks": "CUDA factory and shared CUDA CLI syntax only; no nvcc/link/GPU run",
   "android_syscalls": "2 Android-only branches syntax-checked (Windows uses explicit POSIX declaration fixtures); no NDK ABI/link/run",
   "additional_android_branch_checks": 2,
   "opencl_import": "FP16 KHR extension compiled against API/private-type syntax fixture; NDK/backend link pending",

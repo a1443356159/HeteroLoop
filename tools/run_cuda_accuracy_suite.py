@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Guarded CUDA validation on the authorized, isolated flint-1058 GPU."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import subprocess
+import time
+
+ROOT=Path('/home/yuanyiyan/heteroloop_cuda_accuracy')
+GPU='GPU-5230ed6b-99d1-5f7f-b746-707c95ab50ce'
+MODEL_SHA='00eecef2dab71d8363fd627bd56dd34d61142eab94f233b45e5a054a2b52ed3a'
+
+def digest(path):
+    h=hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda:stream.read(8*1024*1024),b''):h.update(block)
+    return h.hexdigest()
+
+def gpu_state():
+    fields='uuid,name,driver_version,temperature.gpu,memory.used,memory.total,utilization.gpu'
+    raw=subprocess.check_output(['nvidia-smi','--id='+GPU,'--query-gpu='+fields,'--format=csv,noheader,nounits'],text=True,timeout=15).strip()
+    uuid,name,driver,temp,used,total,util=[s.strip() for s in raw.split(',')]
+    if uuid!=GPU or '4090' not in name:raise RuntimeError('Unexpected CUDA target')
+    return dict(uuid=uuid,name=name,driver=driver,temperature_c=float(temp),used_mib=int(used),total_mib=int(total),utilization=int(util),timestamp=time.time())
+
+def verify_events(rows,mode):
+    if not any(r['event']=='device_run' and r['reference_domain']=='cuda' and not r['heterogeneous_hardware'] and r['simulation'] is False for r in rows):raise RuntimeError('Missing real CUDA identity')
+    admission=[r for r in rows if r['event']=='cuda_admission']
+    if not admission or not all(r['allowed'] for r in admission):raise RuntimeError('CUDA graph admission failed/missing')
+    if mode=='e1_equiv':
+        equivalent=[r for r in rows if r['event']=='e1_equivalence']
+        if len(equivalent)!=3 or not all(r['fp16_bitwise_equal'] and r['probe_checked'] and r['fp32_logits_bitwise_equal'] for r in equivalent):raise RuntimeError('CUDA E1 KV/logits mismatch')
+    elif mode=='accuracy':
+        summaries=[r for r in rows if r['event']=='accuracy_summary']
+        if len(summaries)!=1 or summaries[0]['scored_tokens']<=0:raise RuntimeError('No accuracy scores')
+    elif mode=='baseline':
+        summaries=[r for r in rows if r['event']=='baseline_comparison']
+        if len(summaries)!=1 or not summaries[0]['sampled_ids_equal']:raise RuntimeError('Baseline output mismatch')
+    elif mode=='generate':
+        if not any(r['event']=='generation_summary' and r['generated_tokens']>0 for r in rows):raise RuntimeError('No generated tokens')
+    elif not any(r['event']=='device_summary' and r['strict_pass'] for r in rows):raise RuntimeError('Strict did not pass')
+
+def main():
+    import fcntl
+    parser=argparse.ArgumentParser();parser.add_argument('--label',required=True);parser.add_argument('--build-label',required=True)
+    args=parser.parse_args()
+    if socket.gethostname()!='flint-1058' or Path.cwd().resolve()!=ROOT:raise RuntimeError('Wrong host/root')
+    if any(not re.fullmatch('[a-z0-9][a-z0-9_-]{0,50}',v) for v in (args.label,args.build_label)):raise ValueError('Unsafe identity')
+    output=ROOT/'results'/args.label
+    if output.exists():raise FileExistsError('Never overwrite evidence')
+    build_record=json.loads((ROOT/'results'/args.build_label/'build.json').read_text())
+    binary=ROOT/'build/cuda-accuracy/heteroloop_cuda_cli';model=ROOT/'models/ouro-q4.gguf'
+    if build_record['status']!='pass' or digest(binary)!=build_record['binary_sha256'] or digest(model)!=MODEL_SHA:raise RuntimeError('Build/model identity mismatch')
+    env=os.environ.copy();prefix=ROOT/'toolchain/env'
+    env.update(CUDA_VISIBLE_DEVICES=GPU,PYTHONDONTWRITEBYTECODE='1',TMPDIR=str(ROOT/'tmp'),XDG_CACHE_HOME=str(ROOT/'cache'),
+        LD_LIBRARY_PATH=':'.join(map(str,[binary.parent/'bin',prefix/'lib',prefix/'targets/x86_64-linux/lib'])))
+    common=[str(binary),'--model',str(model),'--capacity','512','--prompt-file','prompts/smoke.txt']
+    cases=[
+        ('e1-primary','e1_equiv',['--ablation','B0','--config','configs/demo_b0.json','--e1-recovery-lane','primary']),
+        ('e1-secondary','e1_equiv',['--ablation','B0','--config','configs/demo_b0.json','--e1-recovery-lane','secondary']),
+        ('accuracy-r4','accuracy',['--experiment','custom','--config','configs/cuda_accuracy_r4.json','--dataset-file','prompts/accuracy_smoke.jsonl','--max-examples','3']),
+        ('accuracy-r2','accuracy',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json','--dataset-file','prompts/accuracy_smoke.jsonl','--max-examples','3']),
+        ('toolwait-secondary','e52_toolwait',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json','--tool-window-ms','400']),
+        ('baseline-reference-first','baseline',['--ablation','B0','--config','configs/demo_b0.json','--warmup-tokens','2','--measure-tokens','8','--baseline-order','reference_first']),
+        ('baseline-runtime-first','baseline',['--ablation','B0','--config','configs/demo_b0.json','--warmup-tokens','2','--measure-tokens','8','--baseline-order','runtime_first']),
+        ('generate-r4','generate',['--ablation','B0','--config','configs/demo_b0.json','--max-new-tokens','8'])]
+    inputs=[binary,model,*sorted((binary.parent/'bin').glob('lib*.so*')),*sorted((ROOT/'configs').glob('*.json')),*sorted((ROOT/'profiles').glob('*.json')),*sorted((ROOT/'prompts').glob('*'))]
+    hashes={str(p.relative_to(ROOT)):digest(p) for p in inputs if p.is_file()}
+    result={'source_commit':build_record['source_commit'],'model_sha256':MODEL_SHA,'gpu_uuid':GPU,'status':'running','runs':[],'input_sha256':hashes,'acceptance_signed':False}
+    signal.signal(signal.SIGTERM,lambda *_:(_ for _ in ()).throw(KeyboardInterrupt()))
+    with (ROOT/'source-build.lock').open('a+') as source_lock,(ROOT/('device-'+GPU+'.lock')).open('a+') as lock:
+        fcntl.flock(source_lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);output.mkdir()
+        lock.write(json.dumps({'pid':os.getpid(),'label':args.label}));lock.flush()
+        try:
+            for name,mode,extra in cases:
+                for _ in range(60):
+                    state=gpu_state()
+                    if state['used_mib']<=64 and state['utilization']==0 and state['temperature_c']<=55:break
+                    time.sleep(2)
+                else:raise RuntimeError('Selected GPU is busy/hot; no foreign processes are terminated')
+                run=output/name;run.mkdir();command=common+['--mode',mode,'--output',str(run/'events.jsonl')]+extra
+                record={'name':name,'mode':mode,'command':command,'gpu_start':state};started=time.monotonic();peak=state['temperature_c']
+                print('CUDA_RUN',name,flush=True)
+                with (run/'console.log').open('w') as console:
+                    process=subprocess.Popen(command,cwd=ROOT,env=env,stdout=console,stderr=subprocess.STDOUT)
+                    try:
+                        while process.poll() is None:
+                            time.sleep(2);state=gpu_state();peak=max(peak,state['temperature_c'])
+                            with (run/'gpu.jsonl').open('a') as log:log.write(json.dumps(state)+'\n')
+                            if state['temperature_c']>75 or time.monotonic()-started>1800:raise RuntimeError('Owned CUDA run thermal/timeout stop')
+                    finally:
+                        if process.poll() is None:
+                            process.terminate()
+                            try:process.wait(timeout=15)
+                            except subprocess.TimeoutExpired:process.kill();process.wait(timeout=15)
+                        record.update(returncode=process.returncode,wall_seconds=time.monotonic()-started,gpu_peak_c=peak)
+                        (run/'exit.json').write_text(json.dumps(record,indent=2))
+                if process.returncode:raise RuntimeError('CUDA CLI failed: '+name)
+                rows=[json.loads(line) for line in (run/'events.jsonl').read_text().splitlines() if line.strip()]
+                verify_events(rows,mode)
+                if name=='accuracy-r4':
+                    summary=next(r for r in rows if r['event']=='accuracy_summary')
+                    if summary['logit_max_abs']!=0 or summary['top1_agreement']!=1:raise RuntimeError('Full R4 self-reference mismatch')
+                if name=='toolwait-secondary':
+                    if not any(r['event']=='cuda_admission' and r['role']=='recovery' for r in rows):raise RuntimeError('No actual secondary repair')
+                    record['secondary_commits']=sum(r['event']=='recovery_complete' and r.get('lane')=='secondary' for r in rows)
+                record['summaries']=[r for r in rows if r['event'] in ('e1_equivalence','accuracy_summary','device_summary','baseline_summary','baseline_comparison','generation_summary','tool_wait')]
+                result['runs'].append(record);(output/'suite.json').write_text(json.dumps(result,indent=2));print('CUDA_PASS',name,flush=True)
+            if any(digest(ROOT/name)!=sha for name,sha in hashes.items()):raise RuntimeError('Experiment input changed during suite')
+            result['status']='pass'
+        except BaseException as error:
+            result.update(status='failed',error=str(error));raise
+        finally:
+            try:result['gpu_end']=gpu_state()
+            finally:
+                lock.seek(0);lock.truncate();fcntl.flock(lock,fcntl.LOCK_UN)
+                (output/'suite.json').write_text(json.dumps(result,indent=2))
+    print(json.dumps(result),flush=True)
+
+if __name__=='__main__':main()

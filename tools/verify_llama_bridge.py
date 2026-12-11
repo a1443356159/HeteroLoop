@@ -36,11 +36,13 @@ with tempfile.TemporaryDirectory(prefix="bridge-check-", dir=root / "build") as 
     for source in [fixture / "src/llama-heteroloop.cpp", fixture / "src/models/heteroloop-ouro.cpp",
                    root / "src/backends/llama_cpp/device_backend.cpp",
                    root / "src/platform/sm8850/device_factory.cpp",
+                   root / "src/platform/cuda/device_factory.cpp",
                    root / "src/platform/sm8850/dmabuf_heap_transport.cpp",
                    root / "src/platform/sm8850/asymmetric_transfer_driver.cpp",
                    root / "src/platform/android/probes.cpp", root / "src/runtime/cli_config.cpp",
                    root / "tools/heteroloop_android_cli.cpp", root / "tests/compile_opencl_contract.cpp"]:
-        subprocess.run(common + ["-DHETEROLOOP_LLAMA=1", "-DHETEROLOOP_SM8850_BACKENDS=1", str(source)], check=True)
+        subprocess.run(common + ["-DHETEROLOOP_LLAMA=1", "-DHETEROLOOP_SM8850_BACKENDS=1", "-DHETEROLOOP_CUDA_BACKEND=1", str(source)], check=True)
+    subprocess.run(common + ["-DHETEROLOOP_LLAMA=1", "-DHETEROLOOP_CUDA_CLI=1", str(root / "tools/heteroloop_android_cli.cpp")], check=True)
     # Compile Android-only syscall branches without running them. On Windows,
     # explicit declaration fixtures are used; this is not an NDK ABI/link test.
     android_common = common + ["-D__ANDROID__=1", "-DHETEROLOOP_LLAMA=1"]
@@ -59,7 +61,8 @@ with tempfile.TemporaryDirectory(prefix="bridge-check-", dir=root / "build") as 
 result = {"status": "PASS", "mode": "host compile-only; no model/device execution",
           "warning_flags": ["-Wall", "-Wextra", "-Wpedantic", "-Werror"],
           "graph_cache_toggle": "compiled cached and transient request paths; execution not validated",
-          "translation_units": 10,
+          "translation_units": 12,
+          "cuda_path_checks": "CUDA factory and shared CUDA CLI syntax only; no nvcc/link/GPU run",
           "android_syscalls": "2 Android-only branches syntax-checked (Windows uses explicit POSIX declaration fixtures); no NDK ABI/link/run",
           "additional_android_branch_checks": 2,
           "opencl_import": "FP16 KHR extension compiled against API/private-type syntax fixture; NDK/backend link pending",
@@ -67,4 +70,4 @@ result = {"status": "PASS", "mode": "host compile-only; no model/device executio
           "reference_files_sha256": hashes}
 (root / "build/llama_bridge_verification.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
 (root / "docs/LLAMA_BRIDGE_VERIFICATION.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-print("Patch applies; 10 translation units (including SM8850 factory, DMA fallback, Android CLI and OpenCL API fixture) compile: PASS")
+print("Patch applies; 12 translation-unit checks (including Android/CUDA factories and both shared CLI branches) compile: PASS")

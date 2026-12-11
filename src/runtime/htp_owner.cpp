@@ -5,6 +5,7 @@ namespace heteroloop {
 namespace { std::atomic<bool> process_owner_active{false};std::atomic<uint64_t> process_generation{0}; }
 HtpOwner::HtpOwner(std::unique_ptr<ExecutionBackend> b,KvManager & s,size_t capacity) : backend_(std::move(b)),store_(s),capacity_(capacity) {
     if(!backend_ || !capacity) throw std::invalid_argument("HTP owner configuration");
+    if(!backend_->produces_reference()||backend_->reference_domain()!=store_.reference_domain())throw std::invalid_argument("foreground owner reference domain mismatch");
     bool expected=false;
     if(!process_owner_active.compare_exchange_strong(expected,true))throw std::logic_error("only one HTP submission owner is permitted per process");
     generation_.store(++process_generation,std::memory_order_release);

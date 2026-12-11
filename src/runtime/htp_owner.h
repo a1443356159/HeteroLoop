@@ -24,6 +24,7 @@ public:
     std::future<bool> Reset();
     OwnerStats Stats() const;
     uint64_t generation() const { return generation_.load(std::memory_order_acquire); }
+    ReferenceDomain reference_domain() const {return store_.reference_domain();}
     std::thread::id thread_id() const { return thread_.get_id(); }
 private:
     void Run();

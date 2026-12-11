@@ -12,7 +12,7 @@ struct LlamaCppHooks {
 };
 class LlamaCppAdapter final : public ExecutionBackend {
 public:
-    explicit LlamaCppAdapter(LlamaCppHooks,bool gpu=false);
+    explicit LlamaCppAdapter(LlamaCppHooks,bool gpu=false,ReferenceDomain domain=ReferenceDomain::HEXAGON,bool secondary_reference=false);
 protected:
     void BindOwner(std::thread::id) override;
     StagedResult Execute(const GraphRequest &) override;

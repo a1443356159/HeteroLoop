@@ -10,7 +10,10 @@ class AdrenoWorker;
 class DeviceAdmission;
 class ExecutionBackend {
 public:
+    explicit ExecutionBackend(ReferenceDomain domain=ReferenceDomain::HEXAGON,bool native_reference=true):domain_(domain),native_reference_(native_reference){}
     virtual ~ExecutionBackend() = default;
+    ReferenceDomain reference_domain() const {return domain_;}
+    bool produces_reference() const {return native_reference_;}
     void ConfigureAdmission(std::shared_ptr<DeviceAdmission> admission,std::string backend) {
         if(!admission||admission_)throw std::logic_error("device admission is mandatory and can only be configured once");
         admission_=std::move(admission);admission_backend_=std::move(backend);
@@ -28,7 +31,11 @@ protected:
     friend class HtpOwner;
     friend class AdrenoWorker;
 private:
+    ReferenceDomain domain_;bool native_reference_;
     std::shared_ptr<DeviceAdmission> admission_;
     std::string admission_backend_;
 };
+// Legacy field names describe submission roles: primary/reference and secondary
+// recovery. CUDA maps both roles to one physical GPU, with separate handles/KV.
+struct DeviceBackendPair {std::unique_ptr<ExecutionBackend> htp,gpu;};
 } // namespace heteroloop

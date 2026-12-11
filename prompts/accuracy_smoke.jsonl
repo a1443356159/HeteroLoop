@@ -1,0 +1,3 @@
+{"id":"greeting","prompt":"Hello world","completion":"!"}
+{"id":"arithmetic","prompt":"2 + 2 =","completion":" 4"}
+{"id":"geography","prompt":"The capital of France is","completion":" Paris."}

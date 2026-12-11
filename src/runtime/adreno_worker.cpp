@@ -6,6 +6,7 @@ namespace heteroloop {
 AdrenoWorker::AdrenoWorker(std::unique_ptr<ExecutionBackend> b,HtpOwner & h,HiddenStatePool & p,size_t c,PolicyConfig policy):backend_(std::move(b)),owner_(h),pool_(p),capacity_(c),policy_(std::move(policy)) {
     policy_.Validate();
     if(!backend_||!c)throw std::invalid_argument("GPU worker configuration");
+    if(backend_->reference_domain()!=owner_.reference_domain())throw std::invalid_argument("repair lane reference domain mismatch");
     auto started=startup_.get_future();
     thread_=std::thread([this]{Run();});
     try{started.get();}catch(...){thread_.join();throw;}

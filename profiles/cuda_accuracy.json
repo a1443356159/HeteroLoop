@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "model": {"name": "Ouro-1.4B", "weights": "Q4_0", "physical_layers": 24, "loop_count": 4, "block_count": 96, "kv": "FP16"},
+  "device": {"name": "CUDA accuracy harness", "topology": "two logical lanes on one GPU"},
+  "metadata": {
+    "measurement_status": "unmeasured_placeholder_costs",
+    "measurement_scope": "Normalized scheduler inputs only; these numbers are not GPU measurements. Accuracy policy and runtime scheduling are real. Calibrate a separate profile before interpreting scheduler timing or performance."
+  },
+  "measurements_ms": {
+    "htp_round_L512": 1, "htp_round_L2048": 1,
+    "gpu_B1_per_token_L512": 1, "gpu_B2_per_token_L512": 0.75, "gpu_B4_per_token_L512": 0.5,
+    "gpu_B1_per_token_L2048": 1, "gpu_B2_per_token_L2048": 0.75, "gpu_B4_per_token_L2048": 0.5,
+    "staging_small_mid": 0.1
+  }
+}

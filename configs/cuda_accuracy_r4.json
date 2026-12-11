@@ -1,0 +1,8 @@
+{
+  "adaptive_depth": false,
+  "htp_full": true,
+  "fixed_output_depth": 4,
+  "hetero_repair": false,
+  "token_safety_guard": false,
+  "graph_cache_enabled": true
+}

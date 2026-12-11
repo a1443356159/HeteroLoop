@@ -16,14 +16,16 @@ RuntimeConfig HeteroLoopRuntime::Normalize(RuntimeConfig c) {
     c.policy.allow_b8=c.policy.allow_b8||c.allow_b8;c.policy.Validate();c.flags=c.policy.Flags();c.allow_b8=c.policy.allow_b8;return c;
 }
 HeteroLoopRuntime::HeteroLoopRuntime(Profile p,std::unique_ptr<ExecutionBackend> htp,std::unique_ptr<ExecutionBackend> gpu,RuntimeConfig config)
-    :profile_(p),config_(Normalize(config)),coordinator_thread_(std::this_thread::get_id()),memory_(config.physical_memory?config.physical_memory:std::make_shared<PhysicalMemoryLedger>(config.mem_available,4*1024*MiB,uint64_t(config_.policy.mem_floor_mib)*MiB)),coordinator_(p,config_.policy) {
+    :profile_(p),config_(Normalize(config)),coordinator_thread_(std::this_thread::get_id()),memory_(config.physical_memory?config.physical_memory:std::make_shared<PhysicalMemoryLedger>(config.mem_available,4*1024*MiB,uint64_t(config_.policy.mem_floor_mib)*MiB)),coordinator_(p,config_.policy,gpu&&gpu->produces_reference()) {
     try {
+        if(!htp||!gpu||htp->reference_domain()!=gpu->reference_domain())throw std::invalid_argument("paired backend reference domain mismatch");
+        if(config_.telemetry)config_.telemetry->Emit("runtime_contract",0,{{"reference_domain",ReferenceDomainName(htp->reference_domain())},{"secondary_reference",gpu->produces_reference()}});
         if(config_.telemetry)config_.telemetry->Emit("policy_config",0,config_.policy.ToJson().object());
         const auto kv_bytes=uint64_t(config.capacity)*config.words_per_layer*24*4*2;
         for(const auto & entry:{std::pair<std::string,uint64_t>{"kv.master",kv_bytes},{"hidden.pool",config.hidden_pool_bytes}}) {
             auto lease=memory_->Reserve(entry.first,entry.second);if(!lease)throw std::runtime_error("RESOURCE_EXHAUSTED");resident_.push_back(*lease);
         }
-        kv_=std::make_unique<KvManager>(config.capacity,config.words_per_layer,config.capture_device_snapshots?memory_:nullptr);
+        kv_=std::make_unique<KvManager>(config.capacity,config.words_per_layer,config.capture_device_snapshots?memory_:nullptr,64,htp->reference_domain());
         pool_=std::make_unique<HiddenStatePool>(config.hidden_pool_bytes);
         htp_=std::make_unique<HtpOwner>(std::move(htp),*kv_);
         gpu_=std::make_unique<AdrenoWorker>(std::move(gpu),*htp_,*pool_,8,config_.policy);
@@ -129,6 +131,7 @@ bool HeteroLoopRuntime::Repair(unsigned begin,unsigned end,bool strict) {
     (void)strict;auto r=RepairRequest(begin,end);
     auto result=htp_->Submit(PrepareRequest(std::move(r))).get();
     if(htp_->Commit(result).get()!=CommitStatus::Committed)return false;
+    if(config_.telemetry)config_.telemetry->Emit("recovery_complete",now_,{{"lane","primary"},{"begin",int(begin)},{"end",int(end)},{"strict_catchup",strict},{"reference_domain",ReferenceDomainName(kv_->reference_domain())}});
     const auto i=checkpoints_.find(begin);
     if(i!=checkpoints_.end()){pool_->Release(i->second.lease);checkpoints_.erase(i);}
     return true;
@@ -176,6 +179,7 @@ void HeteroLoopRuntime::PollCompletion(bool wait) {
             if(committed==CommitStatus::Committed){
                 const auto s=kv_->AcquireSnapshot();bool exact=true;
                 for(unsigned p=h.begin;p<h.end;++p)exact=exact&&strict_slot(s.slots[p][3]);
+                if(config_.telemetry)config_.telemetry->Emit("recovery_complete",now_,{{"lane","primary"},{"begin",int(h.begin)},{"end",int(h.end)},{"native_exact",exact},{"reference_domain",ReferenceDomainName(s.reference_domain)}});
                 coordinator_.debt.Advance(h.job,h.end,exact);
                 for(unsigned p=h.begin;p<h.end;++p){auto i=checkpoints_.find(p);if(i!=checkpoints_.end()){pool_->Release(i->second.lease);checkpoints_.erase(i);}}
             }else coordinator_.debt.Transition(h.job,cancelled_?DebtState::CANCELLED_REUSED:DebtState::READY_COALESCED);
@@ -187,7 +191,12 @@ void HeteroLoopRuntime::PollCompletion(bool wait) {
     auto completion=pending_->future.get();const auto id=pending_->job;
     const auto & jobs=coordinator_.debt.jobs();auto job=std::find_if(jobs.begin(),jobs.end(),[id](const RecoveryJob & j){return j.id==id;});
     if(job!=jobs.end()&&(job->state==DebtState::DISPATCHED_GPU||job->state==DebtState::DISPATCHED_HTP)) {
-        if(completion.commit==CommitStatus::Committed)coordinator_.debt.Advance(id,pending_->end,false);
+        if(completion.commit==CommitStatus::Committed){
+            const auto s=kv_->AcquireSnapshot();bool exact=true;
+            for(unsigned p=job->begin;p<pending_->end;++p)exact=exact&&strict_slot(s.slots[p][3]);
+            if(config_.telemetry)config_.telemetry->Emit("recovery_complete",now_,{{"lane","secondary"},{"begin",int(job->begin)},{"end",int(pending_->end)},{"native_exact",exact},{"reference_domain",ReferenceDomainName(s.reference_domain)}});
+            coordinator_.debt.Advance(id,pending_->end,exact);
+        }
         else coordinator_.debt.Transition(id,cancelled_?DebtState::CANCELLED_REUSED:DebtState::READY_COALESCED);
     }
     memory_->Release(pending_->memory,true);pending_.reset();

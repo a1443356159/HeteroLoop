@@ -24,7 +24,7 @@ BarrierDecision DemandDrivenCausalBarrier::Check(const Snapshot & s,const ReadCo
         if(c.mode==ReadMode::STRICT_RECOVERY)valid=valid&&(strict_slot(slot)||
             (policy_.allow_calibrated_gpu_strict&&c.low_risk_calibrated&&c.allow_cross_backend&&closed_slot(slot)));
         else if(c.mode==ReadMode::BOUNDED_APPROX) {
-            valid=valid&&(c.allow_cross_backend||slot.numeric==NumericClass::HTP_REFERENCE);
+            valid=valid&&(c.allow_cross_backend||slot.numeric==NumericClass::REFERENCE);
             if(!strict_slot(slot)) {
                 ++debt;
                 valid=valid&&p>=old_end&&slot.oldest_approx>=old_end&&slot.max_round_gap<=c.max_round_gap;

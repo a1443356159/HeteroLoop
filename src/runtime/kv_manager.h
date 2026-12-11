@@ -27,11 +27,13 @@ struct KvResumeBoundary {
 };
 
 // Single authoritative KV publication boundary. Reads/preparation/cancellation are
-// thread-safe; payload mutations and Commit are confined to the HTP owner.
+// thread-safe; payload mutations and Commit are confined to the reference owner
+// (the HtpOwner class name is retained for embedding compatibility).
 class KvManager {
 public:
     explicit KvManager(unsigned capacity=2048, unsigned words_per_layer=4,
-        std::shared_ptr<PhysicalMemoryLedger> capture_ledger={}, size_t max_pending=64);
+        std::shared_ptr<PhysicalMemoryLedger> capture_ledger={}, size_t max_pending=64,ReferenceDomain domain=ReferenceDomain::HEXAGON);
+    ReferenceDomain reference_domain() const {return reference_domain_;}
     void BindWriter(std::thread::id);
     Snapshot AcquireSnapshot() const;
     SpanKVVersion SpanVersion(unsigned begin,unsigned end,unsigned target=4) const;
@@ -77,6 +79,7 @@ private:
     const std::shared_ptr<const int> identity_=std::make_shared<const int>(0);
     std::map<uint64_t,std::weak_ptr<KvTransaction>> transactions_;
     size_t max_pending_;
+    const ReferenceDomain reference_domain_;
     uint64_t next_transaction_=0;
     KvManagerStats stats_;
 };

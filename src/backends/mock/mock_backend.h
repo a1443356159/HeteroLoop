@@ -22,7 +22,7 @@ struct MockProbe {
 };
 class MockBackend : public ExecutionBackend {
 public:
-    MockBackend(Profile, bool gpu, std::shared_ptr<MockProbe> probe, unsigned words_per_layer = 4);
+    MockBackend(Profile, bool gpu, std::shared_ptr<MockProbe> probe, unsigned words_per_layer = 4,ReferenceDomain domain=ReferenceDomain::HEXAGON,bool secondary_reference=false);
     static std::vector<float> MathHidden(int32_t token,unsigned position,unsigned depth);
     static uint16_t MathKV(int32_t token,unsigned position,unsigned round,unsigned word);
 protected:

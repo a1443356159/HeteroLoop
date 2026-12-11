@@ -24,7 +24,13 @@ cmake --build build/host --parallel
 ctest --test-dir build/host --output-on-failure
 ```
 
-The delivered suite has 53 CTest cases when Python is available: the prior 41 cases plus 12 Android platform groups. Release builds retain all test checks. See [host verification record](docs/HOST_VERIFICATION.md) for the observed run and the separate bridge compilation.
+The current suite has 75 CTest cases when Python is available, including reference-domain isolation, same-GPU asynchronous recovery and accuracy metrics. Historical verification records retain their original test counts.
+
+## CUDA accuracy experiments
+
+The CUDA CLI and Android CLI compile the same experiment driver and use the same runtime, `KvManager`, recovery, version checks and barriers. CUDA uses two logical submission lanes on one explicitly selected GPU; it does not emulate mobile heterogeneous performance. Reference provenance is scoped to the platform, so CUDA results cannot be committed to a Hexagon KV session.
+
+See [CUDA build, E1 recovery and dataset accuracy instructions](docs/CUDA_ACCURACY.md). `--mode accuracy` measures teacher-forced logits error, KL, NLL/perplexity and token accuracy against same-model Full R4; the same mode is available on Android. E1 also compares a fresh R4 output after repairing the prefix. CUDA hardware results are recorded separately from Host tests.
 
 ## Replay
 
@@ -32,7 +38,7 @@ The delivered suite has 53 CTest cases when Python is available: the prior 41 ca
 .\build\host\heteroloop_replay.exe --matrix --output build/host/matrix.jsonl
 python tools/validate_replay.py build/host/matrix.jsonl
 .\build\host\heteroloop_replay.exe --trace B --ablation B5 --load Burst-FG --output build/host/trace-b.jsonl
-.\build\host\heteroloop_replay.exe --trace A --ablation B5 --adaptive-depth 1
+.\build\host\heteroloop_replay.exe --trace A --experiment custom --adaptive-depth 1
 ```
 
 Trace A is a calibrated low-risk completion with no later deep read. Trace B has shallow tool boilerplate, a 400 ms tool window, and Strict R4 resume. Trace C returns immediately; `RunReplay` also accepts arbitrary early-return windows. Each runs under Idle, Steady-FG and Burst-FG inputs. A request's logical clock resets between simulations; `event_seq` is globally monotonic within its JSONL stream. Backend graph durations come from the profile, while actual host execution exercises queues, transactions, leases and barriers.
@@ -46,7 +52,7 @@ Trace A is a calibrated low-risk completion with no later deep read. Trace B has
 | B4 Resource only | 0 | 0 | 1 | 1 | 0 |
 | B5 joint | 0 | 1 | 1 | 1 | 0 |
 
-The B2–B5 matrix freezes the exit table so router behavior does not confound the 2×2 comparison. `adaptive_depth` is enabled by default in the live runtime and can be ablated independently. All six flags can be overridden for a single replay with `--adaptive-depth`, `--demand-admission`, `--resource-admission`, `--hetero-repair`, `--htp-full`, `--profile-only`, each followed by `0` or `1`. `profile_only=1` emits configuration with no execution. Matrix mode rejects overrides of the six frozen B-arm flags; shared mechanism parameters can be applied to every matrix arm. Ownership, Strict provenance, RED batch stops and the memory floor apply in every arm.
+The matrix freezes the exit table to isolate the scheduler comparison. Ablation mode rejects overrides conflicting with its six feature flags. Use `--experiment custom` without a B label for independent feature/routing experiments. Matrix depths are B0 R4 / B1-B5 R2. Ownership, Strict provenance, RED batch stops and mandatory physical admission apply in every arm.
 
 Replay summaries are **host simulations**, not new measurements of device speed, foreground frames, generated-answer quality, or energy. GPU FP16 results remain `CROSS_BACKEND_FP16`; the Strict trace uses HTP reference catch-up even after GPU recovery. Historical measurements and proposed policy thresholds are stored separately in [the profile](profiles/plk110_sm8850_ouro14_q4.json).
 
@@ -56,14 +62,14 @@ Replay summaries are **host simulations**, not new measurements of device speed,
 
 ```powershell
 # Adaptive V1 defaults; CLI overrides JSON regardless of argument order.
-.\build\host\heteroloop_replay.exe --config configs/v1_full.json --trace A --chunk-size 8 --output build/host/full.jsonl
+.\build\host\heteroloop_replay.exe --experiment custom --config configs/v1_full.json --trace A --chunk-size 8 --output build/host/full.jsonl
 # E5 timing: repeat with ablation_on_demand.json / ablation_periodic_lag4.json.
 .\build\host\heteroloop_replay.exe --config configs/ablation_immediate.json --trace B --tool-window-ms 400
 .\build\host\heteroloop_replay.exe --trace B --timing-policy demand_aware --tool-window-ms 1000
 # E6: freeze B0–B5 and apply the same mechanism override to all 54 simulations.
 .\build\host\heteroloop_replay.exe --matrix --config configs/ablation_no_coalesce.json --output build/host/uncoalesced.jsonl
 # Method 1: turn off token uncertainty filtering while keeping stage/chunk routing.
-.\build\host\heteroloop_replay.exe --trace A --adaptive-depth 1 --token-safety-guard 0 --chunk-size 16
+.\build\host\heteroloop_replay.exe --experiment custom --trace A --adaptive-depth 1 --token-safety-guard 0 --chunk-size 16
 # Fixed-depth and synchronous HTP repair controls.
 .\build\host\heteroloop_replay.exe --trace B --fixed-output-depth 1 --timing-policy immediate --affinity-mode htp_only
 # Data-plane and graph-cache controls (host simulation counters).

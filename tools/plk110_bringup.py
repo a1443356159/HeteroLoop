@@ -104,7 +104,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=['probe', 'stage', 'run', 'inventory', 'cleanup'])
     parser.add_argument('--label', default='initial')
-    parser.add_argument('--mode', default='unit', choices=['weight_audit', 'unit', 'e1_equiv', 'e52_toolwait', 'e6_matrix', 'generate', 'baseline'])
+    parser.add_argument('--mode', default='unit', choices=['weight_audit', 'unit', 'e1_equiv', 'e52_toolwait', 'e6_matrix', 'generate', 'baseline', 'accuracy'])
     parser.add_argument('--prompt-file', default='prompts/smoke.txt')
     parser.add_argument('--extra', nargs=argparse.REMAINDER, default=[])
     args = parser.parse_args()
@@ -112,7 +112,7 @@ def main():
         raise ValueError('Label must be a single filename component')
     if not re.fullmatch(r'prompts/[A-Za-z0-9_-]+\.txt', args.prompt_file):
         raise ValueError('Prompt file must be inside prompts/*.txt')
-    allowed = {'--ablation', '--experiment', '--config', '--fixed-output-depth', '--tool-window-ms', '--max-new-tokens', '--tool-result-file', '--warmup-tokens', '--measure-tokens', '--baseline-order'}
+    allowed = {'--ablation', '--experiment', '--config', '--fixed-output-depth', '--tool-window-ms', '--max-new-tokens', '--tool-result-file', '--warmup-tokens', '--measure-tokens', '--baseline-order', '--dataset-file', '--max-examples', '--e1-recovery-lane'}
     if len(args.extra) % 2:
         raise ValueError('Expected flag/value pairs')
     for flag, value in zip(args.extra[::2], args.extra[1::2]):
@@ -122,6 +122,8 @@ def main():
             raise ValueError('Config must stay inside the dedicated package')
         if flag == '--tool-result-file' and not re.fullmatch(r'prompts/[A-Za-z0-9_-]+\.txt', value):
             raise ValueError('Tool text must stay inside prompts/*.txt')
+        if flag == '--dataset-file' and not re.fullmatch(r'prompts/[A-Za-z0-9_-]+\.jsonl', value):
+            raise ValueError('Accuracy data must stay inside prompts/*.jsonl')
     if socket.gethostname() != 'flint-1063' or Path.cwd().resolve() != ROOT:
         raise RuntimeError('Wrong host or isolated working directory')
     directory = ROOT / 'results' / args.label
@@ -145,11 +147,11 @@ def main():
                 raise RuntimeError('Thermal guard paused operation; unsafe or unknown measurement')
             if args.action == 'inventory':
                 raw = adb('shell', 'cd ' + PHONE +
-                    ' && sha256sum heteroloop_android_cli heteroloop_replay lib/*.so ouro-q4.gguf profiles/*.json configs/*.json prompts/*.txt')
+                    ' && sha256sum heteroloop_android_cli heteroloop_replay lib/*.so ouro-q4.gguf profiles/*.json configs/*.json prompts/*.txt prompts/*.jsonl')
                 directory.joinpath('package.sha256').write_text(raw)
                 package = ROOT / 'package'
                 expected = {}
-                for pattern in ('heteroloop_android_cli', 'heteroloop_replay', 'lib/*.so', 'ouro-q4.gguf', 'profiles/*.json', 'configs/*.json', 'prompts/*.txt'):
+                for pattern in ('heteroloop_android_cli', 'heteroloop_replay', 'lib/*.so', 'ouro-q4.gguf', 'profiles/*.json', 'configs/*.json', 'prompts/*.txt', 'prompts/*.jsonl'):
                     for path in package.glob(pattern):
                         h = hashlib.sha256()
                         with path.open('rb') as stream:

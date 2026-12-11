@@ -24,7 +24,7 @@ bool SameStamps(const std::vector<ReadStamp> & a,const std::vector<ReadStamp> & 
 }
 bool SameSnapshot(const Snapshot & a,const Snapshot & b) {
     if(a.length!=b.length||a.prefix_epoch!=b.prefix_epoch||a.commit_seq!=b.commit_seq||
-       a.exact_prefix!=b.exact_prefix||a.slots.size()!=b.slots.size())return false;
+       a.exact_prefix!=b.exact_prefix||a.slots.size()!=b.slots.size()||a.reference_domain!=b.reference_domain)return false;
     for(size_t p=0;p<a.slots.size();++p)for(unsigned q=0;q<kRounds;++q) {
         const auto & x=a.slots[p][q];const auto & y=b.slots[p][q];
         if(std::tie(x.valid,x.computed,x.exact_dependency,x.materialized_from,x.numeric,x.quality,
@@ -47,10 +47,11 @@ template<class T> bool SameOwner(const std::shared_ptr<T> & a,const std::weak_pt
     return !a.owner_before(b)&&!b.owner_before(a);
 }
 }
-KvManager::KvManager(unsigned c,unsigned w,std::shared_ptr<PhysicalMemoryLedger> ledger,size_t max_pending)
-    :planes_(c,w),capture_ledger_(std::move(ledger)),max_pending_(max_pending) {
+KvManager::KvManager(unsigned c,unsigned w,std::shared_ptr<PhysicalMemoryLedger> ledger,size_t max_pending,ReferenceDomain domain)
+    :planes_(c,w),capture_ledger_(std::move(ledger)),max_pending_(max_pending),reference_domain_(domain) {
     if(!max_pending_)throw std::invalid_argument("KV pending capacity");
     state_.slots.resize(c);
+    state_.reference_domain=domain;
 }
 void KvManager::BindWriter(std::thread::id id) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -58,7 +59,7 @@ void KvManager::BindWriter(std::thread::id id) {
     writer_ = id;
 }
 void KvManager::CheckWriter() const {
-    if (writer_ == std::thread::id{} || writer_ != std::this_thread::get_id()) throw std::logic_error("KV write outside HTP owner");
+    if (writer_ == std::thread::id{} || writer_ != std::this_thread::get_id()) throw std::logic_error("KV write outside reference owner");
 }
 Snapshot KvManager::AcquireSnapshot() const {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -210,6 +211,7 @@ CommitStatus KvManager::Commit(const StagedResult & result,uint64_t generation) 
 }
 CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t generation) {
     const auto & r = result.request;
+    if(result.reference_domain!=reference_domain_)return CommitStatus::Invalid;
     if (r.device_generation != generation) return CommitStatus::StaleGeneration;
     if (result.status == BackendStatus::CANCELLED) return CommitStatus::Cancelled;
     if (result.status != BackendStatus::OK || !result.staging_visible || r.snapshot.prefix_epoch != state_.prefix_epoch)

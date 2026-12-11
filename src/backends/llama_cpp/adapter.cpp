@@ -1,7 +1,7 @@
 #include "backends/llama_cpp/adapter.h"
 
 namespace heteroloop {
-LlamaCppAdapter::LlamaCppAdapter(LlamaCppHooks h,bool gpu):hooks_(std::move(h)),gpu_(gpu){
+LlamaCppAdapter::LlamaCppAdapter(LlamaCppHooks h,bool gpu,ReferenceDomain domain,bool secondary_reference):ExecutionBackend(domain,!gpu||secondary_reference),hooks_(std::move(h)),gpu_(gpu){
     if(!hooks_.run||!hooks_.reset)throw std::invalid_argument("llama hooks incomplete");
 }
 void LlamaCppAdapter::AssertOwner() const {if(owner_!=std::this_thread::get_id())throw std::logic_error("llama backend called outside owner");}
@@ -12,10 +12,12 @@ void LlamaCppAdapter::BindOwner(std::thread::id id){
 }
 StagedResult LlamaCppAdapter::Execute(const GraphRequest & r){
     AssertOwner();validate_graph(r,gpu_);
+    if(r.snapshot.reference_domain!=reference_domain())throw std::logic_error("backend/KV reference domain mismatch");
     auto x=hooks_.run(r);
     if(x.request.id!=r.id||x.request.revision!=r.revision||x.request.device_generation!=r.device_generation)x.status=BackendStatus::STALE_GENERATION;
     if(x.status==BackendStatus::OK&&!x.staging_visible)x.status=BackendStatus::SYNC_FAIL;
-    x.numeric=gpu_?NumericClass::CROSS_BACKEND_FP16:NumericClass::HTP_REFERENCE;return x;
+    x.numeric=produces_reference()?NumericClass::REFERENCE:NumericClass::CROSS_BACKEND_FP16;
+    x.reference_domain=reference_domain();return x;
 }
 bool LlamaCppAdapter::Reset(uint64_t g){AssertOwner();return hooks_.reset(g);}
 void LlamaCppAdapter::ReleaseWorkspace(){AssertOwner();if(hooks_.release_workspace)hooks_.release_workspace();}

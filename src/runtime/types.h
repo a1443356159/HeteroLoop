@@ -13,7 +13,11 @@ constexpr uint64_t MiB = 1024ULL * 1024;
 enum class AgentStage { PLANNING, TOOL_CALL, TOOL_WAIT, RESULT_REASONING, FINAL_RESPONSE };
 enum class QoS { GREEN, YELLOW, RED, URGENT };
 enum class ApproxQualityClass { EXACT_PREFIX, BOUNDED_WINDOW, REUSE_APPROX };
-enum class NumericClass { HTP_REFERENCE, CROSS_BACKEND_FP16 };
+enum class NumericClass { REFERENCE, CROSS_BACKEND_FP16, HTP_REFERENCE=REFERENCE };
+// The canonical numerical implementation for this KV session. REFERENCE alone
+// never claims equivalence between Hexagon and CUDA.
+enum class ReferenceDomain { HEXAGON, CUDA };
+inline const char * ReferenceDomainName(ReferenceDomain d){return d==ReferenceDomain::CUDA?"cuda":"hexagon";}
 enum class ReadMode { STRICT_RECOVERY, BOUNDED_APPROX, BEST_AVAILABLE };
 enum class BackendStatus { OK, SYNC_FAIL, TIMEOUT, STALE_GENERATION, CANCELLED, UNAVAILABLE, BACKPRESSURE, INVALID };
 struct SpanKVVersion {
@@ -31,7 +35,7 @@ struct Features {
 struct Slot {
     bool valid = false, computed = false, exact_dependency = false;
     unsigned materialized_from = 0;
-    NumericClass numeric = NumericClass::HTP_REFERENCE;
+    NumericClass numeric = NumericClass::REFERENCE;
     ApproxQualityClass quality = ApproxQualityClass::REUSE_APPROX;
     uint64_t version = 0, epoch = 1;
     // Inherited approximation must not become exact just because the token ages.
@@ -42,6 +46,7 @@ struct Snapshot {
     uint64_t prefix_epoch = 1, commit_seq = 0;
     std::vector<std::array<Slot, kRounds>> slots;
     std::array<unsigned, kRounds> exact_prefix{};
+    ReferenceDomain reference_domain=ReferenceDomain::HEXAGON;
 };
 struct ReadStamp { unsigned position = 0, round = 1; uint64_t version = 0; };
 struct KVSlice {
@@ -74,13 +79,14 @@ inline void ConfigureGraph(GraphRequest & r,const PolicyConfig & p) {
 struct StagedResult {
     BackendStatus status = BackendStatus::OK;
     GraphRequest request;
-    NumericClass numeric = NumericClass::HTP_REFERENCE;
+    NumericClass numeric = NumericClass::REFERENCE;
     bool exact_dependency = false, staging_visible = false;
     double elapsed_ms = 0;
     double admission_wait_ms=0,admission_probe_ms=0,backend_wall_ms=0,graph_compute_ms=0,queue_wait_ms=0;
     std::vector<KVSlice> slices;
     std::vector<float> hidden, logits;
     Features features;
+    ReferenceDomain reference_domain=ReferenceDomain::HEXAGON;
 };
 inline void validate_graph(const GraphRequest & r, bool gpu = false) {
     const unsigned b = r.end - r.begin;
@@ -98,6 +104,6 @@ inline bool closed_slot(const Slot & s) {
     return s.valid && s.computed && s.exact_dependency && s.quality == ApproxQualityClass::EXACT_PREFIX;
 }
 inline bool strict_slot(const Slot & s) {
-    return closed_slot(s)&&s.numeric==NumericClass::HTP_REFERENCE;
+    return closed_slot(s)&&s.numeric==NumericClass::REFERENCE;
 }
 } // namespace heteroloop

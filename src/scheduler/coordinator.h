@@ -18,7 +18,7 @@ struct AdmissionContext {
 class Coordinator {
 public:
     explicit Coordinator(Profile p,FeatureFlags f={}):Coordinator(std::move(p),FromFlags(f)){legacy_batch_override_=true;}
-    Coordinator(Profile p,PolicyConfig c):debt(c),barrier(c),qos(c),profile_(std::move(p)),flags_(c.Flags()),policy_(c),router_(c),last_epoch_(-c.epoch_ms){c.Validate();}
+    Coordinator(Profile p,PolicyConfig c,bool secondary_reference=false):debt(c),barrier(c),qos(c),profile_(std::move(p)),flags_(c.Flags()),policy_(c),router_(c),last_epoch_(-c.epoch_ms),secondary_reference_(secondary_reference){c.Validate();}
     ExitDecision PlanStep(const RouterInput &,bool commit=true);
     Admission PlanRecovery(const RecoveryJob &,const AdmissionContext &) const;
     bool EpochDue(double now_ms,bool event);
@@ -29,6 +29,6 @@ public:
     const FeatureFlags & flags() const {return flags_;}
 private:
     static PolicyConfig FromFlags(FeatureFlags f){PolicyConfig p;p.SetFlags(f);return p;}
-    Profile profile_;FeatureFlags flags_;PolicyConfig policy_;DebtAwareChunkRouter router_;double last_epoch_;bool legacy_batch_override_=false;
+    Profile profile_;FeatureFlags flags_;PolicyConfig policy_;DebtAwareChunkRouter router_;double last_epoch_;bool legacy_batch_override_=false,secondary_reference_=false;
 };
 } // namespace heteroloop

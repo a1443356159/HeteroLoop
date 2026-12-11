@@ -24,8 +24,9 @@ Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext
     if(c.qos==QoS::URGENT)return {Affinity::DEFER_HOLD,1,0};
     if(c.qos==QoS::RED)return c.strict||c.tool_wait?Admission{Affinity::HTP_REPAIR,1,0}:Admission{};
     const unsigned query_len=std::min(kContextLimit,std::max({c.context_length,j.end,1u}));
-    // Strict always uses HTP_REFERENCE; GPU closure cannot upgrade its numeric provenance.
-    const bool gpu_strict=c.strict&&c.calibrated_strict&&policy_.allow_calibrated_gpu_strict;
+    // A same-implementation secondary lane (CUDA/CUDA) can produce canonical
+    // reference KV. Adreno/Hexagon still needs its separate calibrated contract.
+    const bool gpu_strict=c.strict&&(secondary_reference_||(c.calibrated_strict&&policy_.allow_calibrated_gpu_strict));
     if((c.strict&&!gpu_strict)||!flags_.hetero_repair)return {Affinity::HTP_REPAIR,1,j.expected_gain-profile_.HtpRound(query_len)};
     Admission best;best.utility=-std::numeric_limits<double>::infinity();
     bool found=false;
