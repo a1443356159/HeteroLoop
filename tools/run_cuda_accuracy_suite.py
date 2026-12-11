@@ -115,6 +115,7 @@ def main():
                 if name=='accuracy-repaired-prefix':
                     repair=[r for r in rows if r['event']=='accuracy_repair_kv']
                     if len(repair)!=3 or not all(r['fp16_words']>0 for r in repair):raise RuntimeError('No repaired-prefix KV comparisons')
+                    if not any(r['event']=='recovery_complete' and r.get('lane')=='secondary' and r.get('native_exact') for r in rows):raise RuntimeError('No committed runtime secondary recovery')
                 if name=='toolwait-secondary':
                     if not any(r['event']=='cuda_admission' and r['role']=='recovery' for r in rows):raise RuntimeError('No actual secondary repair')
                     record['secondary_commits']=sum(r['event']=='recovery_complete' and r.get('lane')=='secondary' for r in rows)

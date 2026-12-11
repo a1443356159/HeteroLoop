@@ -1,12 +1,11 @@
 #include "runtime/checkpoint_pool.h"
-#include "runtime/fp16.h"
 #include <algorithm>
 #include <set>
 
 namespace heteroloop {
 HiddenStatePool::HiddenStatePool(size_t bytes,size_t slot) : slot_bytes_(slot) {
-    if (!slot || slot % sizeof(uint16_t) || bytes < slot || bytes > 64*MiB) throw std::invalid_argument("hidden pool geometry");
-    entries_.resize(bytes/slot); data_.resize((bytes/slot)*(slot/sizeof(uint16_t)));
+    if (!slot || slot % sizeof(float) || bytes < slot || bytes > 64*MiB) throw std::invalid_argument("hidden pool geometry");
+    entries_.resize(bytes/slot); data_.resize((bytes/slot)*(slot/sizeof(float)));
 }
 HiddenStatePool::Entry & HiddenStatePool::Validate(HiddenLease l) {
     auto & e = entries_.at(l.slot);
@@ -24,13 +23,13 @@ std::optional<HiddenLease> HiddenStatePool::Reserve(uint64_t epoch) {
 }
 void HiddenStatePool::Write(HiddenLease l,const std::vector<float> & v) {
     std::lock_guard<std::mutex> lock(mutex_); auto & e = Validate(l);
-    if (e.state != LeaseState::Live || e.in_flight || v.size() > slot_bytes_/sizeof(uint16_t)) throw std::logic_error("hidden write conflict");
-    std::transform(v.begin(),v.end(),data_.begin()+l.slot*(slot_bytes_/sizeof(uint16_t)),ToHalf);
+    if (e.state != LeaseState::Live || e.in_flight || v.size() > slot_bytes_/sizeof(float)) throw std::logic_error("hidden write conflict");
+    std::copy(v.begin(),v.end(),data_.begin()+l.slot*(slot_bytes_/sizeof(float)));
 }
 std::vector<float> HiddenStatePool::Read(HiddenLease l) const {
     std::lock_guard<std::mutex> lock(mutex_); Validate(l);
-    const auto b = data_.begin()+l.slot*(slot_bytes_/sizeof(uint16_t));
-    std::vector<float> result(slot_bytes_/sizeof(uint16_t));std::transform(b,b+result.size(),result.begin(),FromHalf);return result;
+    const auto b = data_.begin()+l.slot*(slot_bytes_/sizeof(float));
+    return {b,b+slot_bytes_/sizeof(float)};
 }
 void HiddenStatePool::MarkInFlight(HiddenLease l) { MarkInFlight(std::vector<HiddenLease>{l}); }
 void HiddenStatePool::MarkInFlight(const std::vector<HiddenLease> & leases) {

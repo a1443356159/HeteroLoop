@@ -6,7 +6,9 @@ namespace heteroloop {
 struct HiddenLease { unsigned slot = 0; uint64_t generation = 0, prefix_epoch = 0; };
 class HiddenStatePool {
 public:
-    explicit HiddenStatePool(size_t bytes = 64*MiB, size_t slot_bytes = 4096);
+    // Resume inputs are FP32 bridge outputs. Quantizing them silently changes
+    // native Strict recovery, even though the KV planes themselves are FP16.
+    explicit HiddenStatePool(size_t bytes = 64*MiB, size_t slot_bytes = 2048*sizeof(float));
     std::optional<HiddenLease> Reserve(uint64_t prefix_epoch);
     void Write(HiddenLease, const std::vector<float> &);
     std::vector<float> Read(HiddenLease) const;
@@ -23,6 +25,6 @@ private:
     mutable std::mutex mutex_;
     size_t slot_bytes_, cursor_ = 0;
     std::vector<Entry> entries_;
-    std::vector<uint16_t> data_;
+    std::vector<float> data_;
 };
 } // namespace heteroloop

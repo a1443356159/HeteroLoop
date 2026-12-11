@@ -138,7 +138,11 @@ void leases_test(){
     p.Release(*b);p.Release(*c);CHECK(p.Counts()[0]==2);
     CHECK(FromHalf(ToHalf(1.5f))==1.5f);CHECK(FromHalf(ToHalf(-2.0f))==-2.0f);
     CHECK(ToHalf(0.0f)==0);CHECK(ToHalf(65504.0f)==0x7bff);
-    auto full=p.Reserve(3);p.Write(*full,std::vector<float>(2048,1.5f));CHECK(p.Read(*full).size()==2048);p.Release(*full);
+    // Values outside the FP16 lattice must survive a real pool round trip.
+    auto full=p.Reserve(3);const std::vector<float> original(1024,1.000123f);
+    p.Write(*full,original);CHECK(p.Read(*full)==original);p.Release(*full);
+    HiddenStatePool device_pool;auto device=device_pool.Reserve(3);CHECK(device);
+    device_pool.Write(*device,std::vector<float>(2048,1.000123f));CHECK(device_pool.Read(*device)==std::vector<float>(2048,1.000123f));
 }
 void memory_test(){
     CHECK(PhysicalMemoryLedger::KVBytes(2048)==1536*MiB);Throws([]{PhysicalMemoryLedger::KVBytes(8192);});
@@ -231,7 +235,7 @@ void adapter_test(){
     KvStore kv(4);LlamaCppHooks bad;bad.initialize=[]{throw std::runtime_error("init fault");};bad.run=[](const GraphRequest &){return StagedResult{};};bad.reset=[](uint64_t){return true;};
     Throws([&]{HtpOwner failed(std::make_unique<LlamaCppAdapter>(bad),kv);});
     auto p=profile();HtpOwner recovered(std::make_unique<MockHTPBackend>(p,std::make_shared<MockProbe>()),kv);
-    HiddenStatePool pool(4096);Throws([&]{AdrenoWorker failed(std::make_unique<LlamaCppAdapter>(bad,true),recovered,pool);});
+    HiddenStatePool pool(4096,4096);Throws([&]{AdrenoWorker failed(std::make_unique<LlamaCppAdapter>(bad,true),recovered,pool);});
 }
 void budgets_test(){
     Coordinator c(profile());RecoveryJob j;j.end=16;j.current_depth=2;j.expected_gain=100;AdmissionContext x;x.strict=true;CHECK(c.PlanRecovery(j,x).action==Affinity::HTP_REPAIR);

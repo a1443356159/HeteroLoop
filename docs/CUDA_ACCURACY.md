@@ -10,6 +10,8 @@ CUDA 工厂把 foreground/reference 和 recovery 两种角色都绑定到显式�
 
 `OwnedLlamaState` 是两端共用的模型装载、geometry 校验、FP16 平面分配、snapshot 导入、workspace 账本、fence 与 teardown 实现；`MakeLlamaDeviceHooks` 和 `llama_hl_run` 也是同一份代码。手机的 DMA-BUF 扩展保留在 SM8850 工厂中，CUDA 不调用或伪造该能力。
 
+Hidden checkpoint 保留 bridge 导出的 FP32 值，默认每槽 8192 B（2048 float）；总池仍为 64 MiB。FP16 指 KV 平面精度，不代表可把恢复输入也无损降为 FP16。旧池的隐式 FP16 压缩曾在此次 CUDA 运行时精度检查中产生误差，已移除；手机也使用同一修复。
+
 ## 数值来源与 Strict
 
 每个 KV 会话冻结 `ReferenceDomain`：手机为 `HEXAGON`，CUDA 为 `CUDA`。`NumericClass::REFERENCE` 的含义是**当前会话参考实现产生的结果**，不是跨设备位级相同。旧枚举名 `HTP_REFERENCE` 保留为源代码兼容别名。
