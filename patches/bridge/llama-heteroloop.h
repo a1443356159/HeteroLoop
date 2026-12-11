@@ -31,6 +31,7 @@ struct llama_hl_slice {
     std::vector<uint16_t> data;
 };
 struct llama_hl_result {
+    double graph_compute_ms=0;
     std::vector<float> hidden,logits;
     std::vector<llama_hl_slice> slices;
     double entropy=std::numeric_limits<double>::quiet_NaN(),margin=std::numeric_limits<double>::quiet_NaN();

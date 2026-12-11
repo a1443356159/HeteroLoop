@@ -34,6 +34,7 @@ DeviceMode ParseDeviceMode(const std::string & s) {
     if(s=="e6_matrix")return DeviceMode::Matrix;
     if(s=="weight_audit")return DeviceMode::WeightAudit;
     if(s=="generate")return DeviceMode::Generate;
+    if(s=="baseline")return DeviceMode::Baseline;
     throw std::invalid_argument("unknown device mode "+s);
 }
 const char * DeviceModeName(DeviceMode m) {
@@ -42,11 +43,23 @@ const char * DeviceModeName(DeviceMode m) {
     case DeviceMode::QoS:return "e4_qos";case DeviceMode::ToolWait:return "e52_toolwait";
     case DeviceMode::Matrix:return "e6_matrix";case DeviceMode::WeightAudit:return "weight_audit";
     case DeviceMode::Generate:return "generate";
+    case DeviceMode::Baseline:return "baseline";
     }
     throw std::invalid_argument("invalid device mode");
 }
 PolicyConfig CliConfig::Effective(unsigned arm) const {
-    auto p=PolicyConfig::Ablation(arm);p.Apply(file_values);p.Apply(overrides);return p;
+    auto p=experiment=="custom"?PolicyConfig{}:PolicyConfig::Ablation(arm);
+    if(experiment=="ablation")for(const auto * key:{"adaptive_depth","demand_admission","resource_admission","hetero_repair","htp_full","profile_only"}) {
+        const auto expected=p.ToJson().at(key).Dump();
+        for(const auto * values:{&file_values,&overrides}){
+            const auto i=values->find(key);
+            if(i!=values->end()&&i->second.Dump()!=expected)throw std::invalid_argument(std::string("ablation flag is frozen: ")+key+"; use --experiment custom for a custom policy");
+        }
+    }
+    p.Apply(file_values);p.Apply(overrides);
+    if(p.htp_full&&p.fixed_output_depth&&p.fixed_output_depth!=4)throw std::invalid_argument("htp_full conflicts with fixed_output_depth !=4");
+    if(experiment=="ablation"&&!p.fixed_output_depth)p.fixed_output_depth=arm==0?4:2;
+    p.Validate();return p;
 }
 CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
     CliConfig c;std::vector<std::string> files;const auto schema=PolicyConfig{}.ToJson();
@@ -58,16 +71,19 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
         if(i+1==args.size())throw std::invalid_argument("missing option value: "+a);
         const auto & v=args[++i];
         if(a=="--profile")c.profile=v;
+        else if(a=="--experiment")c.experiment=v;
+        else if(a=="--baseline-order"&&target==CliTarget::Android)c.baseline_order=v;
         else if(a=="--output")c.output=v;
         else if(a=="--config")files.push_back(v);
         else if(a=="--tool-window-ms")c.tool_window_ms=number(v,0,1000000);
-        else if(a=="--ablation"){if(v.size()!=2||v[0]!='B'||v[1]<'0'||v[1]>'5')throw std::invalid_argument("ablation must be B0..B5");c.ablation=unsigned(v[1]-'0');}
+        else if(a=="--ablation"){if(v.size()!=2||v[0]!='B'||v[1]<'0'||v[1]>'5')throw std::invalid_argument("ablation must be B0..B5");c.ablation=unsigned(v[1]-'0');c.ablation_explicit=true;}
         else if(a=="--trace"&&target==CliTarget::Replay)c.trace=v;
         else if(a=="--load"&&target==CliTarget::Replay)c.load=v;
         else if(a=="--model"&&target==CliTarget::Android)c.model=v;
         else if(a=="--prompt-file"&&target==CliTarget::Android)c.prompt_file=v;
         else if(a=="--tool-result-file"&&target==CliTarget::Android)c.tool_result_file=v;
         else if(a=="--max-new-tokens"&&target==CliTarget::Android){const auto n=number(v,1,2048);if(std::floor(n)!=n)throw std::invalid_argument("integer token count required");c.max_new_tokens=unsigned(n);}
+        else if((a=="--warmup-tokens"||a=="--measure-tokens")&&target==CliTarget::Android){const auto n=number(v,a=="--warmup-tokens"?0:1,2048);if(std::floor(n)!=n)throw std::invalid_argument("integer token count required");if(a=="--warmup-tokens")c.warmup_tokens=unsigned(n);else c.measure_tokens=unsigned(n);}
         else if(a=="--foreground-socket"&&target==CliTarget::Android)c.foreground_socket=v;
         else if(a=="--cl-cache"&&target==CliTarget::Android)c.cl_cache=v;
         else if(a=="--probe-timeout-ms"&&target==CliTarget::Android)c.probe_timeout_ms=number(v,1,60000);
@@ -85,7 +101,12 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
             else c.overrides[k]=Json::Parse(v);
         }
     }
+    if(c.experiment!="ablation"&&c.experiment!="custom")throw std::invalid_argument("experiment must be ablation or custom");
+    if(c.baseline_order!="reference_first"&&c.baseline_order!="runtime_first")throw std::invalid_argument("invalid baseline order");
+    if(c.experiment=="custom"&&(c.ablation_explicit||c.matrix||c.mode==DeviceMode::Matrix))throw std::invalid_argument("custom experiment cannot carry an ablation label or matrix");
     for(const auto & f:files){const auto j=Json::ReadFile(f);for(const auto & e:j.object())c.file_values[e.first]=e.second;}
+    if((c.matrix||c.mode==DeviceMode::Matrix)&&(c.file_values.count("fixed_output_depth")||c.overrides.count("fixed_output_depth")))
+        throw std::invalid_argument("matrix freezes per-arm depth: B0 R4, B1..B5 R2");
     if(c.matrix||(target==CliTarget::Android&&c.mode==DeviceMode::Matrix))for(const auto * k:{"adaptive_depth","demand_admission","resource_admission","hetero_repair","htp_full","profile_only"})
         if(c.file_values.count(k)||c.overrides.count(k))throw std::invalid_argument("matrix freezes B0..B5 feature flags; use single-arm overrides");
     (void)c.Effective(c.ablation);
@@ -97,13 +118,14 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
         if(c.model.empty())throw std::invalid_argument("--model required");
         if(c.mode!=DeviceMode::WeightAudit&&c.prompt_file.empty())throw std::invalid_argument("--prompt-file required");
         if(c.mode==DeviceMode::QoS&&c.foreground_socket.empty())throw std::invalid_argument("e4_qos requires --foreground-socket");
+        if(c.mode==DeviceMode::Baseline&&(!c.Effective(c.ablation).htp_full||c.warmup_tokens+c.measure_tokens>c.capacity))throw std::invalid_argument("baseline requires B0/R4 and warmup+measure <=capacity");
     }
     return c;
 }
 std::string CliHelp(CliTarget t) {
     std::ostringstream o;
-    o<<(t==CliTarget::Replay?"heteroloop_replay [--matrix] [--trace A|B|C] [--load Idle|Steady-FG|Burst-FG]":"heteroloop_android_cli --model GGUF --prompt-file FILE --mode unit|e1_equiv|e4_qos|e52_toolwait|e6_matrix|weight_audit|generate [--max-new-tokens 32] [--tool-result-file FILE] [--foreground-socket PATH] [--capacity 2048] [--cl-cache .cl_cache] [--probe-timeout-ms 1000]");
-    o<<" [--profile FILE] [--config FILE] [--ablation B0..B5] [--output JSONL] [--tool-window-ms N]\nPrecedence: defaults < B arm < JSON files < CLI; booleans: 0/1 or true/false.\n";
+    o<<(t==CliTarget::Replay?"heteroloop_replay [--matrix] [--trace A|B|C] [--load Idle|Steady-FG|Burst-FG]":"heteroloop_android_cli --model GGUF --prompt-file FILE --mode unit|e1_equiv|e4_qos|e52_toolwait|e6_matrix|weight_audit|generate|baseline [--max-new-tokens 32] [--tool-result-file FILE] [--foreground-socket PATH] [--capacity 2048] [--cl-cache .cl_cache] [--probe-timeout-ms 1000]");
+    o<<" [--experiment ablation|custom] [--profile FILE] [--config FILE] [--ablation B0..B5] [--output JSONL] [--tool-window-ms N] [--warmup-tokens 2] [--measure-tokens 8] [--baseline-order reference_first|runtime_first]\nPrecedence: defaults < B arm < JSON files < CLI; B-arm feature flags and deployment safety bounds cannot be overridden. B0 requires R4; matrix fixes B1..B5 at R2. Custom mode has no B label.\n";
     const auto schema=PolicyConfig{}.ToJson();
     for(const auto & e:schema.object()){auto k=e.first;std::replace(k.begin(),k.end(),'_','-');o<<"  --"<<k<<" (V1 default "<<e.second.Dump()<<")\n";}
     return o.str();

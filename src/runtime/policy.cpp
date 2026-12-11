@@ -50,6 +50,8 @@ void PolicyConfig::Validate() const {
        !one_of(barrier_mode_override,{"auto","strict","bounded","best_available","fixed_lag"})||
        !one_of(affinity_mode,{"bidirectional","gpu_only","htp_only"})||
        !one_of(transport_policy,{"asymmetric","staging_only","dmabuf_only"}))throw std::invalid_argument("invalid policy enum");
+    if(mem_floor_mib<1536||mem_reopen_mib<2048||thermal_urgent_level>4)
+        throw std::invalid_argument("safety bounds: mem_floor >=1536 MiB, mem_reopen >=2048 MiB, thermal_urgent <=4");
     if((max_gpu_batch!=1&&max_gpu_batch!=2&&max_gpu_batch!=4&&max_gpu_batch!=8)||
        mem_reopen_mib<mem_floor_mib||rho_htp_yellow>rho_htp_red||rho_htp_reopen>rho_htp_yellow||
        thermal_yellow_level>thermal_urgent_level||

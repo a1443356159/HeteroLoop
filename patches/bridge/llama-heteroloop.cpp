@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <thread>
 #include <set>
+#include <chrono>
 
 namespace {
 constexpr int D=2048,H=16,HD=128,L=24,R=4;
@@ -334,8 +335,10 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
         std::vector<ggml_fp16_t> mask(size_t(padded)*n,ggml_fp32_to_fp16(-INFINITY));
         for(int i=0;i<n;++i)std::fill_n(mask.begin()+size_t(i)*padded,positions[i]+1,ggml_fp32_to_fp16(0));
         ggml_backend_tensor_set(g->t_causal_mask,mask.data(),0,mask.size()*sizeof(ggml_fp16_t));
+        const auto graph_started=std::chrono::steady_clock::now();
         const auto status=ggml_backend_graph_compute(backend,g->graph);
         ggml_backend_synchronize(backend);
+        out.graph_compute_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-graph_started).count();
         if(status!=GGML_STATUS_SUCCESS)return status;
         out.hidden.resize(size_t(D)*n);ggml_backend_tensor_get(g->t_hidden_out,out.hidden.data(),0,out.hidden.size()*sizeof(float));
         if(g->t_logits){out.logits.resize(size_t(g->t_logits->ne[0])*n);ggml_backend_tensor_get(g->t_logits,out.logits.data(),0,out.logits.size()*sizeof(float));}

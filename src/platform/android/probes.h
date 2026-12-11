@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime/profile.h"
+#include "runtime/device_admission.h"
 #include "scheduler/qos.h"
 #include <chrono>
 #include <condition_variable>
@@ -32,7 +33,7 @@ struct ThermalZoneConfig {
 struct ThermalSample {
     unsigned level=0;bool known=false,sensor_complete=false;
     int android_status=-1;
-    double monotonic_ms=-1;
+    double monotonic_ms=-1,collection_started_ms=-1;
     std::string source="unknown";
     std::map<std::string,double> celsius;
 };
@@ -55,16 +56,9 @@ public:
     ThermalSample WaitAfter(double monotonic_ms,double timeout_ms=2000);
 private:
     mutable std::mutex mutex_;std::condition_variable wake_;std::thread thread_;
-    bool stop_=false;ThermalSample latest_;
+    bool stop_=false,requested_=false;ThermalSample latest_;
 };
-// Physical demo admission, independent of scheduling ablations. One fresh sample
-// after the previous graph plus headroom/hysteresis avoids bursting through 60 C.
-class ThermalAdmissionGuard {
-public:
-    bool Allow(const ThermalSample &,double now_ms,double after_ms);
-private:
-    bool paused_=false;
-};
+std::shared_ptr<DeviceAdmission> MakeAndroidDeviceAdmission(uint64_t memory_floor,DeviceAdmission::Trace trace={},std::shared_ptr<ThermalMonitor> monitor={},uint64_t reopen=DeviceSafetyLimits::memory_reopen);
 class HtpInflationTracker {
 public:
     explicit HtpInflationTracker(Profile profile):profile_(std::move(profile)){}

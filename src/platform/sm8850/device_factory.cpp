@@ -6,6 +6,7 @@
 #include <set>
 #include <cstdlib>
 #include <cstring>
+#include <cmath>
 #if defined(HETEROLOOP_LLAMA) && defined(HETEROLOOP_SM8850_BACKENDS)
 #include "ggml-alloc.h"
 #include "ggml-hexagon.h"
@@ -14,6 +15,7 @@
 namespace heteroloop {
 void Sm8850Options::Validate() const {
     policy.Validate();if(model.empty()||cl_cache.empty()||!capacity||capacity>2048||capacity%32||!workspace_bytes||!driver_private_bytes)throw std::invalid_argument("SM8850 requires model/cache, 32-aligned capacity <=2048 and workspace/driver envelopes");
+    if(policy.allow_calibrated_gpu_strict)throw std::invalid_argument("SM8850 GPU Strict numerical contract is not calibrated in this deployment");
 }
 uint64_t Sm8850Options::plane_bytes() const {return PhysicalMemoryLedger::KVBytes(capacity);}
 Sm8850DeviceFactory::Sm8850DeviceFactory(Sm8850Options o,std::shared_ptr<PhysicalMemoryLedger> l):options_(std::move(o)),ledger_(std::move(l)){options_.Validate();if(!ledger_)throw std::invalid_argument("device ledger required");}
@@ -148,6 +150,9 @@ LlamaDeviceBindings make_binding(const Sm8850Options & o,std::shared_ptr<Physica
     AsymmetricTransferDriver::Hooks hooks;
     auto * raw=s.get();hooks.producer_fence=[raw]{return raw->fence();};hooks.staging_import=[raw](const GraphRequest & r){return raw->import(r);};
     if(gpu){
+        if(!o.admission)throw std::runtime_error("device admission missing during OpenCL self-check");
+        GraphRequest init;init.id=0;
+        if(!o.admission->Acquire(init,"opencl_init",{}).allowed)throw std::runtime_error("OpenCL self-check safety timeout");
         // Verify this process/driver/heap, rather than trusting a historical extension list.
         auto buffer=dma->Allocate(4096);
         auto * test_ctx=ggml_init({ggml_tensor_overhead(),nullptr,true});
@@ -226,9 +231,21 @@ DeviceBackendPair Sm8850DeviceFactory::CreatePair() const {
     std::filesystem::create_directories(std::filesystem::u8path(options_.cl_cache));
     set_environment("GGML_OPENCL_KERNEL_CACHE_DIR",std::filesystem::absolute(std::filesystem::u8path(options_.cl_cache)).u8string());
     set_environment("GGML_HEXAGON_ARCH","81");
-    const auto o=options_;const auto l=ledger_;
-    return {std::make_unique<LlamaCppAdapter>(MakeLlamaDeviceHooks([o,l]{return make_binding(o,l,false);}),false),
-            std::make_unique<LlamaCppAdapter>(MakeLlamaDeviceHooks([o,l]{return make_binding(o,l,true);}),true)};
+    auto o=options_;const auto l=ledger_;
+    auto admission=MakeAndroidDeviceAdmission(uint64_t(o.policy.mem_floor_mib)*MiB,[sink=o.telemetry](const GraphRequest & r,const std::string & backend,const DeviceAdmissionResult & a){
+        if(!sink)return;
+        auto finite=[](double v){return std::isfinite(v)?Json(v):Json();};
+        sink->Emit("device_admission",MonotonicMs(),{{"backend",backend},{"request_id",double(r.id)},
+            {"begin",int(r.begin)},{"end",int(r.end)},{"r_begin",int(r.r_begin)},{"r_end",int(r.r_end)},
+            {"allowed",a.allowed},{"reason",a.reason},{"wait_ms",a.wait_ms},{"probe_ms",a.probe_ms},
+            {"blocked",int(a.blocked)},{"after_ms",a.after_ms},{"sample_ms",a.sample.timestamp_ms},{"battery",finite(a.sample.battery)},
+            {"skin",finite(a.sample.skin)},{"max_nsp",finite(a.sample.nsp)},{"thermal_status",a.sample.status},
+            {"mem_available",double(a.sample.mem_available)}});
+    },o.thermal_monitor,uint64_t(o.policy.mem_reopen_mib)*MiB);
+    o.admission=admission;
+    DeviceBackendPair pair{std::make_unique<LlamaCppAdapter>(MakeLlamaDeviceHooks([o,l]{return make_binding(o,l,false);}),false),
+                          std::make_unique<LlamaCppAdapter>(MakeLlamaDeviceHooks([o,l]{return make_binding(o,l,true);}),true)};
+    pair.htp->ConfigureAdmission(admission,"hexagon");pair.gpu->ConfigureAdmission(admission,"opencl");return pair;
 }
 #elif defined(HETEROLOOP_LLAMA)
 DeviceBackendPair Sm8850DeviceFactory::CreatePair() const {throw std::runtime_error("SM8850 requires linked Hexagon and OpenCL backends");}

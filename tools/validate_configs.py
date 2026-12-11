@@ -17,6 +17,7 @@ EXE = str(args.replay.resolve())
 
 
 def run(*options, ok=True):
+    options = (("--experiment", "custom") + options) if "--matrix" not in options and "--ablation" not in options else options
     result = subprocess.run([EXE, *map(str, options)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     assert (result.returncode == 0) == ok, (options, result.stdout[-1000:], result.stderr)
     if not ok:

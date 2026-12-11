@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Run on flint-1063 only; serialize and record PLK110 bring-up operations."""
 import argparse
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -52,8 +54,21 @@ def snapshot(label, directory):
 
 def safe(record):
     return (record['thermal_status'] in (0, 1) and record['mem_available_kib'] is not None
-            and all(record[k] is not None and record[k] <= limit
+            and record['mem_available_kib'] >= 1536 * 1024
+            and all(record[k] is not None and math.isfinite(record[k]) and 0 <= record[k] <= limit
                     for k, limit in [('battery', 40.5), ('skin', 43.0), ('max_nsp', 60.0)]))
+
+
+def verify_inventory(raw, expected):
+    actual = {}
+    for line in raw.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) != 2 or not re.fullmatch('[0-9a-f]{64}', parts[0]) or parts[1] in actual:
+            raise ValueError('Invalid/duplicate package inventory')
+        actual[parts[1]] = parts[0]
+    if actual != expected:
+        raise RuntimeError('Device/host package hash mismatch')
+    return len(actual)
 
 
 def foreign(processes, own_pid=None, allow_helpers=False):
@@ -89,7 +104,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=['probe', 'stage', 'run', 'inventory', 'cleanup'])
     parser.add_argument('--label', default='initial')
-    parser.add_argument('--mode', default='unit', choices=['weight_audit', 'unit', 'e1_equiv', 'e52_toolwait', 'e6_matrix', 'generate'])
+    parser.add_argument('--mode', default='unit', choices=['weight_audit', 'unit', 'e1_equiv', 'e52_toolwait', 'e6_matrix', 'generate', 'baseline'])
     parser.add_argument('--prompt-file', default='prompts/smoke.txt')
     parser.add_argument('--extra', nargs=argparse.REMAINDER, default=[])
     args = parser.parse_args()
@@ -97,7 +112,7 @@ def main():
         raise ValueError('Label must be a single filename component')
     if not re.fullmatch(r'prompts/[A-Za-z0-9_-]+\.txt', args.prompt_file):
         raise ValueError('Prompt file must be inside prompts/*.txt')
-    allowed = {'--ablation', '--config', '--fixed-output-depth', '--tool-window-ms', '--max-new-tokens', '--tool-result-file'}
+    allowed = {'--ablation', '--experiment', '--config', '--fixed-output-depth', '--tool-window-ms', '--max-new-tokens', '--tool-result-file', '--warmup-tokens', '--measure-tokens', '--baseline-order'}
     if len(args.extra) % 2:
         raise ValueError('Expected flag/value pairs')
     for flag, value in zip(args.extra[::2], args.extra[1::2]):
@@ -129,10 +144,22 @@ def main():
             if not safe(record):
                 raise RuntimeError('Thermal guard paused operation; unsafe or unknown measurement')
             if args.action == 'inventory':
-                directory.joinpath('package.sha256').write_text(adb('shell', 'cd ' + PHONE +
-                    ' && sha256sum heteroloop_android_cli heteroloop_replay lib/*.so ouro-q4.gguf prompts/smoke.txt'))
+                raw = adb('shell', 'cd ' + PHONE +
+                    ' && sha256sum heteroloop_android_cli heteroloop_replay lib/*.so ouro-q4.gguf profiles/*.json configs/*.json prompts/*.txt')
+                directory.joinpath('package.sha256').write_text(raw)
+                package = ROOT / 'package'
+                expected = {}
+                for pattern in ('heteroloop_android_cli', 'heteroloop_replay', 'lib/*.so', 'ouro-q4.gguf', 'profiles/*.json', 'configs/*.json', 'prompts/*.txt'):
+                    for path in package.glob(pattern):
+                        h = hashlib.sha256()
+                        with path.open('rb') as stream:
+                            for block in iter(lambda: stream.read(8*1024*1024), b''):
+                                h.update(block)
+                        expected[path.relative_to(package).as_posix()] = h.hexdigest()
+                count = verify_inventory(raw, expected)
+                directory.joinpath('package_verified.json').write_text(json.dumps(dict(matched_files=count)))
                 directory.joinpath('cl-cache.txt').write_text(adb('shell',
-                    'find ' + PHONE + '/.cl_cache -type f; du -sk ' + PHONE + '/.cl_cache'))
+                    'if [ -d ' + PHONE + '/.cl_cache ]; then find ' + PHONE + '/.cl_cache -type f; du -sk ' + PHONE + '/.cl_cache; else echo CACHE_NOT_CREATED; fi'))
                 return
             if args.action == 'stage':
                 adb('shell', 'mkdir -p ' + PHONE)
@@ -191,8 +218,10 @@ def main():
                 raise RuntimeError('Device CLI failed: ' + str(process.returncode))
         finally:
             try:
-                _, final_processes = snapshot('end', directory)
+                final_record, final_processes = snapshot('end', directory)
                 foreign(final_processes)
+                if args.action != 'probe' and not safe(final_record):
+                    raise RuntimeError('Unsafe or unknown final measurement; operation not accepted')
             finally:
                 lock.seek(0)
                 lock.truncate()

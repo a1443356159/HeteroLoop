@@ -37,6 +37,7 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         llama_hl_result y;
         const auto status=llama_hl_run(*binding->model,binding->backend,binding->planes,q,y);
         if(status!=GGML_STATUS_SUCCESS){x.status=BackendStatus::SYNC_FAIL;return x;}
+        x.graph_compute_ms=y.graph_compute_ms;
         if(binding->reconcile_workspace&&!binding->reconcile_workspace()){x.status=BackendStatus::UNAVAILABLE;return x;}
         x.elapsed_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
         x.hidden=std::move(y.hidden);x.logits=std::move(y.logits);

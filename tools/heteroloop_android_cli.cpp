@@ -28,7 +28,7 @@ std::vector<llama_token> tokenize(const CliConfig & c,const std::string & path,b
     if(n<1)throw std::runtime_error("tokenization failed");
     tokens.resize(size_t(n));return tokens;
 }
-Sm8850Options options(const CliConfig & c,PolicyConfig p,TelemetryEmitter * telemetry=nullptr){Sm8850Options o;o.model=c.model;o.cl_cache=c.cl_cache;o.capacity=c.capacity;o.policy=std::move(p);o.telemetry=telemetry;o.Validate();return o;}
+Sm8850Options options(const CliConfig & c,PolicyConfig p,TelemetryEmitter * telemetry=nullptr,std::shared_ptr<ThermalMonitor> monitor={}){Sm8850Options o;o.model=c.model;o.cl_cache=c.cl_cache;o.capacity=c.capacity;o.policy=std::move(p);o.telemetry=telemetry;o.thermal_monitor=std::move(monitor);o.Validate();return o;}
 std::shared_ptr<PhysicalMemoryLedger> ledger(const PolicyConfig & p) {
     const auto m=ProcMemReader{}.Read();if(!m.mem_known)throw std::runtime_error("MemAvailable unavailable");
     return std::make_shared<PhysicalMemoryLedger>(m.mem_available,m.mem_available,uint64_t(p.mem_floor_mib)*MiB);
@@ -49,8 +49,8 @@ void observe_resources(HeteroLoopRuntime & runtime,ForegroundFrameProbe & foregr
         {"webgl_p95_ms",std::isfinite(sample.webgl_p95_ms)?Json(sample.webgl_p95_ms):Json()},{"qos",int(runtime.qos())}});
 }
 void run_runtime(const CliConfig & c,const Profile & profile,const std::vector<llama_token> & tokens,PolicyConfig policy,double window,TelemetryEmitter & out) {
-    ThermalMonitor thermal;
-    auto memory=ledger(policy);auto pair=Sm8850DeviceFactory(options(c,policy,&out),memory).CreatePair();
+    auto thermal=std::make_shared<ThermalMonitor>();
+    auto memory=ledger(policy);auto pair=Sm8850DeviceFactory(options(c,policy,&out,thermal),memory).CreatePair();
     RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;config.telemetry=&out;
     config.physical_memory=memory;config.capture_device_snapshots=true;
     HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
@@ -62,7 +62,7 @@ void run_runtime(const CliConfig & c,const Profile & profile,const std::vector<l
         if(runtime.SubmitAgentEvent(e)!=EventDisposition::Accepted)throw std::runtime_error("agent event rejected");
         out.Emit("agent_event",e.monotonic_us/1000.0,{{"stage",int(stage)},{"kind",int(kind)},{"call_id",e.call_id}});
     };
-    auto observe=[&]{observe_resources(runtime,foreground,thermal,proc,inflation,out);};
+    auto observe=[&]{observe_resources(runtime,foreground,*thermal,proc,inflation,out);};
     event(AgentStage::TOOL_CALL,AgentEventKind::StartRequest);
     const auto start=MonotonicMs();int32_t next_token=0;
     for(size_t i=0;i<tokens.size();++i){
@@ -78,7 +78,8 @@ void run_runtime(const CliConfig & c,const Profile & profile,const std::vector<l
         // Observations cannot self-calibrate under foreground contention. The
         // tracker intentionally remains unknown until explicit reference calibration.
         inflation.Observe(unsigned(i+1),step.result.elapsed_ms,step.result.request.r_end);
-        out.Emit("device_token",MonotonicMs(),{{"position",int(i)},{"next_token",step.next_token},{"elapsed_ms",step.result.elapsed_ms},{"output_depth",int(step.result.request.r_end)}});
+        out.Emit("device_token",MonotonicMs(),{{"position",int(i)},{"next_token",step.next_token},{"elapsed_ms",step.result.elapsed_ms},{"output_depth",int(step.result.request.r_end)},
+            {"graph_compute_ms",step.result.graph_compute_ms},{"backend_wall_ms",step.result.backend_wall_ms},{"admission_wait_ms",step.result.admission_wait_ms}});
     }
     const auto prefix_before=runtime.snapshot().exact_prefix[3];
     event(AgentStage::TOOL_WAIT,AgentEventKind::ToolIssued,"tool-1");
@@ -102,6 +103,68 @@ void run_runtime(const CliConfig & c,const Profile & profile,const std::vector<l
     if(barrier.action!=BarrierAction::Pass)throw std::runtime_error("native Strict failed");
 }
 uint64_t hash_words(const std::vector<uint16_t> & words){uint64_t h=1469598103934665603ULL;for(auto w:words){h^=w;h*=1099511628211ULL;}return h;}
+struct BaselineTotals {
+    double graph=0,backend=0,admission=0,probe=0,wall=0,queue=0;
+    std::vector<double> graphs;
+    std::vector<int32_t> sampled;
+};
+void run_baseline(const CliConfig & c,const Profile & profile,const std::vector<llama_token> & prompt,TelemetryEmitter & out) {
+    const auto policy=c.Effective(c.ablation);const auto count=c.warmup_tokens+c.measure_tokens;
+    auto pass=[&](bool reference){
+        auto memory=ledger(policy);auto pair=Sm8850DeviceFactory(options(c,policy,&out),memory).CreatePair();
+        BaselineTotals totals;
+        auto record=[&](unsigned pos,const StagedResult & x,int32_t sampled,double wall){
+            if(x.status!=BackendStatus::OK||x.graph_compute_ms<=0)throw std::runtime_error("baseline graph failed");
+            const bool measured=pos>=c.warmup_tokens;
+            out.Emit("baseline_step",MonotonicMs(),{{"path",reference?"reference":"runtime_b0"},{"position",int(pos)},
+                {"input_token",int(prompt[pos%prompt.size()])},{"sampled_token",sampled},{"measured",measured},
+                {"graph_compute_ms",x.graph_compute_ms},{"backend_wall_ms",x.backend_wall_ms},
+                {"admission_wait_ms",x.admission_wait_ms},{"probe_ms",x.admission_probe_ms},{"queue_ms",x.queue_wait_ms},{"step_wall_ms",wall}});
+            totals.sampled.push_back(sampled);
+            if(measured){totals.graph+=x.graph_compute_ms;totals.backend+=x.backend_wall_ms;totals.admission+=x.admission_wait_ms;
+                totals.probe+=x.admission_probe_ms;totals.queue+=x.queue_wait_ms;totals.wall+=wall;totals.graphs.push_back(x.graph_compute_ms);}
+        };
+        if(reference){
+            auto master=memory->Reserve("baseline.master",PhysicalMemoryLedger::KVBytes(c.capacity));
+            auto hidden=memory->Reserve("baseline.hidden",64*MiB);if(!master||!hidden)throw std::runtime_error("baseline admission");
+            struct Release {std::shared_ptr<PhysicalMemoryLedger> m;MemoryLease a,b;~Release(){m->Release(a,true);m->Release(b,true);}} release{memory,*master,*hidden};
+            KvManager kv(c.capacity,4096,memory);HiddenStatePool pool;HtpOwner owner(std::move(pair.htp),kv);
+            AdrenoWorker gpu(std::move(pair.gpu),owner,pool,8,policy); // same dual residency as runtime B0
+            for(unsigned pos=0;pos<count;++pos){
+                const auto started=MonotonicMs();GraphRequest r;r.id=pos+1;r.begin=pos;r.end=pos+1;r.tokens={prompt[pos%prompt.size()]};
+                r.device_generation=owner.generation();r.export_features=policy.token_safety_guard;ConfigureGraph(r,policy);
+                auto x=owner.Submit(kv.Prepare(std::move(r))).get();
+                if(x.logits.empty()||owner.Commit(x).get()!=CommitStatus::Committed)throw std::runtime_error("baseline reference commit failed");
+                const auto token=int32_t(std::max_element(x.logits.begin(),x.logits.end())-x.logits.begin());record(pos,x,token,MonotonicMs()-started);
+            }
+        }else{
+            RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;config.telemetry=&out;
+            config.physical_memory=memory;config.capture_device_snapshots=true;
+            HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
+            for(unsigned pos=0;pos<count;++pos){const auto started=MonotonicMs();auto step=runtime.AdvanceStep(prompt[pos%prompt.size()],{});
+                if(step.status!=StepStatus::Produced)throw std::runtime_error("baseline runtime step failed");
+                record(pos,step.result,step.next_token,MonotonicMs()-started);
+            }
+        }
+        auto sorted=totals.graphs;std::sort(sorted.begin(),sorted.end());
+        const auto rate=[&](double ms){return ms>0?1000*c.measure_tokens/ms:0;};
+        out.Emit("baseline_summary",MonotonicMs(),{{"path",reference?"reference":"runtime_b0"},{"reference_kind","same_bridge_full_r4"},
+            {"simulation",false},{"acceptance_signed",false},{"fixed_history",true},{"capacity",int(c.capacity)},
+            {"warmup_tokens",int(c.warmup_tokens)},{"measured_tokens",int(c.measure_tokens)},{"position_begin",int(c.warmup_tokens)},{"position_end",int(count)},
+            {"graph_ms",totals.graph},{"graph_median_ms",(sorted[(sorted.size()-1)/2]+sorted[sorted.size()/2])/2},{"backend_ms",totals.backend},{"admission_ms",totals.admission},
+            {"probe_ms",totals.probe},{"queue_ms",totals.queue},{"step_wall_ms",totals.wall},
+            {"graph_tokens_per_second",rate(totals.graph)},{"backend_tokens_per_second",rate(totals.backend)},{"end_to_end_tokens_per_second",rate(totals.wall)},
+            {"orchestration_ms",std::max(0.0,totals.wall-totals.backend-totals.admission)},
+            {"ledger_peak_bytes",double(memory->peak())}});
+        return totals;
+    };
+    BaselineTotals reference,runtime;
+    if(c.baseline_order=="reference_first"){reference=pass(true);runtime=pass(false);}else{runtime=pass(false);reference=pass(true);}
+    const bool equal=reference.sampled==runtime.sampled;
+    out.Emit("baseline_comparison",MonotonicMs(),{{"sampled_ids_equal",equal},{"graph_ratio_runtime_over_reference",runtime.graph/reference.graph},
+        {"reference_kind","same_bridge_full_r4"},{"order",c.baseline_order},{"standard_llama_context_reference",false}});
+    if(!equal)throw std::runtime_error("baseline paths sampled different tokens");
+}
 void run_generation(const CliConfig & c,const Profile & profile,const std::vector<llama_token> & prompt,TelemetryEmitter & out) {
     const auto policy=c.Effective(c.ablation);
     const auto tool=c.tool_result_file.empty()?std::vector<llama_token>{}:tokenize(c,c.tool_result_file,false);
@@ -110,32 +173,19 @@ void run_generation(const CliConfig & c,const Profile & profile,const std::vecto
     std::unique_ptr<llama_model,decltype(&llama_model_free)> vocabulary(llama_model_load_from_file(c.model.c_str(),params),llama_model_free);
     if(!vocabulary)throw std::runtime_error("generation vocabulary unavailable");
     const auto * vocab=llama_model_get_vocab(vocabulary.get());
-    ThermalMonitor thermal;auto memory=ledger(policy);auto pair=Sm8850DeviceFactory(options(c,policy,&out),memory).CreatePair();
+    auto thermal=std::make_shared<ThermalMonitor>();auto memory=ledger(policy);auto pair=Sm8850DeviceFactory(options(c,policy,&out,thermal),memory).CreatePair();
     RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;
     config.telemetry=&out;config.physical_memory=memory;config.capture_device_snapshots=true;
     HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
     ForegroundFrameProbe foreground(c.probe_timeout_ms);HtpInflationTracker inflation(profile);ProcMemReader proc;
     if(!c.foreground_socket.empty()){std::string error;if(!foreground.Open(c.foreground_socket,error))throw std::runtime_error(error);}
     std::string text,bytes_hex;Json::Array token_ids;
-    GenerationHooks hooks;hooks.now_ms=MonotonicMs;ThermalAdmissionGuard admission;
-    hooks.observe=[&]{
-        runtime.SetDeviceAdmission(false);
-        const auto started=MonotonicMs();double after=started;
-        for(;;){
-            const auto sample=thermal.WaitAfter(after);const auto now=MonotonicMs();
-            observe_resources(runtime,foreground,thermal,proc,inflation,out);
-            const bool allowed=admission.Allow(sample,now,after)&&runtime.qos()!=QoS::URGENT;
-            out.Emit("thermal_admission",now,{{"allowed",allowed},{"sample_ms",sample.monotonic_ms},
-                {"after_ms",after},{"wait_ms",now-started},{"nsp_pause_c",52},{"nsp_resume_c",45}});
-            if(allowed){runtime.SetDeviceAdmission(true);return;}
-            if(now-started>120000)throw std::runtime_error("thermal admission timeout; inference paused");
-            after=now;
-        }
-    };
+    GenerationHooks hooks;hooks.now_ms=MonotonicMs;
+    hooks.observe=[&]{observe_resources(runtime,foreground,*thermal,proc,inflation,out);};
     hooks.is_eog=[vocab](int32_t token){return llama_vocab_is_eog(vocab,token);};
     hooks.event=[&](const AgentEvent & e){out.Emit("agent_event",e.monotonic_us/1000.0,
         {{"stage",int(e.stage)},{"kind",int(e.kind)},{"call_id",e.call_id}});};
-    hooks.tool_wait=[&](double ms){const auto start=MonotonicMs();do{observe_resources(runtime,foreground,thermal,proc,inflation,out);
+    hooks.tool_wait=[&](double ms){const auto start=MonotonicMs();do{observe_resources(runtime,foreground,*thermal,proc,inflation,out);
         const auto remaining=ms-(MonotonicMs()-start);if(remaining<=0)break;
         std::this_thread::sleep_for(std::chrono::duration<double,std::milli>(std::min(policy.epoch_ms,remaining)));
     }while(true);};
@@ -194,14 +244,16 @@ int main(int argc,char ** argv) {
         const auto tokens=c.mode==DeviceMode::WeightAudit?std::vector<llama_token>{}:tokenize(c,c.prompt_file);
         std::ofstream file;if(!c.output.empty()){file.open(std::filesystem::u8path(c.output));if(!file)throw std::runtime_error("cannot open output");}
         TelemetryEmitter out(c.output.empty()?std::cout:file);
-        out.Emit("device_run",MonotonicMs(),{{"mode",DeviceModeName(c.mode)},{"device","PLK110"},{"platform","SM8850/v81/Adreno840"},{"simulation",false},{"acceptance_signed",false},{"model",c.model},{"policy",p.ToJson()}});
+        out.Emit("device_run",MonotonicMs(),{{"mode",DeviceModeName(c.mode)},{"experiment",c.experiment},{"ablation",c.experiment=="ablation"?Json(int(c.ablation)):Json()},
+            {"device","PLK110"},{"platform","SM8850/v81/Adreno840"},{"simulation",false},{"acceptance_signed",false},{"model",c.model},{"policy",p.ToJson()}});
         if(c.mode==DeviceMode::WeightAudit){out.Emit("weight_audit",MonotonicMs(),Sm8850DeviceFactory::AuditWeights().ToJson().object());return 0;}
         if(p.profile_only){out.Emit("policy_config",MonotonicMs(),p.ToJson().object());return 0;}
         if(c.mode==DeviceMode::Generate){run_generation(c,profile,tokens,out);return 0;}
+        if(c.mode==DeviceMode::Baseline){run_baseline(c,profile,tokens,out);return 0;}
         if(c.mode==DeviceMode::Equivalence){const auto reference=equivalence_pass(c,tokens,0,out);bool equal=true;
             for(unsigned split=1;split<4;++split){const bool match=reference==equivalence_pass(c,tokens,split,out);equal=equal&&match;out.Emit("e1_equivalence",MonotonicMs(),{{"split",int(split)},{"fp16_bitwise_equal",match},{"fp16_words_compared",double(reference.size())},{"acceptance_signed",false}});}return equal?0:2;
         }
-        if(c.mode==DeviceMode::Matrix){for(unsigned arm=0;arm<6;++arm){auto arm_policy=c.Effective(arm);if(arm&&!c.file_values.count("fixed_output_depth")&&!c.overrides.count("fixed_output_depth"))arm_policy.fixed_output_depth=2;
+        if(c.mode==DeviceMode::Matrix){for(unsigned arm=0;arm<6;++arm){auto arm_policy=c.Effective(arm);
             out.Emit("matrix_arm",MonotonicMs(),{{"ablation",int(arm)},{"foreground_source",c.foreground_socket}});run_runtime(c,profile,tokens,arm_policy,c.tool_window_ms<0?400:c.tool_window_ms,out);}}
         else if(c.mode==DeviceMode::ToolWait){const auto windows=c.tool_window_ms<0?std::vector<double>{0,400,1000}:std::vector<double>{c.tool_window_ms};for(double window:windows)run_runtime(c,profile,tokens,p,window,out);}
         else run_runtime(c,profile,tokens,p,c.tool_window_ms<0?0:c.tool_window_ms,out);

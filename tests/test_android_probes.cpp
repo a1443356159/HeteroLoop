@@ -111,7 +111,7 @@ void dma_transport(){auto dma=std::make_shared<DmaBufHeapTransport>();check(!dma
 void cli_parity(){const auto schema=PolicyConfig{}.ToJson();check(schema.object().size()==57);
     for(const auto & field:schema.object()){
         std::string key=field.first;std::replace(key.begin(),key.end(),'_','-');const auto dump=field.second.Dump();const auto val=dump.front()=='"'?field.second.string():dump;
-        std::vector<std::string> args={"runner","--"+key,val};const auto replay=ParseCli(args,CliTarget::Replay);args.insert(args.end(),{"--model","m.gguf","--prompt-file","p.txt"});const auto android=ParseCli(args,CliTarget::Android);check(replay.Effective(5).ToJson().Dump()==android.Effective(5).ToJson().Dump());
+        std::vector<std::string> args={"runner","--experiment","custom","--"+key,val};const auto replay=ParseCli(args,CliTarget::Replay);args.insert(args.end(),{"--model","m.gguf","--prompt-file","p.txt"});const auto android=ParseCli(args,CliTarget::Android);check(replay.Effective(5).ToJson().Dump()==android.Effective(5).ToJson().Dump());
     }
     Fixture f("cli");f.write("config.json","{\"chunk_size\":8}");auto c=ParseCli({"r","--chunk-size","32","--config",(f.root/"config.json").u8string()},CliTarget::Replay);check(c.Effective(5).chunk_size==32);
     rejects([]{ParseCli({"r","--matrix","--htp-full","1"},CliTarget::Replay);});rejects([]{ParseCli({"r","--adaptive-depth","yes"},CliTarget::Replay);});rejects([]{ParseCli({"r","--chunk-size","0"},CliTarget::Replay);});

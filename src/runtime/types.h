@@ -77,6 +77,7 @@ struct StagedResult {
     NumericClass numeric = NumericClass::HTP_REFERENCE;
     bool exact_dependency = false, staging_visible = false;
     double elapsed_ms = 0;
+    double admission_wait_ms=0,admission_probe_ms=0,backend_wall_ms=0,graph_compute_ms=0,queue_wait_ms=0;
     std::vector<KVSlice> slices;
     std::vector<float> hidden, logits;
     Features features;

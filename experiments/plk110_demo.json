@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "capacity": 512,
+  "prompt_file": "prompts/smoke.txt",
+  "stages": [
+    {
+      "name": "weight_audit",
+      "mode": "weight_audit",
+      "extra": [
+        "--ablation",
+        "B0",
+        "--config",
+        "configs/demo_b0.json"
+      ]
+    },
+    {
+      "name": "unit",
+      "mode": "unit",
+      "extra": [
+        "--ablation",
+        "B0",
+        "--config",
+        "configs/demo_b0.json"
+      ]
+    },
+    {
+      "name": "e1",
+      "mode": "e1_equiv",
+      "extra": [
+        "--ablation",
+        "B0",
+        "--config",
+        "configs/demo_b0.json"
+      ]
+    },
+    {
+      "name": "tool_demand",
+      "mode": "e52_toolwait",
+      "extra": [
+        "--ablation",
+        "B5",
+        "--config",
+        "configs/demo_b5.json",
+        "--tool-window-ms",
+        "400"
+      ]
+    },
+    {
+      "name": "tool_ondemand",
+      "mode": "e52_toolwait",
+      "extra": [
+        "--ablation",
+        "B5",
+        "--config",
+        "configs/demo_b5_on_demand.json",
+        "--tool-window-ms",
+        "400"
+      ]
+    },
+    {
+      "name": "generate",
+      "mode": "generate",
+      "extra": [
+        "--ablation",
+        "B0",
+        "--config",
+        "configs/demo_b0.json",
+        "--max-new-tokens",
+        "8"
+      ]
+    },
+    {
+      "name": "tool_generate",
+      "mode": "generate",
+      "extra": [
+        "--ablation",
+        "B0",
+        "--config",
+        "configs/demo_b0.json",
+        "--max-new-tokens",
+        "8",
+        "--tool-result-file",
+        "prompts/tool_result.txt",
+        "--tool-window-ms",
+        "400"
+      ]
+    },
+    {
+      "name": "baseline_reference_first",
+      "mode": "baseline",
+      "extra": [
+        "--ablation",
+        "B0",
+        "--config",
+        "configs/demo_b0.json",
+        "--warmup-tokens",
+        "2",
+        "--measure-tokens",
+        "8",
+        "--baseline-order",
+        "reference_first"
+      ]
+    },
+    {
+      "name": "baseline_runtime_first",
+      "mode": "baseline",
+      "extra": [
+        "--ablation",
+        "B0",
+        "--config",
+        "configs/demo_b0.json",
+        "--warmup-tokens",
+        "2",
+        "--measure-tokens",
+        "8",
+        "--baseline-order",
+        "runtime_first"
+      ]
+    }
+  ]
+}

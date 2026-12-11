@@ -1,0 +1,6 @@
+{
+  "token_safety_guard": false,
+  "timing_policy": "on_demand",
+  "graph_cache_enabled": true,
+  "fixed_output_depth": 2
+}

@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "capacity": 512,
+  "prompt_file": "prompts/smoke.txt",
+  "stages": [
+    {
+      "name": "b0",
+      "mode": "e52_toolwait",
+      "extra": [
+        "--ablation",
+        "B0",
+        "--config",
+        "configs/demo_b0.json",
+        "--tool-window-ms",
+        "400"
+      ]
+    },
+    {
+      "name": "b1",
+      "mode": "e52_toolwait",
+      "extra": [
+        "--ablation",
+        "B1",
+        "--config",
+        "configs/demo_b1.json",
+        "--tool-window-ms",
+        "400"
+      ]
+    },
+    {
+      "name": "b2",
+      "mode": "e52_toolwait",
+      "extra": [
+        "--ablation",
+        "B2",
+        "--config",
+        "configs/demo_b2.json",
+        "--tool-window-ms",
+        "400"
+      ]
+    },
+    {
+      "name": "b3",
+      "mode": "e52_toolwait",
+      "extra": [
+        "--ablation",
+        "B3",
+        "--config",
+        "configs/demo_b3.json",
+        "--tool-window-ms",
+        "400"
+      ]
+    },
+    {
+      "name": "b4",
+      "mode": "e52_toolwait",
+      "extra": [
+        "--ablation",
+        "B4",
+        "--config",
+        "configs/demo_b4.json",
+        "--tool-window-ms",
+        "400"
+      ]
+    },
+    {
+      "name": "b5",
+      "mode": "e52_toolwait",
+      "extra": [
+        "--ablation",
+        "B5",
+        "--config",
+        "configs/demo_b5.json",
+        "--tool-window-ms",
+        "400"
+      ]
+    }
+  ]
+}

@@ -63,7 +63,7 @@ void AdrenoWorker::Run() {
                 if(w.request.device_generation!=owner_.generation())c.staged.status=BackendStatus::STALE_GENERATION;
                 else {
                     if(backend_generation!=w.request.device_generation){if(!backend_->Reset(w.request.device_generation))throw std::runtime_error("GPU reset failed");backend_generation=w.request.device_generation;}
-                    c.staged=backend_->Execute(w.request);
+                    c.staged=backend_->ExecuteAdmitted(w.request,[this,&w]{std::lock_guard<std::mutex> lock(mutex_);return stopping_||qos_>=QoS::RED||cancelled_.count(w.request.id);});
                 }
             }catch(...){c.staged.status=BackendStatus::SYNC_FAIL;}
             if(c.staged.status==BackendStatus::SYNC_FAIL||c.staged.status==BackendStatus::TIMEOUT)failures_.fetch_add(1,std::memory_order_release);

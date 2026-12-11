@@ -172,20 +172,9 @@ void thermal_stop() {
     }
     {
         ThermalMonitor monitor{ThermalZoneReader(fixture)};const auto after=MonotonicMs();
-        const auto fresh=monitor.WaitAfter(after);CHECK(fresh.sensor_complete&&fresh.monotonic_ms>after);
-        CHECK(!monitor.WaitAfter(fresh.monotonic_ms,10).known);
+        const auto fresh=monitor.WaitAfter(after);CHECK(fresh.sensor_complete&&fresh.collection_started_ms>after);
         CHECK(monitor.WaitAfter(fresh.monotonic_ms).monotonic_ms>fresh.monotonic_ms);
     }
-    ThermalAdmissionGuard gate;ThermalSample sample;sample.known=true;sample.sensor_complete=true;
-    sample.android_status=0;sample.monotonic_ms=101;sample.celsius={{"battery",32},{"skin",32},{"NSPHMX0",40}};
-    CHECK(gate.Allow(sample,102,100));CHECK(!gate.Allow(sample,102,101));
-    sample.celsius["NSPHMX0"]=50;CHECK(!gate.Allow(sample,102,100)); // stale observation latched a pause
-    sample.celsius["NSPHMX0"]=45;CHECK(gate.Allow(sample,102,100));
-    sample.celsius["NSPHMX0"]=52;CHECK(!gate.Allow(sample,102,100));
-    sample.celsius["NSPHMX0"]=48;CHECK(!gate.Allow(sample,102,100));
-    sample.celsius["NSPHMX0"]=44;CHECK(gate.Allow(sample,102,100));
-    sample.celsius.erase("battery");CHECK(!gate.Allow(sample,102,100));
-    sample.celsius["battery"]=32;sample.android_status=2;CHECK(!gate.Allow(sample,102,100));
     const auto profile=GetProfile();auto hp=std::make_shared<MockProbe>();RuntimeConfig config;
     config.capacity=8;config.policy=PolicyConfig::Ablation(5);config.policy.fixed_output_depth=2;
     HeteroLoopRuntime rt(profile,std::make_unique<MockHTPBackend>(profile,hp),std::make_unique<MockAdrenoBackend>(profile,std::make_shared<MockProbe>()),config);

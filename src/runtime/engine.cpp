@@ -204,6 +204,7 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
         }
     }
     auto job=coordinator_.debt.Next(frontier,now);if(!job)return;
+    if(!config_.flags.hetero_repair)return; // No optional background work in B1; Strict still catches up.
     const auto stage=coordinator_.agent.stage();
     const bool deep_read=read_demand_||stage==AgentStage::PLANNING||stage==AgentStage::RESULT_REASONING;
     const bool wait=stage==AgentStage::TOOL_WAIT;

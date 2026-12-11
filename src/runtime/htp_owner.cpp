@@ -1,4 +1,5 @@
 #include "runtime/htp_owner.h"
+#include <chrono>
 
 namespace heteroloop {
 namespace { std::atomic<bool> process_owner_active{false};std::atomic<uint64_t> process_generation{0}; }
@@ -17,10 +18,12 @@ HtpOwner::~HtpOwner() {
     process_owner_active.store(false,std::memory_order_release);
 }
 std::future<StagedResult> HtpOwner::Submit(GraphRequest r) {
+    const auto queued=std::chrono::steady_clock::now();
     auto p=std::make_shared<std::promise<StagedResult>>(); auto f=p->get_future();
     std::lock_guard<std::mutex> lock(mutex_);
     if(stopping_ || commands_.size()>=capacity_) { StagedResult x; x.request=r; x.status=BackendStatus::BACKPRESSURE; p->set_value(x); return f; }
-    commands_.push_back({[this,p,r=std::move(r)]() mutable {
+    commands_.push_back({[this,p,r=std::move(r),queued]() mutable {
+        const auto queue_wait=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-queued).count();
         StagedResult x; x.request=r;
         {
             std::lock_guard<std::mutex> guard(mutex_);
@@ -28,13 +31,13 @@ std::future<StagedResult> HtpOwner::Submit(GraphRequest r) {
         }
         if(r.device_generation!=generation()) { x.status=BackendStatus::STALE_GENERATION; p->set_value(x); return; }
         if(store_.IsCancelled(r)) { x.status=BackendStatus::CANCELLED; p->set_value(x); return; }
-        try { x=backend_->Execute(r); } catch(...) { x.status=BackendStatus::SYNC_FAIL; }
+        try { x=backend_->ExecuteAdmitted(r,[this,&r]{std::lock_guard<std::mutex> lock(mutex_);return stopping_||store_.IsCancelled(r);}); } catch(...) { x.status=BackendStatus::SYNC_FAIL; }
         {
             std::lock_guard<std::mutex> guard(mutex_); ++submitted_;
             if(x.status==BackendStatus::SYNC_FAIL) { ++sync_fail_; open_=true; }
             if(x.status==BackendStatus::TIMEOUT) { ++timeout_; open_=true; }
         }
-        p->set_value(std::move(x));
+        x.queue_wait_ms=queue_wait;p->set_value(std::move(x));
     }}); cv_.notify_one(); return f;
 }
 std::future<CommitStatus> HtpOwner::Commit(StagedResult r) {
