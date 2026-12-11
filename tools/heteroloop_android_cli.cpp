@@ -148,15 +148,16 @@ std::vector<uint16_t> equivalence_pass(const CliConfig & c,const std::vector<lla
     auto pair=Sm8850DeviceFactory(options(c,policy,&out),memory).CreatePair();
     auto master=memory->Reserve("equiv.master",PhysicalMemoryLedger::KVBytes(c.capacity));if(!master)throw std::runtime_error("equivalence master admission");
     struct Release {std::shared_ptr<PhysicalMemoryLedger> m;MemoryLease l;~Release(){m->Release(l,true);}} release{memory,*master};
-    KvStore kv(c.capacity,4096,memory);HtpOwner owner(std::move(pair.htp),kv);std::vector<uint16_t> values;
+    KvManager kv(c.capacity,4096,memory);HtpOwner owner(std::move(pair.htp),kv);std::vector<uint16_t> values;
     uint64_t id=0;
     for(unsigned pos=0;pos<tokens.size();++pos){
         GraphRequest request;request.id=++id;request.begin=pos;request.end=pos+1;request.r_end=split?split:4;request.tokens={tokens[pos]};request.device_generation=owner.generation();ConfigureGraph(request,policy);
-        auto result=owner.Submit(kv.Freeze(request)).get();
+        auto result=owner.Submit(kv.Prepare(request)).get();
         if(result.status!=BackendStatus::OK||owner.Commit(result).get()!=CommitStatus::Committed)throw std::runtime_error("E1 decode failure");
         if(split){
             request.id=++id;request.recovery=true;request.tokens.clear();request.hidden=result.hidden;request.r_begin=split;request.r_end=4;request.skip_tok_embd=true;request.skip_lm_head=true;
-            result=owner.Submit(kv.Freeze(request)).get();
+            const auto boundary=kv.AcquireSnapshot().slots[pos][split-1];
+            result=owner.Submit(kv.PrepareRecovery(request,{{pos,split,boundary.version,boundary.epoch}})).get();
             if(result.status!=BackendStatus::OK||owner.Commit(result).get()!=CommitStatus::Committed)throw std::runtime_error("E1 sliced recovery failure");
         }
         for(unsigned round=1;round<=4;++round){const auto payload=kv.ReadSlice(pos,round);

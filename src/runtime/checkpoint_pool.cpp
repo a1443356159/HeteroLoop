@@ -1,6 +1,7 @@
 #include "runtime/checkpoint_pool.h"
 #include "runtime/fp16.h"
 #include <algorithm>
+#include <set>
 
 namespace heteroloop {
 HiddenStatePool::HiddenStatePool(size_t bytes,size_t slot) : slot_bytes_(slot) {
@@ -31,7 +32,12 @@ std::vector<float> HiddenStatePool::Read(HiddenLease l) const {
     const auto b = data_.begin()+l.slot*(slot_bytes_/sizeof(uint16_t));
     std::vector<float> result(slot_bytes_/sizeof(uint16_t));std::transform(b,b+result.size(),result.begin(),FromHalf);return result;
 }
-void HiddenStatePool::MarkInFlight(HiddenLease l) { std::lock_guard<std::mutex> lock(mutex_); auto & e=Validate(l); if(e.state!=LeaseState::Live) throw std::logic_error("fenced hidden"); e.in_flight=true; }
+void HiddenStatePool::MarkInFlight(HiddenLease l) { MarkInFlight(std::vector<HiddenLease>{l}); }
+void HiddenStatePool::MarkInFlight(const std::vector<HiddenLease> & leases) {
+    std::lock_guard<std::mutex> lock(mutex_);std::set<unsigned> slots;
+    for(auto l:leases){const auto & e=Validate(l);if(e.state!=LeaseState::Live||e.in_flight||!slots.insert(l.slot).second)throw std::logic_error("fenced or already submitted hidden");}
+    for(auto l:leases)Validate(l).in_flight=true;
+}
 void HiddenStatePool::Release(HiddenLease l) {
     std::lock_guard<std::mutex> lock(mutex_); auto & e=Validate(l);
     e.state = e.in_flight ? LeaseState::Fenced : LeaseState::Free;

@@ -38,7 +38,7 @@ public:
     Features LatestFeatures() const;
     unsigned capacity() const {return config_.capacity;}
 private:
-    struct Checkpoint {HiddenLease lease;unsigned depth;size_t words;};
+    struct Checkpoint {HiddenLease lease;unsigned depth;size_t words;uint64_t version,epoch;};
     struct Pending {uint64_t job;unsigned end;MemoryLease memory;std::future<GpuCompletion> future;};
     struct HtpPending {uint64_t job;unsigned begin,end;std::future<StagedResult> staged;std::optional<std::future<CommitStatus>> committed;};
     void CheckCoordinator() const;
@@ -48,10 +48,11 @@ private:
     bool Repair(unsigned begin,unsigned end,bool strict);
     GraphRequest RecoveryRequest(unsigned begin,unsigned end);
     GraphRequest RepairRequest(unsigned begin,unsigned end);
+    GraphRequest PrepareRequest(GraphRequest);
     Profile profile_;RuntimeConfig config_;std::thread::id coordinator_thread_;
     std::shared_ptr<PhysicalMemoryLedger> memory_;
     std::vector<MemoryLease> resident_;
-    std::unique_ptr<KvStore> kv_;
+    std::unique_ptr<KvManager> kv_;
     std::unique_ptr<HiddenStatePool> pool_;
     std::unique_ptr<HtpOwner> htp_;
     std::unique_ptr<AdrenoWorker> gpu_;

@@ -20,7 +20,7 @@ ReplaySummary RunReplay(const Profile & profile,const std::string & trace,unsign
     auto policy=override_policy.value_or(PolicyConfig::Ablation(b));
     if(override_flags)policy.SetFlags(*override_flags);
     policy.Validate();const auto flags=policy.Flags();Coordinator coordinator(profile,policy);
-    KvStore kv(64);HiddenStatePool pool(64*4096,4096);
+    KvManager kv(64);HiddenStatePool pool(64*4096,4096);
     auto hp=std::make_shared<MockProbe>(),gp=std::make_shared<MockProbe>();
     HtpOwner htp(std::make_unique<MockHTPBackend>(profile,hp),kv);
     AdrenoWorker gpu(std::make_unique<MockAdrenoBackend>(profile,gp),htp,pool,8,policy);
@@ -34,6 +34,7 @@ ReplaySummary RunReplay(const Profile & profile,const std::string & trace,unsign
     if(flags.profile_only){sum.strict_pass=true;sum.native_strict_pass=true;event("summary",sum.ToJson().object());return sum;}
     const bool deep=trace!="A";const unsigned count=trace=="A"?32:16;
     std::vector<std::vector<float>> hidden(count);std::vector<unsigned> depths(count,4);
+    std::vector<KvResumeBoundary> boundaries(count);
     unsigned gpu_rounds=0;double next_gpu=0;
     auto pressure=[&](unsigned pos){
         ResourceSample sample;sample.now_ms=now;
@@ -45,13 +46,15 @@ ReplaySummary RunReplay(const Profile & profile,const std::string & trace,unsign
         GraphRequest r;r.id=10000+sum.repairs;r.begin=pos;r.end=pos+batch;r.r_begin=depths[pos];
         r.recovery=true;r.skip_tok_embd=true;r.skip_lm_head=true;r.device_generation=htp.generation();
         const auto snap=kv.AcquireSnapshot();bool checkpoint=true;
-        for(unsigned p=pos;p<pos+batch;++p)checkpoint=checkpoint&&depths[p]==r.r_begin&&strict_slot(snap.slots[p][r.r_begin-1]);
-        if(native&&!checkpoint) {
+        for(unsigned p=pos;p<pos+batch;++p)checkpoint=checkpoint&&depths[p]==r.r_begin&&strict_slot(snap.slots[p][r.r_begin-1])&&
+            boundaries[p].prefix_epoch==snap.prefix_epoch&&boundaries[p].version==snap.slots[p][r.r_begin-1].version;
+        if(!checkpoint) {
             r.r_begin=0;r.recovery=false;r.skip_tok_embd=false;r.skip_lm_head=false;
             for(unsigned p=pos;p<pos+batch;++p)r.tokens.push_back(int32_t(100+p));
         }else for(unsigned p=pos;p<pos+batch;++p)r.hidden.insert(r.hidden.end(),hidden[p].begin(),hidden[p].end());
         ConfigureGraph(r,policy);r.allow_b8=policy.allow_b8;r.idle_evidence=load=="Idle";
-        r=kv.Freeze(std::move(r));StagedResult staged;CommitStatus status;
+        r=r.recovery?kv.PrepareRecovery(std::move(r),{boundaries.begin()+pos,boundaries.begin()+pos+batch}):kv.Prepare(std::move(r));
+        StagedResult staged;CommitStatus status;
         event("job_dispatch",{{"position",int(pos)},{"batch",int(batch)},{"device",native?"HTP":"GPU"},{"resume_depth",int(r.r_begin)}});
         if(native){staged=htp.Submit(r).get();status=htp.Commit(staged).get();++sum.htp_batches;}
         else {
@@ -101,11 +104,11 @@ ReplaySummary RunReplay(const Profile & profile,const std::string & trace,unsign
         if(!effective_pass(p,d,true))native_catchup(p,d);
         const auto output=session.AdvanceStep({"replay",1,p},int32_t(100+p),d,ReadMode::STRICT_RECOVERY,true);
         if(output.status!=StepStatus::Produced)throw std::runtime_error("replay decode blocked");
-        now+=output.result.elapsed_ms;hidden[p]=output.result.hidden;++sum.tokens;
+        now+=output.result.elapsed_ms;hidden[p]=output.result.hidden;boundaries[p]={p,d,output.commit_seq,1};++sum.tokens;
         event("token_served",{{"position",int(p)},{"depth",int(d)}});
         if(d<4) {
             coordinator.debt.Register(p,d,4,1,ReadMode::BEST_AVAILABLE,now,now+1000);
-            htp.Control([p,d](KvStore & s){for(unsigned q=d+1;q<=4;++q)s.Materialize(p,p+1,q);}).get();
+            htp.Control([p,d](KvManager & s){for(unsigned q=d+1;q<=4;++q)s.Materialize(p,p+1,q);}).get();
             sum.peak_debt=std::max(sum.peak_debt,coordinator.debt.pending_rounds());optional_work(p+1,false);
         }
     }

@@ -7,7 +7,7 @@ option(HETEROLOOP_LLAMA "Build the patched llama.cpp device adapter" OFF)
 option(HETEROLOOP_SANITIZERS "Enable address/undefined sanitizers on GCC/Clang" OFF)
 find_package(Threads REQUIRED)
 add_library(heteroloop STATIC
-  src/runtime/kv_store.cpp src/runtime/checkpoint_pool.cpp
+  src/runtime/kv_planes.cpp src/runtime/kv_manager.cpp src/runtime/checkpoint_pool.cpp
   src/runtime/memory_ledger.cpp src/runtime/transport.cpp
   src/runtime/htp_owner.cpp src/runtime/adreno_worker.cpp
   src/backends/mock/mock_backend.cpp src/backends/llama_cpp/adapter.cpp
@@ -73,6 +73,16 @@ if(WIN32)
 endif()
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(heteroloop_kv_tests tests/test_kv_manager.cpp)
+  target_link_libraries(heteroloop_kv_tests PRIVATE heteroloop)
+  target_compile_definitions(heteroloop_kv_tests PRIVATE HL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+  if(NOT MSVC)
+    target_compile_options(heteroloop_kv_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  foreach(t transactions read_contract checkpoints lifetime cancel_race queued_cancel gpu_cancel gpu_backpressure)
+    add_test(NAME kv_manager_${t} COMMAND heteroloop_kv_tests ${t})
+    set_tests_properties(kv_manager_${t} PROPERTIES TIMEOUT 20)
+  endforeach()
   add_executable(heteroloop_android_tests tests/test_android_probes.cpp)
   target_link_libraries(heteroloop_android_tests PRIVATE heteroloop)
   target_compile_definitions(heteroloop_android_tests PRIVATE HL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

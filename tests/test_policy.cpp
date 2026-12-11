@@ -1,3 +1,4 @@
+#include "runtime/kv_store.h"
 #include "runtime/engine.h"
 #include "runtime/replay.h"
 #include "backends/mock/mock_backend.h"

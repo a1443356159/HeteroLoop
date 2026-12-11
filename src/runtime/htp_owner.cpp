@@ -2,7 +2,7 @@
 
 namespace heteroloop {
 namespace { std::atomic<bool> process_owner_active{false};std::atomic<uint64_t> process_generation{0}; }
-HtpOwner::HtpOwner(std::unique_ptr<ExecutionBackend> b,KvStore & s,size_t capacity) : backend_(std::move(b)),store_(s),capacity_(capacity) {
+HtpOwner::HtpOwner(std::unique_ptr<ExecutionBackend> b,KvManager & s,size_t capacity) : backend_(std::move(b)),store_(s),capacity_(capacity) {
     if(!backend_ || !capacity) throw std::invalid_argument("HTP owner configuration");
     bool expected=false;
     if(!process_owner_active.compare_exchange_strong(expected,true))throw std::logic_error("only one HTP submission owner is permitted per process");
@@ -27,6 +27,7 @@ std::future<StagedResult> HtpOwner::Submit(GraphRequest r) {
             if(open_) { x.status=BackendStatus::UNAVAILABLE; p->set_value(x); return; }
         }
         if(r.device_generation!=generation()) { x.status=BackendStatus::STALE_GENERATION; p->set_value(x); return; }
+        if(store_.IsCancelled(r)) { x.status=BackendStatus::CANCELLED; p->set_value(x); return; }
         try { x=backend_->Execute(r); } catch(...) { x.status=BackendStatus::SYNC_FAIL; }
         {
             std::lock_guard<std::mutex> guard(mutex_); ++submitted_;
@@ -44,10 +45,10 @@ std::future<CommitStatus> HtpOwner::Commit(StagedResult r) {
     space_.wait(lock,[this]{return completions_.empty() || stopping_;});
     if(stopping_) {p->set_value(CommitStatus::Cancelled);return f;}
     completions_.push_back({[this,p,r=std::move(r)]{
-        try {p->set_value(store_.CommitRecovery(r,generation()));} catch(...) {p->set_exception(std::current_exception());}
+        try {p->set_value(store_.Commit(r,generation()));} catch(...) {p->set_exception(std::current_exception());}
     }}); cv_.notify_one(); return f;
 }
-std::future<bool> HtpOwner::Control(std::function<void(KvStore &)> fn) {
+std::future<bool> HtpOwner::Control(std::function<void(KvManager &)> fn) {
     auto p=std::make_shared<std::promise<bool>>();auto f=p->get_future();
     std::unique_lock<std::mutex> lock(mutex_);
     if(std::this_thread::get_id()==thread_id()) throw std::logic_error("recursive HTP control");
@@ -57,7 +58,7 @@ std::future<bool> HtpOwner::Control(std::function<void(KvStore &)> fn) {
     cv_.notify_one(); return f;
 }
 std::future<bool> HtpOwner::Reset() {
-    return Control([this](KvStore & s){
+    return Control([this](KvManager & s){
         const auto next=++process_generation;
         // Reset synchronously fences the previous generation before admitting another graph.
         if(!backend_->Reset(next)) throw std::runtime_error("backend reset failed");

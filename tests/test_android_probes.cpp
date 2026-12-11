@@ -1,3 +1,4 @@
+#include "runtime/kv_store.h"
 #include "platform/android/probes.h"
 #include "platform/sm8850/device_factory.h"
 #include "platform/sm8850/asymmetric_transfer_driver.h"

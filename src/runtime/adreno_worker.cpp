@@ -1,4 +1,5 @@
 #include "runtime/adreno_worker.h"
+#include <algorithm>
 #include <chrono>
 
 namespace heteroloop {
@@ -11,13 +12,30 @@ AdrenoWorker::AdrenoWorker(std::unique_ptr<ExecutionBackend> b,HtpOwner & h,Hidd
 }
 AdrenoWorker::~AdrenoWorker(){ {std::lock_guard<std::mutex> lock(mutex_);stopping_=true;}cv_.notify_all();thread_.join();}
 std::future<GpuCompletion> AdrenoWorker::Submit(GraphRequest r,HiddenLease lease) {
+    return Submit(std::move(r),std::vector<HiddenLease>{lease});
+}
+std::future<GpuCompletion> AdrenoWorker::Submit(GraphRequest r,std::vector<HiddenLease> leases) {
+    if(leases.empty())throw std::invalid_argument("GPU checkpoint leases");
     auto p=std::make_shared<std::promise<GpuCompletion>>();auto f=p->get_future();
     std::lock_guard<std::mutex> lock(mutex_);
-    if(stopping_||queue_.size()>=capacity_){GpuCompletion c;c.staged.status=BackendStatus::BACKPRESSURE;p->set_value(c);return f;}
-    pool_.MarkInFlight(lease);queue_.push_back({std::move(r),lease,p});cv_.notify_one();return f;
+    pool_.MarkInFlight(leases);
+    if(stopping_||queue_.size()>=capacity_){
+        GpuCompletion c;c.staged.request=r;c.staged.status=BackendStatus::BACKPRESSURE;owner_.Cancel(r);
+        for(auto l:leases){pool_.Release(l);pool_.CompleteFence(l);}p->set_value(std::move(c));return f;
+    }
+    Work work{std::move(r),std::move(leases),p};
+    try{queue_.push_back(std::move(work));}
+    catch(...){owner_.Cancel(work.request);for(auto l:work.leases){pool_.Release(l);pool_.CompleteFence(l);}throw;}
+    cv_.notify_one();return f;
 }
 void AdrenoWorker::SetQoS(QoS q,bool idle){std::lock_guard<std::mutex> lock(mutex_);qos_=q;idle_=idle;if(q==QoS::URGENT)release_pending_=true;cv_.notify_one();}
-void AdrenoWorker::Cancel(uint64_t id){std::lock_guard<std::mutex> lock(mutex_);cancelled_.insert(id);cv_.notify_one();}
+void AdrenoWorker::Cancel(uint64_t id){
+    std::lock_guard<std::mutex> lock(mutex_);
+    // Revoke the manager ticket even if the result is already in the owner's queue.
+    owner_.CancelJob(id);
+    if(active_==id||std::any_of(queue_.begin(),queue_.end(),[id](const Work & w){return w.request.id==id;}))cancelled_.insert(id);
+    cv_.notify_one();
+}
 void AdrenoWorker::Run() {
     try{backend_->BindOwner(std::this_thread::get_id());if(!backend_->Reset(owner_.generation()))throw std::runtime_error("GPU initialization failed");startup_.set_value();}
     catch(...){startup_.set_exception(std::current_exception());return;}
@@ -29,7 +47,7 @@ void AdrenoWorker::Run() {
             std::unique_lock<std::mutex> lock(mutex_);cv_.wait(lock,[this]{return stopping_||!queue_.empty()||release_pending_;});
             release=release_pending_;release_pending_=false;stop=stopping_;
             if(queue_.empty()) {lock.unlock();if(release)backend_->ReleaseWorkspace();if(stop)break;continue;}
-            w=std::move(queue_.front());queue_.pop_front();
+            w=std::move(queue_.front());queue_.pop_front();active_=w.request.id;
             if(qos_==QoS::YELLOW&&policy_.resource_admission&&last_completion!=std::chrono::steady_clock::time_point::min()) {
                 const auto ready=last_completion+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double,std::milli>(policy_.yellow_batch_gap_ms));
                 cv_.wait_until(lock,ready,[&]{return stopping_||qos_>=QoS::RED||cancelled_.count(w.request.id);});
@@ -56,13 +74,17 @@ void AdrenoWorker::Run() {
             if(c.staged.status==BackendStatus::OK&&c.staged.staging_visible) {
                 staged_seq_.fetch_add(1,std::memory_order_release);
                 // Release only publishes a CPU descriptor; backend Execute must have fenced the device.
-                c.commit=owner_.Commit(c.staged).get();
+                try{c.commit=owner_.Commit(c.staged).get();}
+                catch(...){c.staged.status=BackendStatus::SYNC_FAIL;}
             }
         }
-        pool_.Release(w.lease); // transition Live -> Fenced while device reference is held
-        pool_.CompleteFence(w.lease);
+        if(c.commit!=CommitStatus::Committed)owner_.Cancel(w.request);
+        for(auto l:w.leases){
+            pool_.Release(l); // transition Live -> Fenced while device reference is held
+            pool_.CompleteFence(l);
+        }
         last_completion=std::chrono::steady_clock::now();
-        {std::lock_guard<std::mutex> lock(mutex_);cancelled_.erase(w.request.id);}
+        {std::lock_guard<std::mutex> lock(mutex_);cancelled_.erase(w.request.id);active_.reset();}
         w.completion->set_value(std::move(c));
     }
     try{backend_->Shutdown();}catch(...){/* shutdown cannot unwind the worker */}

@@ -1,0 +1,83 @@
+#pragma once
+#include "runtime/kv_planes.h"
+#include "runtime/memory_ledger.h"
+#include "scheduler/barrier.h"
+#include <atomic>
+#include <map>
+#include <mutex>
+#include <thread>
+
+namespace heteroloop {
+enum class CommitStatus { Committed, Conflict, Cancelled, Invalid, StaleGeneration };
+enum class KvTransactionState { Prepared, Committed, Cancelled, Rejected };
+struct KvCommitReceipt { CommitStatus status=CommitStatus::Invalid;uint64_t commit_seq=0; };
+struct KvManagerStats {
+    uint64_t prepared=0, committed=0, conflicts=0, cancelled=0, rejected=0;
+    size_t pending=0;
+    bool closed=false;
+};
+struct KvReadView {
+    BarrierDecision decision;
+    std::optional<GraphRequest> request;
+};
+// Stamp stored alongside a hidden checkpoint, at the commit that produced it.
+struct KvResumeBoundary {
+    unsigned position=0, round=0;
+    uint64_t version=0, prefix_epoch=0;
+};
+
+// Single authoritative KV publication boundary. Reads/preparation/cancellation are
+// thread-safe; payload mutations and Commit are confined to the HTP owner.
+class KvManager {
+public:
+    explicit KvManager(unsigned capacity=2048, unsigned words_per_layer=4,
+        std::shared_ptr<PhysicalMemoryLedger> capture_ledger={}, size_t max_pending=64);
+    void BindWriter(std::thread::id);
+    Snapshot AcquireSnapshot() const;
+    SpanKVVersion SpanVersion(unsigned begin,unsigned end,unsigned target=4) const;
+    BarrierDecision CheckRead(const ReadContract &,const PolicyConfig & = {},double blocked_ms=0,double hard_ms=1000) const;
+    // Barrier evaluation and snapshot capture use the same lock and metadata version.
+    KvReadView AcquireRead(GraphRequest,const ReadContract &,const PolicyConfig & = {});
+    GraphRequest Prepare(GraphRequest);
+    GraphRequest PrepareRecovery(GraphRequest,const std::vector<KvResumeBoundary> &);
+    CommitStatus Commit(const StagedResult &,uint64_t device_generation);
+    // The original terminal outcome, including this transaction's exact commit
+    // sequence; published_seq() may already include a later asynchronous commit.
+    std::optional<KvCommitReceipt> Receipt(const GraphRequest &) const;
+    // Linearizes against Commit. Cancellation does not release any caller's
+    // snapshot/device lease; the worker must still drain/fence before destruction.
+    bool Cancel(const GraphRequest &);
+    size_t CancelJob(uint64_t job_id);
+    void Close();
+    bool IsCancelled(const GraphRequest &) const;
+    KvManagerStats Stats() const;
+    bool Materialize(unsigned begin,unsigned end,unsigned target);
+    void InvalidatePrefix(unsigned from);
+    uint64_t published_seq() const { return published_.load(std::memory_order_acquire); }
+    std::vector<uint16_t> ReadSlice(unsigned pos,unsigned round) const;
+    uint64_t payload_bytes() const { return planes_.bytes(); }
+    // Transitional source compatibility; runtime callers use the APIs above.
+    GraphRequest Freeze(GraphRequest request) {
+        std::lock_guard<std::mutex> lock(mutex_);return PrepareLocked(std::move(request));
+    }
+    CommitStatus CommitRecovery(const StagedResult & r,uint64_t generation) { return Commit(r,generation); }
+private:
+    GraphRequest PrepareLocked(GraphRequest);
+    void CheckWriter() const;
+    void RecomputeFrontiers();
+    void PruneTransactions();
+    bool CancelLocked(const std::shared_ptr<KvTransaction> &);
+    CommitStatus CommitPayload(const StagedResult &,uint64_t generation);
+    mutable std::mutex mutex_;
+    std::thread::id writer_{};
+    Snapshot state_;
+    ContiguousKVPlaneManager planes_;
+    std::atomic<uint64_t> published_{0};
+    std::shared_ptr<PhysicalMemoryLedger> capture_ledger_;
+    const std::shared_ptr<const int> identity_=std::make_shared<const int>(0);
+    std::map<uint64_t,std::weak_ptr<KvTransaction>> transactions_;
+    size_t max_pending_;
+    uint64_t next_transaction_=0;
+    KvManagerStats stats_;
+};
+} // namespace heteroloop

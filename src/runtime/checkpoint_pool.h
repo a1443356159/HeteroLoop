@@ -11,6 +11,7 @@ public:
     void Write(HiddenLease, const std::vector<float> &);
     std::vector<float> Read(HiddenLease) const;
     void MarkInFlight(HiddenLease);
+    void MarkInFlight(const std::vector<HiddenLease> &); // all-or-nothing batch acquisition
     void Release(HiddenLease); // in-flight cancellation becomes Fenced
     void CompleteFence(HiddenLease); // only a completed device fence permits reuse
     LeaseState State(HiddenLease) const;

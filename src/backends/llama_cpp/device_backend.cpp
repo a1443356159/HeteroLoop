@@ -4,10 +4,20 @@
 #include <cmath>
 
 namespace heteroloop {
+namespace {
+struct DrainOnFailure {
+    ggml_backend_t backend;
+    bool visible=false;
+    ~DrainOnFailure(){if(backend&&!visible)ggml_backend_synchronize(backend);}
+};
+}
 LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory) {
     auto binding=std::make_shared<LlamaDeviceBindings>();
     LlamaCppHooks h;h.initialize=[binding,factory]{*binding=factory();if(!llama_hl_bind_owner(binding->backend)){if(binding->shutdown)binding->shutdown();throw std::runtime_error("llama backend ownership");}};
     h.run=[binding](const GraphRequest & r){
+        // An import/graph/writeback failure can occur after queuing device work.
+        // Drain it before the worker releases its snapshot and checkpoint leases.
+        DrainOnFailure drain{binding->backend};
         StagedResult x;x.request=r;
         if(binding->prepare_workspace&&!binding->prepare_workspace()){x.status=BackendStatus::UNAVAILABLE;return x;}
         PolicyConfig policy;policy.transport_policy=r.transport_policy;policy.dmabuf_threshold_bytes=r.dmabuf_threshold_bytes;
@@ -35,7 +45,7 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         x.features={r.begin,r.export_features?1u:0u,y.entropy,y.margin,y.exit_gate_prob,y.far_attention_mass,complete,false,false};
         for(auto & s:y.slices)x.slices.push_back({s.position,s.round,std::move(s.data)});
         if(binding->gpu_worker&&!transfer(TransferDirection::GPU_TO_HTP_WRITEBACK,size_t(r.end-r.begin)*(r.r_end-r.r_begin)*24*4096*2)){x.status=BackendStatus::SYNC_FAIL;return x;}
-        AsymmetricTransport::PublishVisible(x,[&]{
+        drain.visible=AsymmetricTransport::PublishVisible(x,[&]{
             ggml_backend_synchronize(binding->backend);
             return !binding->producer_fence||binding->producer_fence();
         });return x;

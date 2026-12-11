@@ -1,6 +1,6 @@
 #pragma once
 #include "runtime/backend.h"
-#include "runtime/kv_store.h"
+#include "runtime/kv_manager.h"
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -11,14 +11,16 @@ namespace heteroloop {
 struct OwnerStats { uint64_t submitted=0, sync_fail=0, timeout=0, generation=1; bool circuit_open=false; };
 class HtpOwner {
 public:
-    HtpOwner(std::unique_ptr<ExecutionBackend>, KvStore &, size_t capacity = 32);
+    HtpOwner(std::unique_ptr<ExecutionBackend>, KvManager &, size_t capacity = 32);
     ~HtpOwner();
     HtpOwner(const HtpOwner &) = delete;
     HtpOwner & operator=(const HtpOwner &) = delete;
     std::future<StagedResult> Submit(GraphRequest);
     // One reserved completion slot and one reset/cancel slot cannot be consumed by graph work.
     std::future<CommitStatus> Commit(StagedResult);
-    std::future<bool> Control(std::function<void(KvStore &)>);
+    bool Cancel(const GraphRequest & r) { return store_.Cancel(r); }
+    size_t CancelJob(uint64_t id) { return store_.CancelJob(id); }
+    std::future<bool> Control(std::function<void(KvManager &)>);
     std::future<bool> Reset();
     OwnerStats Stats() const;
     uint64_t generation() const { return generation_.load(std::memory_order_acquire); }
@@ -27,7 +29,7 @@ private:
     void Run();
     struct Task { std::function<void()> run; };
     std::unique_ptr<ExecutionBackend> backend_;
-    KvStore & store_;
+    KvManager & store_;
     size_t capacity_;
     mutable std::mutex mutex_;
     std::condition_variable cv_, space_, started_;

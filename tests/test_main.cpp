@@ -1,3 +1,4 @@
+#include "runtime/kv_store.h"
 #include "runtime/adreno_worker.h"
 #include "runtime/session.h"
 #include "runtime/replay.h"

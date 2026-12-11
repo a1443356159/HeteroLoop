@@ -23,7 +23,7 @@ HeteroLoopRuntime::HeteroLoopRuntime(Profile p,std::unique_ptr<ExecutionBackend>
         for(const auto & entry:{std::pair<std::string,uint64_t>{"kv.master",kv_bytes},{"hidden.pool",config.hidden_pool_bytes}}) {
             auto lease=memory_->Reserve(entry.first,entry.second);if(!lease)throw std::runtime_error("RESOURCE_EXHAUSTED");resident_.push_back(*lease);
         }
-        kv_=std::make_unique<KvStore>(config.capacity,config.words_per_layer,config.capture_device_snapshots?memory_:nullptr);
+        kv_=std::make_unique<KvManager>(config.capacity,config.words_per_layer,config.capture_device_snapshots?memory_:nullptr);
         pool_=std::make_unique<HiddenStatePool>(config.hidden_pool_bytes);
         htp_=std::make_unique<HtpOwner>(std::move(htp),*kv_);
         gpu_=std::make_unique<AdrenoWorker>(std::move(gpu),*htp_,*pool_,8,config_.policy);
@@ -35,11 +35,13 @@ HeteroLoopRuntime::HeteroLoopRuntime(Profile p,std::unique_ptr<ExecutionBackend>
     }
 }
 HeteroLoopRuntime::~HeteroLoopRuntime() {
+    cancelled_=true;kv_->Close();session_->Cancel();
     if(pending_)gpu_->Cancel(pending_->job);
     PollCompletion(true);
     gpu_.reset(); // drain/fence GPU and its owner completions before destroying the owner
     for(const auto & c:checkpoints_)pool_->Release(c.second.lease);
-    htp_.reset();for(auto l:resident_)memory_->Release(l,true);
+    htp_.reset();session_.reset();pool_.reset();kv_.reset();
+    for(auto l:resident_)memory_->Release(l,true);
 }
 void HeteroLoopRuntime::CheckCoordinator() const {if(std::this_thread::get_id()!=coordinator_thread_)throw std::logic_error("coordinator writer thread");}
 Features HeteroLoopRuntime::LatestFeatures() const {
@@ -84,10 +86,10 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
     tokens_.push_back(token);
     if(decision.target_out_depth<4) {
         if(decision.target_out_depth<decision.target_kv_depth) {
-            auto lease=pool_->Reserve(s.prefix_epoch);if(lease){pool_->Write(*lease,out.result.hidden);checkpoints_.emplace(s.length,Checkpoint{*lease,decision.target_out_depth,out.result.hidden.size()});}
+            auto lease=pool_->Reserve(s.prefix_epoch);if(lease){pool_->Write(*lease,out.result.hidden);checkpoints_.emplace(s.length,Checkpoint{*lease,decision.target_out_depth,out.result.hidden.size(),out.commit_seq,s.prefix_epoch});}
             coordinator_.debt.Register(s.length,decision.target_out_depth,decision.target_kv_depth,s.prefix_epoch,mode,now_,now_+1000);
         }
-        htp_->Control([p=s.length,d=decision.target_out_depth](KvStore & kv){for(unsigned q=d+1;q<=4;++q)kv.Materialize(p,p+1,q);}).get();
+        htp_->Control([p=s.length,d=decision.target_out_depth](KvManager & kv){for(unsigned q=d+1;q<=4;++q)kv.Materialize(p,p+1,q);}).get();
         coordinator_.debt.SetDemand(config_.policy.timing_policy!="demand_aware"||!config_.flags.demand_admission||input.stage!=AgentStage::FINAL_RESPONSE||future_deep_);
     }
     if(config_.policy.timing_policy=="immediate"||config_.policy.timing_policy=="periodic"||config_.policy.timing_policy=="fixed_lag")Tick(now_,true);
@@ -99,29 +101,40 @@ GraphRequest HeteroLoopRuntime::RecoveryRequest(unsigned begin,unsigned end) {
     if(i==checkpoints_.end())throw std::runtime_error("checkpoint unavailable");
     r.r_begin=i->second.depth;r.recovery=true;r.skip_tok_embd=true;r.skip_lm_head=true;
     for(unsigned p=begin;p<end;++p){const auto & c=checkpoints_.at(p);if(c.depth!=r.r_begin)throw std::runtime_error("incompatible checkpoints");auto hidden=pool_->Read(c.lease);hidden.resize(c.words);r.hidden.insert(r.hidden.end(),hidden.begin(),hidden.end());}
-    ConfigureGraph(r,config_.policy);return kv_->Freeze(std::move(r));
+    ConfigureGraph(r,config_.policy);return r;
 }
 GraphRequest HeteroLoopRuntime::RepairRequest(unsigned begin,unsigned end) {
     const auto i=checkpoints_.find(begin);auto s=kv_->AcquireSnapshot();GraphRequest r;
-    if(i!=checkpoints_.end()&&strict_slot(s.slots[begin][i->second.depth-1]))r=RecoveryRequest(begin,end);
+    bool resume=i!=checkpoints_.end();
+    for(unsigned p=begin;resume&&p<end;++p){
+        const auto c=checkpoints_.find(p);
+        resume=c!=checkpoints_.end()&&c->second.depth==i->second.depth&&c->second.epoch==s.prefix_epoch;
+        if(resume){const auto & slot=s.slots[p][c->second.depth-1];resume=strict_slot(slot)&&slot.version==c->second.version;}
+    }
+    if(resume)r=RecoveryRequest(begin,end);
     else {
         // Replay fixed committed token inputs. Never sample or emit a second output/tool call.
         r.id=++next_job_;r.begin=begin;r.end=end;r.device_generation=htp_->generation();
         for(unsigned p=begin;p<end;++p)r.tokens.push_back(tokens_.at(p));
-        r=kv_->Freeze(std::move(r));
     }
     ConfigureGraph(r,config_.policy);return r;
 }
+GraphRequest HeteroLoopRuntime::PrepareRequest(GraphRequest r) {
+    if(!r.recovery)return kv_->Prepare(std::move(r));
+    std::vector<KvResumeBoundary> boundaries;
+    for(unsigned p=r.begin;p<r.end;++p){const auto & c=checkpoints_.at(p);boundaries.push_back({p,c.depth,c.version,c.epoch});}
+    return kv_->PrepareRecovery(std::move(r),boundaries);
+}
 bool HeteroLoopRuntime::Repair(unsigned begin,unsigned end,bool strict) {
     (void)strict;auto r=RepairRequest(begin,end);
-    auto result=htp_->Submit(r).get();
+    auto result=htp_->Submit(PrepareRequest(std::move(r))).get();
     if(htp_->Commit(result).get()!=CommitStatus::Committed)return false;
     const auto i=checkpoints_.find(begin);
     if(i!=checkpoints_.end()){pool_->Release(i->second.lease);checkpoints_.erase(i);}
     return true;
 }
 BarrierDecision HeteroLoopRuntime::EnsureRead(const ReadContract & contract,double blocked_ms,double hard) {
-    CheckCoordinator();PollCompletion();if(cancelled_)return {BarrierAction::Blocked,0,0};auto decision=coordinator_.barrier.Check(kv_->AcquireSnapshot(),contract,blocked_ms,hard);
+    CheckCoordinator();PollCompletion();if(cancelled_)return {BarrierAction::Blocked,0,0};auto decision=kv_->CheckRead(contract,config_.policy,blocked_ms,hard);
     if(config_.telemetry)config_.telemetry->Emit("barrier_check",now_,{{"action",int(decision.action)},{"blocked_ms",blocked_ms}});
     read_demand_=decision.action==BarrierAction::Blocked;read_calibrated_=contract.low_risk_calibrated&&contract.allow_cross_backend;
     if(read_demand_&&config_.policy.timing_policy=="on_demand"){
@@ -134,7 +147,7 @@ BarrierDecision HeteroLoopRuntime::EnsureRead(const ReadContract & contract,doub
         if(strict_slot(kv_->AcquireSnapshot().slots[p][contract.round-1]))continue;
         if(!Repair(p,p+1,true))return {BarrierAction::Blocked,p,decision.debt};
     }
-    ReconcileDebt();return coordinator_.barrier.Check(kv_->AcquireSnapshot(),contract,blocked_ms,hard);
+    ReconcileDebt();return kv_->CheckRead(contract,config_.policy,blocked_ms,hard);
 }
 void HeteroLoopRuntime::ReconcileDebt(){
     const auto s=kv_->AcquireSnapshot();
@@ -206,20 +219,30 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
     if(plan.action==Affinity::GPU_BACKFILL&&now<next_gpu_ms_)return;
     const unsigned end=std::min(job->end,job->begin+plan.batch);
     if(plan.action==Affinity::HTP_REPAIR){
+        auto request=PrepareRequest(RepairRequest(job->begin,end));
         coordinator_.debt.Transition(job->id,DebtState::DISPATCHED_HTP);
-        htp_pending_=HtpPending{job->id,job->begin,end,htp_->Submit(RepairRequest(job->begin,end)),{}};
+        htp_pending_=HtpPending{job->id,job->begin,end,htp_->Submit(std::move(request)),{}};
         return;
     }
     auto memory=memory_->Reserve("gpu.batch."+std::to_string(job->id),(end-job->begin)*24*config_.words_per_layer*2*2);
-    auto hidden=pool_->Reserve(s.prefix_epoch);
-    if(!memory||!hidden){if(memory)memory_->Release(*memory,true);if(hidden)pool_->Release(*hidden);return;}
-    auto request=RecoveryRequest(job->begin,end);request.id=job->id;request.idle_evidence=last_idle_;request.allow_b8=config_.allow_b8;pool_->Write(*hidden,request.hidden);
+    if(!memory)return;
+    std::vector<HiddenLease> hidden;
+    GraphRequest request;
+    try{
+        request=RecoveryRequest(job->begin,end);request.id=job->id;request.idle_evidence=last_idle_;request.allow_b8=config_.allow_b8;
+        request=PrepareRequest(std::move(request));size_t offset=0;
+        for(unsigned p=job->begin;p<end;++p){
+            const auto lease=pool_->Reserve(s.prefix_epoch);if(!lease)throw std::runtime_error("GPU checkpoint capacity");
+            hidden.push_back(*lease);const auto words=checkpoints_.at(p).words;
+            pool_->Write(*lease,{request.hidden.begin()+offset,request.hidden.begin()+offset+words});offset+=words;
+        }
+    }catch(...){memory_->Release(*memory,true);for(auto l:hidden)pool_->Release(l);return;}
     next_gpu_ms_=now+(config_.flags.resource_admission&&ctx.qos==QoS::YELLOW?config_.policy.yellow_batch_gap_ms:0);
     coordinator_.debt.Transition(job->id,DebtState::DISPATCHED_GPU);memory_->Fence(*memory);
-    pending_=Pending{job->id,end,*memory,gpu_->Submit(std::move(request),*hidden)};
+    pending_=Pending{job->id,end,*memory,gpu_->Submit(std::move(request),std::move(hidden))};
 }
 void HeteroLoopRuntime::Cancel(){
-    CheckCoordinator();cancelled_=true;session_->Cancel();if(pending_)gpu_->Cancel(pending_->job);
+    CheckCoordinator();cancelled_=true;kv_->Close();session_->Cancel();if(pending_)gpu_->Cancel(pending_->job);
     for(const auto & j:coordinator_.debt.jobs())if(j.state==DebtState::REGISTERED||j.state==DebtState::READY_COALESCED||j.state==DebtState::REUSE_DORMANT)coordinator_.debt.Transition(j.id,DebtState::CANCELLED_REUSED);
 }
 bool HeteroLoopRuntime::ResetBackend(){

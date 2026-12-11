@@ -48,6 +48,7 @@ struct KVSlice {
     unsigned position = 0, round = 1;
     std::vector<uint16_t> data;
 };
+class KvTransaction;
 struct GraphRequest {
     uint64_t id = 0, revision = 1, device_generation = 1;
     unsigned begin = 0, end = 1, r_begin = 0, r_end = 4;
@@ -64,6 +65,8 @@ struct GraphRequest {
     // Shared across request/result copies; never reads a later commit's prefix.
     std::shared_ptr<const std::vector<KVSlice>> snapshot_slices;
     std::shared_ptr<void> snapshot_reservation;
+    // Opaque, manager-issued, single-publication ticket shared by request/result copies.
+    std::shared_ptr<KvTransaction> kv_transaction;
 };
 inline void ConfigureGraph(GraphRequest & r,const PolicyConfig & p) {
     r.graph_cache_enabled=p.graph_cache_enabled;r.transport_policy=p.transport_policy;r.dmabuf_threshold_bytes=p.dmabuf_threshold_bytes;

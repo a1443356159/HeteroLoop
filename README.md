@@ -90,7 +90,7 @@ The [audit](docs/DESIGN_ABLATION_AUDIT.md) explicitly marks the caller-supplied 
 | `src/runtime/engine.*`, `session.*` | Three-thread wiring, fixed-token replay, once-only output commit, memory admission and reset |
 | `runtime/htp_owner.*` | Process-wide single HTP owner, bounded work/reserved control and completion channels, breaker and generation |
 | `runtime/adreno_worker.*` | One GPU graph in flight; batch-boundary pause/cancel; release visibility; workspace reclamation |
-| `runtime/kv_store.*` | Contiguous per-layer/per-round FP16 planes, frozen read/target versions, atomic publication, copy-on-reuse |
+| `runtime/kv_manager.*`, `kv_planes.*` | Atomic read views, versioned recovery checkpoints, cancellable one-shot transactions, authoritative publication and dense FP16 planes |
 | `runtime/checkpoint_pool.*`, `memory_ledger.*`, `transport.*` | 64 MiB FP16 hidden ring, fenced leases, physical-identity accounting, asymmetric transfer policy |
 | `src/scheduler/` | Causal chunk router, eight-state span debt queue, three read policies, QoS hysteresis and utility admission |
 | `src/agent/` | Session/turn/call/revision/time validation, deduplication, early-return detection |
@@ -101,6 +101,8 @@ The [audit](docs/DESIGN_ABLATION_AUDIT.md) explicitly marks the caller-supplied 
 For embedding, construct `HeteroLoopRuntime` with two backend objects, then call `SubmitAgentEvent`, `AdvanceStep`, `ObserveResources`, and `Tick` from the creating coordinator thread. `EnsureRead` returns a nonblocking barrier decision; at the 120 ms escalation point it performs qualified HTP catch-up. A hard deadline returns `StrictTimeout`, never an approximate Strict pass. `ResetBackend` fences old work, bumps the device generation and invalidates history for fixed-token replay. Only one runtime can own HTP per process.
 
 ## llama.cpp integration
+
+The unified KV interface and asynchronous publication contract are documented in [KV_MANAGER.md](docs/KV_MANAGER.md). Recovery checkpoints carry their originating KV versions; cancellation revokes publication without reclaiming in-flight buffers. `kv_store.h` retains a compatibility alias.
 
 `third_party/` contains instructions only. The 647-line [patch](patches/llama_cpp_heteroloop.patch) adds the public `llama-heteroloop.h` bridge, an isolated ggml graph builder, and an Ouro loader/full-R4 reference. It registers the existing `edge_ouro` GGUF architecture, aliases 24 physical weight layers over 96 logical KV layers, and uses the actual post-attention/post-FFN RMS norms and per-loop output norm. The inspected `arloop` loader is a different 0.6B/three-loop model and is not reused as Ouro.
 
