@@ -76,10 +76,13 @@ def main():
     parser.add_argument('action', choices=['probe', 'stage', 'run', 'inventory', 'cleanup'])
     parser.add_argument('--label', default='initial')
     parser.add_argument('--mode', default='unit', choices=['weight_audit', 'unit', 'e1_equiv', 'e52_toolwait', 'e6_matrix'])
+    parser.add_argument('--prompt-file', default='prompts/smoke.txt')
     parser.add_argument('--extra', nargs=argparse.REMAINDER, default=[])
     args = parser.parse_args()
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', args.label):
         raise ValueError('Label must be a single filename component')
+    if not re.fullmatch(r'prompts/[A-Za-z0-9_-]+\.txt', args.prompt_file):
+        raise ValueError('Prompt file must be inside prompts/*.txt')
     allowed = {'--ablation', '--config', '--fixed-output-depth', '--tool-window-ms'}
     if len(args.extra) % 2:
         raise ValueError('Expected flag/value pairs')
@@ -129,7 +132,7 @@ def main():
             import shlex
             command = ['./heteroloop_android_cli', '--model', 'ouro-q4.gguf', '--profile',
                        'profiles/plk110_sm8850_ouro14_q4.json', '--mode', args.mode,
-                       '--capacity', '512', '--prompt-file', 'prompts/smoke.txt', '--output',
+                       '--capacity', '512', '--prompt-file', args.prompt_file, '--output',
                        args.label + '.jsonl'] + args.extra
             env = ('export LD_LIBRARY_PATH="$PWD/lib:/system/lib64:/vendor/lib64"; '
                    'export GGML_HEXAGON_LIBHTP_DIR="$PWD/lib"; '

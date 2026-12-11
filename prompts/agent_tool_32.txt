@@ -1,0 +1,2 @@
+User: Check my calendar for tomorrow morning and book a quiet conference room near Building B, then notify Alex before noon.
+Assistant: I will query the calendar API, inspect room availability, and draft the confirmation.
