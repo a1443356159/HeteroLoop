@@ -43,11 +43,16 @@ def verify_events(rows,mode):
         if len(summaries)!=1 or not summaries[0]['sampled_ids_equal']:raise RuntimeError('Baseline output mismatch')
     elif mode=='generate':
         if not any(r['event']=='generation_summary' and r['generated_tokens']>0 for r in rows):raise RuntimeError('No generated tokens')
+    elif mode=='e6_matrix':
+        arms=[r['ablation'] for r in rows if r['event']=='matrix_arm']
+        summaries=[r for r in rows if r['event']=='device_summary']
+        if arms!=list(range(6)) or len(summaries)!=6 or not all(r['strict_pass'] for r in summaries):raise RuntimeError('Incomplete/failed six-arm matrix')
     elif not any(r['event']=='device_summary' and r['strict_pass'] for r in rows):raise RuntimeError('Strict did not pass')
 
 def main():
     import fcntl
     parser=argparse.ArgumentParser();parser.add_argument('--label',required=True);parser.add_argument('--build-label',required=True)
+    parser.add_argument('--suite',choices=['accuracy','system'],default='accuracy')
     args=parser.parse_args()
     if socket.gethostname()!='flint-1058' or Path.cwd().resolve()!=ROOT:raise RuntimeError('Wrong host/root')
     if any(not re.fullmatch('[a-z0-9][a-z0-9_-]{0,50}',v) for v in (args.label,args.build_label)):raise ValueError('Unsafe identity')
@@ -61,7 +66,7 @@ def main():
     env.update(CUDA_VISIBLE_DEVICES=GPU,PYTHONDONTWRITEBYTECODE='1',TMPDIR=str(ROOT/'tmp'),XDG_CACHE_HOME=str(ROOT/'cache'),
         CUDA_CACHE_PATH=str(ROOT/'cache/cuda'),
         LD_LIBRARY_PATH=':'.join(map(str,[binary.parent/'bin',prefix/'lib',prefix/'targets/x86_64-linux/lib'])))
-    common=[str(binary),'--model',str(model),'--capacity','512','--prompt-file','prompts/smoke.txt']
+    common=[str(binary),'--model',str(model),'--capacity','512']
     cases=[
         ('e1-primary','e1_equiv',['--ablation','B0','--config','configs/demo_b0.json','--e1-recovery-lane','primary']),
         ('e1-secondary','e1_equiv',['--ablation','B0','--config','configs/demo_b0.json','--e1-recovery-lane','secondary']),
@@ -76,9 +81,17 @@ def main():
         ('baseline-runtime-first','baseline',['--ablation','B0','--config','configs/demo_b0.json','--warmup-tokens','2','--measure-tokens','8','--baseline-order','runtime_first']),
         ('generate-r4','generate',['--ablation','B0','--config','configs/demo_b0.json','--max-new-tokens','8']),
         ('generate-token-confidence','generate',['--experiment','custom','--config','configs/token_adaptive.json','--token-exit-config','experiments/token_exit/experimental_logits.json','--max-new-tokens','8'])]
-    inputs=[binary,model,*sorted((binary.parent/'bin').glob('lib*.so*')),*sorted((ROOT/'configs').glob('*.json')),*sorted((ROOT/'profiles').glob('*.json')),*sorted((ROOT/'prompts').glob('*')),*sorted((ROOT/'experiments/token_exit').glob('*.json'))]
+    if args.suite=='system':
+        cases=[
+            ('matrix-b0-b5','e6_matrix',['--tool-window-ms','400']),
+            ('demand-wait-zero','e52_toolwait',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json','--tool-window-ms','0']),
+            ('demand-wait-long','e52_toolwait',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json','--tool-window-ms','1000']),
+            ('on-demand-wait','e52_toolwait',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json','--timing-policy','on_demand','--tool-window-ms','400']),
+            ('e1-secondary-context-boundary','e1_equiv',['--prompt-file','prompts/agent_tool_32.txt','--ablation','B0','--config','configs/demo_b0.json','--e1-recovery-lane','secondary']),
+            ('token-repaired-prefix','accuracy',['--experiment','custom','--config','configs/token_adaptive.json','--token-exit-config','experiments/token_exit/experimental_logits.json','--dataset-file','prompts/accuracy_smoke.jsonl','--max-examples','3','--accuracy-kind','repaired_prefix','--tool-window-ms','400'])]
+    inputs=[Path(__file__),binary,model,*sorted((binary.parent/'bin').glob('lib*.so*')),*sorted((ROOT/'configs').glob('*.json')),*sorted((ROOT/'profiles').glob('*.json')),*sorted((ROOT/'prompts').glob('*')),*sorted((ROOT/'experiments/token_exit').glob('*.json'))]
     hashes={str(p.relative_to(ROOT)):digest(p) for p in inputs if p.is_file()}
-    result={'source_commit':build_record['source_commit'],'model_sha256':MODEL_SHA,'gpu_uuid':GPU,'status':'running','runs':[],'input_sha256':hashes,'acceptance_signed':False}
+    result={'source_commit':build_record['source_commit'],'driver_sha256':digest(Path(__file__)),'suite_kind':args.suite,'model_sha256':MODEL_SHA,'gpu_uuid':GPU,'status':'running','runs':[],'input_sha256':hashes,'acceptance_signed':False}
     signal.signal(signal.SIGTERM,lambda *_:(_ for _ in ()).throw(KeyboardInterrupt()))
     with (ROOT/'source-build.lock').open('a+') as source_lock,(ROOT/('device-'+GPU+'.lock')).open('a+') as lock:
         fcntl.flock(source_lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
@@ -91,7 +104,8 @@ def main():
                     if state['used_mib']<=64 and state['utilization']==0 and state['temperature_c']<=55:break
                     time.sleep(2)
                 else:raise RuntimeError('Selected GPU is busy/hot; no foreign processes are terminated')
-                run=output/name;run.mkdir();command=common+['--mode',mode,'--output',str(run/'events.jsonl')]+extra
+                prompt=[] if '--prompt-file' in extra else ['--prompt-file','prompts/smoke.txt']
+                run=output/name;run.mkdir();command=common+prompt+['--mode',mode,'--output',str(run/'events.jsonl')]+extra
                 record={'name':name,'mode':mode,'command':command,'gpu_start':state};started=time.monotonic();peak=state['temperature_c']
                 print('CUDA_RUN',name,flush=True)
                 with (run/'console.log').open('w') as console:
@@ -121,10 +135,18 @@ def main():
                     commits=[r for r in rows if r['event']=='token_output_commit']
                     if not commits or len({(r['session'],r['position']) for r in commits})!=len(commits):raise RuntimeError('Duplicate or absent token publication')
                     record['token_exit_depth_counts']={str(d):sum(r['depth']==d for r in commits) for d in range(1,5)}
-                    record['continuation_decisions']=sum(r['round_begin']>0 for r in decisions)
+                    record['continuation_decisions']=sum(r['round_begin']>0 and r['reason']!='history_not_ready_or_changed' for r in decisions)
                 if name=='accuracy-token-force-r4':
                     summary=next(r for r in rows if r['event']=='accuracy_summary')
                     if summary['logit_max_abs']!=0 or summary['top1_agreement']!=1 or not any(r['round_begin']>0 for r in decisions):raise RuntimeError('Continued R4 differs from fused reference')
+                if name=='e1-secondary-context-boundary':
+                    positions={r['position'] for r in rows if r['event']=='e1_layer'}
+                    if not positions or max(positions)<32:raise RuntimeError('Did not cross the 32-token graph bucket')
+                if name=='token-repaired-prefix':
+                    repair=[r for r in rows if r['event']=='accuracy_repair_kv']
+                    if len(repair)!=3 or not all(r['fp16_bitwise_equal'] for r in repair):raise RuntimeError('Dynamic prefix repair differs from native KV')
+                    summary=next(r for r in rows if r['event']=='accuracy_summary')
+                    if summary['logit_max_abs']!=0:raise RuntimeError('Dynamic repaired-prefix probe differs from reference')
                 if name=='accuracy-repaired-prefix':
                     repair=[r for r in rows if r['event']=='accuracy_repair_kv']
                     if len(repair)!=3 or not all(r['fp16_words']>0 for r in repair):raise RuntimeError('No repaired-prefix KV comparisons')
