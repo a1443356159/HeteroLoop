@@ -117,12 +117,25 @@ void run_generation(const CliConfig & c,const Profile & profile,const std::vecto
     ForegroundFrameProbe foreground(c.probe_timeout_ms);HtpInflationTracker inflation(profile);ProcMemReader proc;
     if(!c.foreground_socket.empty()){std::string error;if(!foreground.Open(c.foreground_socket,error))throw std::runtime_error(error);}
     std::string text,bytes_hex;Json::Array token_ids;
-    GenerationHooks hooks;hooks.now_ms=MonotonicMs;
-    hooks.observe=[&]{observe_resources(runtime,foreground,thermal,proc,inflation,out);};
+    GenerationHooks hooks;hooks.now_ms=MonotonicMs;ThermalAdmissionGuard admission;
+    hooks.observe=[&]{
+        runtime.SetDeviceAdmission(false);
+        const auto started=MonotonicMs();double after=started;
+        for(;;){
+            const auto sample=thermal.WaitAfter(after);const auto now=MonotonicMs();
+            observe_resources(runtime,foreground,thermal,proc,inflation,out);
+            const bool allowed=admission.Allow(sample,now,after)&&runtime.qos()!=QoS::URGENT;
+            out.Emit("thermal_admission",now,{{"allowed",allowed},{"sample_ms",sample.monotonic_ms},
+                {"after_ms",after},{"wait_ms",now-started},{"nsp_pause_c",52},{"nsp_resume_c",45}});
+            if(allowed){runtime.SetDeviceAdmission(true);return;}
+            if(now-started>120000)throw std::runtime_error("thermal admission timeout; inference paused");
+            after=now;
+        }
+    };
     hooks.is_eog=[vocab](int32_t token){return llama_vocab_is_eog(vocab,token);};
     hooks.event=[&](const AgentEvent & e){out.Emit("agent_event",e.monotonic_us/1000.0,
         {{"stage",int(e.stage)},{"kind",int(e.kind)},{"call_id",e.call_id}});};
-    hooks.tool_wait=[&](double ms){const auto start=MonotonicMs();do{hooks.observe();
+    hooks.tool_wait=[&](double ms){const auto start=MonotonicMs();do{observe_resources(runtime,foreground,thermal,proc,inflation,out);
         const auto remaining=ms-(MonotonicMs()-start);if(remaining<=0)break;
         std::this_thread::sleep_for(std::chrono::duration<double,std::milli>(std::min(policy.epoch_ms,remaining)));
     }while(true);};

@@ -166,7 +166,7 @@ ThermalMonitor::ThermalMonitor(ThermalZoneReader reader) {
                 for(const auto & v:sample.celsius)if(!hal.celsius.count(v.first))hal.celsius.insert(v);
                 sample=std::move(hal);
             }}}catch(const std::exception &){sample={};}
-            lock.lock();latest_=std::move(sample);wake_.wait_for(lock,std::chrono::milliseconds(1000),[this]{return stop_;});
+            lock.lock();latest_=std::move(sample);wake_.notify_all();wake_.wait_for(lock,std::chrono::milliseconds(1000),[this]{return stop_;});
         }
     });
 }
@@ -175,6 +175,30 @@ ThermalSample ThermalMonitor::Read() const {
     std::lock_guard<std::mutex> lock(mutex_);auto result=latest_;
     if(result.monotonic_ms<0||MonotonicMs()-result.monotonic_ms>3000){result.known=false;result.sensor_complete=false;}
     return result;
+}
+ThermalSample ThermalMonitor::WaitAfter(double after,double timeout) {
+    if(!std::isfinite(after)||!std::isfinite(timeout)||timeout<=0||timeout>3000)throw std::invalid_argument("thermal wait bounds");
+    std::unique_lock<std::mutex> lock(mutex_);
+    if(!wake_.wait_for(lock,std::chrono::duration<double,std::milli>(timeout),[&]{return stop_||latest_.monotonic_ms>after;}))return {};
+    return latest_;
+}
+bool ThermalAdmissionGuard::Allow(const ThermalSample & t,double now,double after) {
+    if(!t.known||!t.sensor_complete||!std::isfinite(now)||!std::isfinite(after)||
+       !std::isfinite(t.monotonic_ms)||t.monotonic_ms<=after||t.monotonic_ms>now||now-t.monotonic_ms>3000||
+       t.android_status<0||t.android_status>1){paused_=true;return false;}
+    std::array<double,3> peak{-1,-1,-1};
+    const std::array<std::string,3> names{"battery","skin","nsp"};
+    for(const auto & entry:t.celsius){
+        auto name=entry.first;std::transform(name.begin(),name.end(),name.begin(),[](unsigned char c){return char(std::tolower(c));});
+        for(size_t i=0;i<names.size();++i)if(name.find(names[i])!=std::string::npos){
+            if(!std::isfinite(entry.second)){paused_=true;return false;}
+            peak[i]=std::max(peak[i],entry.second);
+        }
+    }
+    if(peak[0]<0||peak[1]<0||peak[2]<0){paused_=true;return false;}
+    if(peak[0]>=39.5||peak[1]>=41||peak[2]>=52)paused_=true;
+    if(paused_&&peak[0]<=38.5&&peak[1]<=39.5&&peak[2]<=45)paused_=false;
+    return !paused_;
 }
 bool HtpInflationTracker::Calibrate(unsigned l,double base) {
     if(!l||l>2048||!std::isfinite(base)||base<=0)return false;

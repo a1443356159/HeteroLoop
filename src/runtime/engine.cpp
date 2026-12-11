@@ -62,7 +62,7 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
     CheckCoordinator();PollCompletion();
     if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
     if(config_.flags.profile_only)return {StepStatus::Blocked,0,0,{}};
-    if(memory_->urgent())return {StepStatus::Blocked,0,0,{}};
+    if(!device_admission_open_||memory_->urgent()||coordinator_.qos.tier()==QoS::URGENT)return {StepStatus::Blocked,0,0,{}};
     auto s=kv_->AcquireSnapshot();input.position=s.length;input.stage=coordinator_.agent.stage();input.qos=coordinator_.qos.tier();input.pending_debt=coordinator_.debt.pending_rounds();
     if(!input.features.valid)input.features=LatestFeatures();
     future_deep_=input.future_demand_probability>=config_.policy.future_demand_threshold;
@@ -135,6 +135,8 @@ bool HeteroLoopRuntime::Repair(unsigned begin,unsigned end,bool strict) {
 }
 BarrierDecision HeteroLoopRuntime::EnsureRead(const ReadContract & contract,double blocked_ms,double hard) {
     CheckCoordinator();PollCompletion();if(cancelled_)return {BarrierAction::Blocked,0,0};auto decision=kv_->CheckRead(contract,config_.policy,blocked_ms,hard);
+    if((!device_admission_open_||coordinator_.qos.tier()==QoS::URGENT)&&decision.action!=BarrierAction::Pass)
+        return {BarrierAction::Blocked,decision.first_gap,decision.debt};
     if(config_.telemetry)config_.telemetry->Emit("barrier_check",now_,{{"action",int(decision.action)},{"blocked_ms",blocked_ms}});
     read_demand_=decision.action==BarrierAction::Blocked;read_calibrated_=contract.low_risk_calibrated&&contract.allow_cross_backend;
     if(read_demand_&&config_.policy.timing_policy=="on_demand"){
@@ -191,7 +193,7 @@ void HeteroLoopRuntime::PollCompletion(bool wait) {
     memory_->Release(pending_->memory,true);pending_.reset();
 }
 void HeteroLoopRuntime::Tick(double now,bool event) {
-    CheckCoordinator();now_=now;PollCompletion();ReconcileDebt();if(cancelled_||pending_||htp_pending_||!coordinator_.EpochDue(now,event))return;
+    CheckCoordinator();now_=now;PollCompletion();ReconcileDebt();if(cancelled_||pending_||htp_pending_||!device_admission_open_||coordinator_.qos.tier()==QoS::URGENT||!coordinator_.EpochDue(now,event))return;
     auto s=kv_->AcquireSnapshot();unsigned frontier=s.exact_prefix[3];
     if(config_.policy.allow_calibrated_gpu_strict&&read_calibrated_) {
         frontier=0;

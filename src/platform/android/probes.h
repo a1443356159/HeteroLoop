@@ -52,9 +52,18 @@ public:
     explicit ThermalMonitor(ThermalZoneReader reader=ThermalZoneReader{});
     ~ThermalMonitor();
     ThermalSample Read() const;
+    ThermalSample WaitAfter(double monotonic_ms,double timeout_ms=2000);
 private:
     mutable std::mutex mutex_;std::condition_variable wake_;std::thread thread_;
     bool stop_=false;ThermalSample latest_;
+};
+// Physical demo admission, independent of scheduling ablations. One fresh sample
+// after the previous graph plus headroom/hysteresis avoids bursting through 60 C.
+class ThermalAdmissionGuard {
+public:
+    bool Allow(const ThermalSample &,double now_ms,double after_ms);
+private:
+    bool paused_=false;
 };
 class HtpInflationTracker {
 public:

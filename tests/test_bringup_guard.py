@@ -7,6 +7,13 @@ guard = runpy.run_path(str(Path(__file__).resolve().parents[1]/'tools/plk110_bri
 
 
 class GuardTests(unittest.TestCase):
+    def test_authorized_exact_oem_exception(self):
+        guard['foreign']('PID PPID ARGS\n88 1 com.oplus.statistics.rom:infer1\n')
+        for name in ['com.oplus.statistics.rom:infer2', 'com.oplus.statistics.rom:infer1 qwen',
+                     'prefix.com.oplus.statistics.rom:infer1', 'com.oplus.statistics.rom:infer1.extra']:
+            with self.subTest(name=name), self.assertRaises(RuntimeError):
+                guard['foreign']('PID PPID ARGS\n88 1 '+name+'\n')
+
     def test_foreign_process_patterns(self):
         for name in ['llama', 'ouro', 'htp', 'heteroloop', 'bench', 'infer', 'legato', 'qwen']:
             with self.subTest(name=name), self.assertRaises(RuntimeError):

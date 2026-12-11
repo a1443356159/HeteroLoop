@@ -26,6 +26,9 @@ public:
     StepOutput AdvanceStep(int32_t token,RouterInput input);
     BarrierDecision EnsureRead(const ReadContract &,double blocked_ms,double hard_deadline_ms=1000);
     void ObserveResources(const ResourceSample &);
+    // Collector admission gate: closing stops new foreground/repair work;
+    // already submitted graphs are drained at their normal device boundary.
+    void SetDeviceAdmission(bool open){CheckCoordinator();device_admission_open_=open;}
     void Tick(double now_ms,bool event=false);
     void Cancel();
     bool ResetBackend();
@@ -65,6 +68,7 @@ private:
     std::optional<Features> latest_features_;
     uint64_t features_epoch_=0;
     std::string session_id_="default";
+    bool device_admission_open_=true;
     bool cancelled_=false,last_idle_=true,read_demand_=false,read_calibrated_=false,future_deep_=false;double now_=0,next_gpu_ms_=0;uint64_t next_job_=1000;
 };
 } // namespace heteroloop

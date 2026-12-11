@@ -64,6 +64,10 @@ def foreign(processes, own_pid=None, allow_helpers=False):
         if len(fields) != (3 if parent_column else 2):
             continue
         command = fields[-1]
+        # Explicit user authorization on 2026-12-11: this exact OEM statistics
+        # process name only. No substring/prefix exemption and never terminate it.
+        if command == 'com.oplus.statistics.rom:infer1':
+            continue
         # A thermal sampler forks briefly under the CLI name before exec. Only
         # direct children of a verified owned executable qualify, never peers.
         helper = (allow_helpers and parent_column and fields[1] == own_pid and

@@ -10,6 +10,7 @@ FeatureFlags FeatureFlags::Ablation(unsigned b){
     f.demand_admission=b==3||b==5;f.resource_admission=b==4||b==5;f.htp_full=b==0;f.hetero_repair=b>=2;return f;
 }
 ExitDecision Coordinator::PlanStep(const RouterInput & in,bool commit){
+    if(in.qos==QoS::URGENT)return {4,4,false,false};
     if(flags_.htp_full)return {4,4,false,in.stage!=AgentStage::TOOL_WAIT};
     if(policy_.fixed_output_depth)return {policy_.fixed_output_depth,4,false,in.stage!=AgentStage::TOOL_WAIT};
     if(!flags_.adaptive_depth)return {4,4,false,in.stage!=AgentStage::TOOL_WAIT};
@@ -20,7 +21,7 @@ ExitDecision Coordinator::PlanStep(const RouterInput & in,bool commit){
 Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext & c) const {
     if(flags_.profile_only)return {};
     if(flags_.demand_admission&&!c.deep_demand&&!c.strict)return {Affinity::DROP_TO_REUSE,1,0};
-    if(c.qos==QoS::URGENT)return c.strict?Admission{Affinity::HTP_REPAIR,1,0}:Admission{Affinity::DROP_TO_REUSE,1,0};
+    if(c.qos==QoS::URGENT)return {Affinity::DEFER_HOLD,1,0};
     if(c.qos==QoS::RED)return c.strict||c.tool_wait?Admission{Affinity::HTP_REPAIR,1,0}:Admission{};
     const unsigned query_len=std::min(kContextLimit,std::max({c.context_length,j.end,1u}));
     // Strict always uses HTP_REFERENCE; GPU closure cannot upgrade its numeric provenance.
