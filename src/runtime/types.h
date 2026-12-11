@@ -81,6 +81,8 @@ inline void ConfigureGraph(GraphRequest & r,const PolicyConfig & p) {
     r.graph_cache_enabled=p.graph_cache_enabled;r.transport_policy=p.transport_policy;r.dmabuf_threshold_bytes=p.dmabuf_threshold_bytes;
 }
 struct StagedResult {
+    // Declared before payloads so its charge is released after their destruction.
+    std::shared_ptr<void> host_reservation;
     BackendStatus status = BackendStatus::OK;
     GraphRequest request;
     NumericClass numeric = NumericClass::REFERENCE;
@@ -91,7 +93,6 @@ struct StagedResult {
     std::vector<float> hidden, logits;
     Features features;
     ReferenceDomain reference_domain=ReferenceDomain::HEXAGON;
-    std::shared_ptr<void> host_reservation;
 };
 inline void validate_graph(const GraphRequest & r, bool gpu = false) {
     const unsigned b = r.end - r.begin;

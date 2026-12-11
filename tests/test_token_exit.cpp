@@ -104,7 +104,16 @@ void runtime(){
     const auto x=rt.AdvanceStep(9,{});CHECK(x.status==StepStatus::Produced&&x.result.request.r_end==3&&rt.pending_debt()==1&&rt.committed_steps()==1);
     CHECK(rt.snapshot().slots[0][2].computed&&!rt.snapshot().slots[0][3].computed);
 }
+void result_residency(){
+    auto memory=std::make_shared<PhysicalMemoryLedger>();KvManager kv(8,4,memory,64,ReferenceDomain::CUDA);
+    auto probe=std::make_shared<MockProbe>();HtpOwner owner(backend(false,probe),kv);InferenceSession session(owner,kv,{},memory);
+    auto result=session.AdvanceAdaptiveStep({"memory",1,0},7,policy(),true);
+    CHECK(result.status==StepStatus::Produced&&memory->reserved()==4*MiB);
+    auto repeated=session.AdvanceAdaptiveStep({"memory",1,0},7,policy(),true);
+    CHECK(!repeated.result.host_reservation&&repeated.result.slices.empty()&&memory->reserved()==4*MiB);
+    result={};CHECK(memory->reserved()==0); // receipt cache does not retain the payload charge
+}
 int main(int argc,char ** argv){try{if(argc!=2)throw std::invalid_argument("test name");const std::string s=argv[1];
     if(s=="signals")signals();else if(s=="staged")staged();else if(s=="equivalence")full_equivalence();else if(s=="conflicts")conflicts();
-    else if(s=="cancellation")cancellation();else if(s=="contracts")contracts();else if(s=="mixed_rebuild")mixed_rebuild();else if(s=="runtime")runtime();else throw std::invalid_argument("test name");
+    else if(s=="cancellation")cancellation();else if(s=="contracts")contracts();else if(s=="mixed_rebuild")mixed_rebuild();else if(s=="runtime"){runtime();result_residency();}else throw std::invalid_argument("test name");
     std::cout<<s<<": PASS\n";return 0;}catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}}
