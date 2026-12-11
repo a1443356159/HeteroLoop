@@ -2,6 +2,8 @@
 
 2026-12-12。手机与 CUDA 共用 `InferenceSession::AdvanceAdaptiveStep`、`TokenExitPolicy`、KvManager 事务、提交 owner 及底层 llama bridge。Chunk-level 默认深度方法暂不参与这条路径；后续研究依据见 [局部性研究笔记](CHUNK_LOCALITY_RESEARCH_NOTE.md)。
 
+本轮 83 项 Host 回归、19 项 CUDA 执行/系统检查、真实深度分布和性能限制见 [测试报告](TOKEN_DYNAMIC_EXIT_REPORT.md)。PJZ110 因外来进程占用未启动本程序。
+
 ## 执行合同
 
 1. 当前 token 先执行融合的 `0→min_depth` 图，读取**该 token、该轮**的 entropy/margin、可用 gate、相邻轮 hidden 相对 L2 变化；远距注意力仅在配置要求时采集。
@@ -32,6 +34,8 @@
 可选 `max_hidden_delta`、`max_far_attention` 增加对应守卫。缺失、无效、错误位置/轮次的必需信号不能触发早退。默认 `conservative_gate.json` 要求 gate 和 logits 均通过；当前 GGUF 路径 gate 缺失时继续到 R4。
 
 `experimental_logits.json` 显式使用当前轮 entropy/margin，不依赖缺失 gate，适合验证动态执行和测量输出变化。**这些是实验阈值，没有训练好的 Joint Gate 或 held-out 质量校准；日志始终 `quality_calibrated=false`。** 退出不等于保证任务正确，不能把此配置的 smoke 通过当作质量验收，也不改变手机 GPU Strict 禁令。
+
+gate 使用当前轮单值阈值，不声称已复现 Ouro 累计退出概率的完整原生策略。Native Gate baseline、模型导出检查及任务级风险标定仍需单独完成。
 
 `force_continue.json` 使用不可达到的浅退条件，配合 min_depth=1 验证 R1→R2→R3→R4 与融合 Full R4 的一致性。它是执行正确性诊断，不是自适应性能策略。
 

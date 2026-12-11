@@ -23,6 +23,7 @@
 | `AcquireSnapshot()` / `SpanVersion()` | 返回元数据观察值；观察值本身不是可提交的计算票据 |
 | `CheckRead(contract, policy, blocked_ms, hard_ms)` | 非阻塞检查 Strict/Bounded/BestAvailable 及升级条件 |
 | `AcquireRead(request, contract, policy)` | 在同一把锁下检查读取合同并冻结数据；合同必须覆盖解码所读的完整前缀和轮次 |
+| `ContinueToken(request, previous, contract, policy, generation)` | 校验尚未发布的当前 token 结果及原生历史，替换事务票据并冻结更深轮输入；不发布长度或 KV，最终 Commit 一次提交累计切片 |
 | `Prepare(request)` | 为固定历史重放等完整起始图准备一次性事务；拒绝 resume 图 |
 | `PrepareRecovery(request, boundaries)` | 验证每个 hidden checkpoint 对应的 token、轮次、KV 版本、epoch，再原子冻结补齐输入 |
 | `Commit(result, generation)` | 仅由 HTP Owner 调用，整体校验并发布；失败不部分写入 |
@@ -33,6 +34,8 @@
 | `Stats()` | 累积准备/提交/冲突/取消/拒绝次数、当前待提交数和关闭状态 |
 
 `Freeze` / `CommitRecovery` 是旧嵌入接口的兼容包装。旧 `Freeze` 不能证明调用者提供的 hidden 对应哪个历史版本；新的运行时和 Android 路径均使用带边界版本的 `PrepareRecovery`。
+
+单 token 动态执行见 [TOKEN_DYNAMIC_EXIT.md](TOKEN_DYNAMIC_EXIT.md)。未发布 token 的 continuation 不使用历史 checkpoint 的 recovery 合同：它保留输出 head/当前轮特征，旧依赖版本变化时撤销未提交结果。幂等缓存只保留回执、token 和必要特征，不保留所有历史 GraphRequest/snapshot。
 
 ## 一次补齐的时序
 

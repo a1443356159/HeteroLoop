@@ -1,5 +1,9 @@
 # Design & Paper-Storyline Cross-Verification Audit
 
+## 单 token 动态执行的后续实现
+
+[TOKEN_DYNAMIC_EXIT_REPORT.md](TOKEN_DYNAMIC_EXIT_REPORT.md) 记录了当前 token 置信度早退/续跑、混合深度失效后的后台重建、精简回执缓存，以及 83 项 Host 和 19 项真实 CUDA 检查。实验阈值未做任务质量校准，短生成样本尚未获得端到端提速；Chunk-level 方法仍按[局部性研究计划](CHUNK_LOCALITY_RESEARCH_NOTE.md)推进。
+
 ## 用户完整 V1.0 设计的最新对照
 
 基于 `adc7122` 的逐项差距和本轮 Host 复现见 [V1_DESIGN_GAP_AUDIT.md](V1_DESIGN_GAP_AUDIT.md)。重点更正：真实模型自适应路径目前保守保持 R4，固定 R2 仅证明诊断/恢复链路；当前 token 内按置信度决定续跑尚未实现。新增发现包括混合 R1/R2 后台 checkpoint 失效后的重建缺口，以及 Session 全量历史请求元数据的额外内存留存。此对照没有修改运行时或进行设备实验。
