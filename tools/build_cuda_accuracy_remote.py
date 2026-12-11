@@ -42,6 +42,14 @@ def main():
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);output.mkdir()
         extract(Path(args.archive),args.sha256,args.commit)
         extract(Path(args.llama_archive),args.llama_sha256)
+        # Older isolated source archives already contain the bridge patch, but
+        # not its standalone-example guard. Apply just this root CMake hunk.
+        standalone=ROOT/'third_party/llama.cpp/CMakeLists.txt'
+        guard='if (LLAMA_BUILD_EXAMPLES)\n    add_subdirectory(examples/arloop-smoke)\nendif()'
+        if guard not in standalone.read_text():
+            patch=str(ROOT/'patches/llama_cpp_heteroloop.patch')
+            subprocess.run(['git','apply','--check','--include=CMakeLists.txt',patch],cwd=standalone.parent,check=True)
+            subprocess.run(['git','apply','--include=CMakeLists.txt',patch],cwd=standalone.parent,check=True)
         for name,destination in [('llama-heteroloop.h','include/llama-heteroloop.h'),('llama-heteroloop.cpp','src/llama-heteroloop.cpp'),
                                  ('heteroloop-ouro.cpp','src/models/heteroloop-ouro.cpp'),('heteroloop-opencl.inc','ggml/src/ggml-opencl/heteroloop-opencl.inc')]:
             shutil.copyfile(ROOT/'patches/bridge'/name,ROOT/'third_party/llama.cpp'/destination)

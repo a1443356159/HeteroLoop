@@ -21,6 +21,11 @@ def change(path, replacements, context=3):
     parts.append(f'diff --git a/{path} b/{path}\n')
     parts.extend(difflib.unified_diff(baseline.splitlines(True), updated.splitlines(True), fromfile='a/' + path, tofile='b/' + path, n=context))
 
+# The inspected project fork appended this example outside its normal option
+# guard and points it at an unrelated absolute source path. Library consumers
+# must be able to disable examples without reaching outside their checkout.
+change('CMakeLists.txt', [('add_subdirectory(examples/arloop-smoke)\n',
+    'if (LLAMA_BUILD_EXAMPLES)\n    add_subdirectory(examples/arloop-smoke)\nendif()\n')])
 change('src/llama-arch.h', [('    LLM_ARCH_ARLOOP,', '    LLM_ARCH_EDGE_OURO,\n    LLM_ARCH_ARLOOP,')])
 change('src/llama-arch.cpp', [
     ('    { LLM_ARCH_ARLOOP,', '    { LLM_ARCH_EDGE_OURO, "edge_ouro" },\n    { LLM_ARCH_ARLOOP,'),

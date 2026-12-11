@@ -549,6 +549,17 @@ new file mode 100644
 +    (void)backend;(void)fd;(void)extent;(void)tensors;(void)src_offsets;(void)dst_offsets;(void)sizes;(void)count;return false;
 +#endif
 +}
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -321,4 +321,6 @@
+ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/llama.pc"
+         DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+ 
+-add_subdirectory(examples/arloop-smoke)
++if (LLAMA_BUILD_EXAMPLES)
++    add_subdirectory(examples/arloop-smoke)
++endif()
 diff --git a/src/llama-arch.h b/src/llama-arch.h
 --- a/src/llama-arch.h
 +++ b/src/llama-arch.h
