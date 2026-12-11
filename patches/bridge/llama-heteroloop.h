@@ -7,6 +7,7 @@
 #include <vector>
 #include <string>
 #include <functional>
+#include <limits>
 
 struct llama_model;
 struct llama_hl_plane {
@@ -32,7 +33,8 @@ struct llama_hl_slice {
 struct llama_hl_result {
     std::vector<float> hidden,logits;
     std::vector<llama_hl_slice> slices;
-    double entropy=0,margin=0,exit_gate_prob=0,far_attention_mass=0;
+    double entropy=std::numeric_limits<double>::quiet_NaN(),margin=std::numeric_limits<double>::quiet_NaN();
+    double exit_gate_prob=std::numeric_limits<double>::quiet_NaN(),far_attention_mass=std::numeric_limits<double>::quiet_NaN();
 };
 struct llama_hl_geometry {
     unsigned physical_layers=24,loop_count=4,logical_layers=96;

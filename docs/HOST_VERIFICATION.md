@@ -1,4 +1,10 @@
-# Host verification — 2026-12-10
+# Host verification — 2026-12-11
+
+Current mechanism-wiring sources: **57/57 CTests PASS**, including HAL sensor parsing/NSP-driven URGENT at Android status 0, causal feature feedback and blocked-step retry, autoregressive output feedback, provided tool-result prefill, EOS/capacity, UTF-8 output boundaries and the Python owned-helper/foreign-process guard. The regenerated **661-line** llama.cpp patch applies; **10 translation units + 2 Android-only branch checks** pass. NDK arm64 linking and real PLK110 checks are recorded separately in [MECHANISM_WIRING_REPORT.md](MECHANISM_WIRING_REPORT.md).
+
+The 57 policy fields and existing ablation contracts remain unchanged. Generate-specific CLI options are execution options, not new policy knobs. All synthetic guard fixtures explicitly mark their features valid; default runtime features are unknown.
+
+## Milestone 2 historical verification — 2026-12-10
 
 Workspace: `D:/study/heqiang/端侧/HeteroLoop`, branch `main`, Milestone-2 starting commit `046a435`. Windows host: MinGW-w64 GCC 13.2.0, CMake 3.29.2, Ninja, Python 3.12.10.
 

@@ -1,6 +1,7 @@
 #include "runtime/engine.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 
 namespace heteroloop {
 RuntimeConfig HeteroLoopRuntime::Normalize(RuntimeConfig c) {
@@ -41,6 +42,11 @@ HeteroLoopRuntime::~HeteroLoopRuntime() {
     htp_.reset();for(auto l:resident_)memory_->Release(l,true);
 }
 void HeteroLoopRuntime::CheckCoordinator() const {if(std::this_thread::get_id()!=coordinator_thread_)throw std::logic_error("coordinator writer thread");}
+Features HeteroLoopRuntime::LatestFeatures() const {
+    CheckCoordinator();const auto s=kv_->AcquireSnapshot();
+    if(latest_features_&&features_epoch_==s.prefix_epoch&&latest_features_->observed_position<s.length)return *latest_features_;
+    return {};
+}
 EventDisposition HeteroLoopRuntime::SubmitAgentEvent(const AgentEvent & e) {
     CheckCoordinator();auto status=coordinator_.agent.SubmitAgentEvent(e);if(status!=EventDisposition::Accepted)return status;
     session_id_=e.session_id;
@@ -56,12 +62,25 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
     if(config_.flags.profile_only)return {StepStatus::Blocked,0,0,{}};
     if(memory_->urgent())return {StepStatus::Blocked,0,0,{}};
     auto s=kv_->AcquireSnapshot();input.position=s.length;input.stage=coordinator_.agent.stage();input.qos=coordinator_.qos.tier();input.pending_debt=coordinator_.debt.pending_rounds();
+    if(!input.features.valid)input.features=LatestFeatures();
     future_deep_=input.future_demand_probability>=config_.policy.future_demand_threshold;
-    const auto decision=coordinator_.PlanStep(input);
+    const auto decision=coordinator_.PlanStep(input,false);
     if(!decision.decode_allowed)return {StepStatus::Blocked,0,0,{}};
-    const auto mode=input.features.calibrated_low_risk&&!input.features.protected_slot&&input.stage!=AgentStage::PLANNING&&input.stage!=AgentStage::RESULT_REASONING?ReadMode::BEST_AVAILABLE:ReadMode::STRICT_RECOVERY;
-    auto out=session_->AdvanceStep({session_id_,s.prefix_epoch,s.length},token,decision.target_out_depth,mode,input.features.calibrated_low_risk);
+    const bool low_risk=input.features.valid&&input.features.calibrated_low_risk&&!input.features.protected_slot&&
+        GuardAllowsShallow(input.features,s.length,config_.policy);
+    const auto mode=low_risk&&input.stage!=AgentStage::PLANNING&&input.stage!=AgentStage::RESULT_REASONING?ReadMode::BEST_AVAILABLE:ReadMode::STRICT_RECOVERY;
+    auto out=session_->AdvanceStep({session_id_,s.prefix_epoch,s.length},token,decision.target_out_depth,mode,low_risk);
     if(out.status!=StepStatus::Produced)return out;
+    (void)coordinator_.PlanStep(input); // blocked/error attempts do not advance router hysteresis
+    latest_features_=out.result.features;features_epoch_=s.prefix_epoch;
+    if(config_.telemetry){const auto & f=out.result.features;
+        auto finite=[](double v){return std::isfinite(v)?Json(v):Json();};
+        config_.telemetry->Emit("model_features",now_,{{"position",int(s.length)},{"computed_depth",int(f.computed_depth)},
+            {"valid",f.valid},{"calibrated_low_risk",f.calibrated_low_risk},{"entropy",finite(f.logits_entropy)},
+            {"margin",finite(f.top1_top2_margin)},{"exit_gate_prob",finite(f.exit_gate_prob)},
+            {"far_attention_mass",finite(f.far_attention_mass)},{"router_feature_position",int(input.features.observed_position)},
+            {"router_feature_valid",input.features.valid},{"output_depth",int(decision.target_out_depth)}});
+    }
     tokens_.push_back(token);
     if(decision.target_out_depth<4) {
         if(decision.target_out_depth<decision.target_kv_depth) {
@@ -206,6 +225,7 @@ void HeteroLoopRuntime::Cancel(){
 bool HeteroLoopRuntime::ResetBackend(){
     CheckCoordinator();if(pending_)gpu_->Cancel(pending_->job);PollCompletion(true);
     if(!htp_->Reset().get())return false;
+    latest_features_.reset();features_epoch_=0;
     coordinator_.debt.InvalidatePrefix(kv_->AcquireSnapshot().prefix_epoch);
     for(const auto & c:checkpoints_)pool_->Release(c.second.lease);
     checkpoints_.clear();

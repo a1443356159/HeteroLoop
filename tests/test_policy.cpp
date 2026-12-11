@@ -11,7 +11,7 @@ using namespace heteroloop;
 #define CHECK(x) do{if(!(x))throw std::runtime_error(std::string(__FILE__)+":"+std::to_string(__LINE__)+" " #x);}while(false)
 template<class F> void Throws(F f){bool thrown=false;try{f();}catch(const std::exception &){thrown=true;}CHECK(thrown);}
 Profile profile(){return Profile::Load(std::string(HL_SOURCE_DIR)+"/profiles/plk110_sm8850_ouro14_q4.json");}
-RouterInput safe(unsigned p=0){RouterInput in;in.position=p;in.stage=AgentStage::TOOL_CALL;in.features.observed_position=p;in.features.calibrated_low_risk=true;in.overlap=1;return in;}
+RouterInput safe(unsigned p=0){RouterInput in;in.position=p;in.stage=AgentStage::TOOL_CALL;in.features.observed_position=p;in.features.valid=true;in.features.calibrated_low_risk=true;in.overlap=1;return in;}
 PolicyConfig fast(){PolicyConfig p;p.chunk_size=1;p.hysteresis_calm_window=0;return p;}
 unsigned depth(PolicyConfig p,RouterInput in=safe()){return DebtAwareChunkRouter(p).Decide(in).target_out_depth;}
 void config_schema(){

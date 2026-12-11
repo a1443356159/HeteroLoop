@@ -66,7 +66,7 @@ void breaker_test(){
     CHECK(r.owner.Stats().sync_fail==1&&r.owner.Stats().timeout==1);CHECK(r.owner.Reset().get());CHECK(r.owner.generation()==3);
 }
 void generation_test(){Rig r;auto x=r.decode(0);CHECK(r.owner.Reset().get());CHECK(r.owner.Commit(x).get()==CommitStatus::StaleGeneration);CHECK(r.kv.AcquireSnapshot().length==0);}
-RouterInput safe(unsigned pos){RouterInput i;i.position=pos;i.stage=AgentStage::TOOL_CALL;i.features.observed_position=pos;i.features.calibrated_low_risk=true;i.overlap=1;return i;}
+RouterInput safe(unsigned pos){RouterInput i;i.position=pos;i.stage=AgentStage::TOOL_CALL;i.features.observed_position=pos;i.features.valid=true;i.features.calibrated_low_risk=true;i.overlap=1;return i;}
 void router_test(){
     DebtAwareChunkRouter router;for(unsigned i=0;i<16;++i)CHECK(router.Decide(safe(i)).target_out_depth==4);
     CHECK(router.Decide(safe(16)).target_out_depth==2);

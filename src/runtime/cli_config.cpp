@@ -33,6 +33,7 @@ DeviceMode ParseDeviceMode(const std::string & s) {
     if(s=="e52_toolwait")return DeviceMode::ToolWait;
     if(s=="e6_matrix")return DeviceMode::Matrix;
     if(s=="weight_audit")return DeviceMode::WeightAudit;
+    if(s=="generate")return DeviceMode::Generate;
     throw std::invalid_argument("unknown device mode "+s);
 }
 const char * DeviceModeName(DeviceMode m) {
@@ -40,6 +41,7 @@ const char * DeviceModeName(DeviceMode m) {
     case DeviceMode::Unit:return "unit";case DeviceMode::Equivalence:return "e1_equiv";
     case DeviceMode::QoS:return "e4_qos";case DeviceMode::ToolWait:return "e52_toolwait";
     case DeviceMode::Matrix:return "e6_matrix";case DeviceMode::WeightAudit:return "weight_audit";
+    case DeviceMode::Generate:return "generate";
     }
     throw std::invalid_argument("invalid device mode");
 }
@@ -64,6 +66,8 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
         else if(a=="--load"&&target==CliTarget::Replay)c.load=v;
         else if(a=="--model"&&target==CliTarget::Android)c.model=v;
         else if(a=="--prompt-file"&&target==CliTarget::Android)c.prompt_file=v;
+        else if(a=="--tool-result-file"&&target==CliTarget::Android)c.tool_result_file=v;
+        else if(a=="--max-new-tokens"&&target==CliTarget::Android){const auto n=number(v,1,2048);if(std::floor(n)!=n)throw std::invalid_argument("integer token count required");c.max_new_tokens=unsigned(n);}
         else if(a=="--foreground-socket"&&target==CliTarget::Android)c.foreground_socket=v;
         else if(a=="--cl-cache"&&target==CliTarget::Android)c.cl_cache=v;
         else if(a=="--probe-timeout-ms"&&target==CliTarget::Android)c.probe_timeout_ms=number(v,1,60000);
@@ -88,6 +92,7 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
     if(c.trace!="A"&&c.trace!="B"&&c.trace!="C")throw std::invalid_argument("trace must be A, B or C");
     if(c.load!="Idle"&&c.load!="Steady-FG"&&c.load!="Burst-FG")throw std::invalid_argument("unknown foreground load");
     if(target==CliTarget::Android&&!c.help){
+        if(!c.tool_result_file.empty()&&c.mode!=DeviceMode::Generate)throw std::invalid_argument("tool-result-file requires generate mode");
         if(c.capacity%32)throw std::invalid_argument("device capacity must be a multiple of 32");
         if(c.model.empty())throw std::invalid_argument("--model required");
         if(c.mode!=DeviceMode::WeightAudit&&c.prompt_file.empty())throw std::invalid_argument("--prompt-file required");
@@ -97,7 +102,7 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
 }
 std::string CliHelp(CliTarget t) {
     std::ostringstream o;
-    o<<(t==CliTarget::Replay?"heteroloop_replay [--matrix] [--trace A|B|C] [--load Idle|Steady-FG|Burst-FG]":"heteroloop_android_cli --model GGUF --prompt-file FILE --mode unit|e1_equiv|e4_qos|e52_toolwait|e6_matrix|weight_audit [--foreground-socket PATH] [--capacity 2048] [--cl-cache .cl_cache] [--probe-timeout-ms 1000]");
+    o<<(t==CliTarget::Replay?"heteroloop_replay [--matrix] [--trace A|B|C] [--load Idle|Steady-FG|Burst-FG]":"heteroloop_android_cli --model GGUF --prompt-file FILE --mode unit|e1_equiv|e4_qos|e52_toolwait|e6_matrix|weight_audit|generate [--max-new-tokens 32] [--tool-result-file FILE] [--foreground-socket PATH] [--capacity 2048] [--cl-cache .cl_cache] [--probe-timeout-ms 1000]");
     o<<" [--profile FILE] [--config FILE] [--ablation B0..B5] [--output JSONL] [--tool-window-ms N]\nPrecedence: defaults < B arm < JSON files < CLI; booleans: 0/1 or true/false.\n";
     const auto schema=PolicyConfig{}.ToJson();
     for(const auto & e:schema.object()){auto k=e.first;std::replace(k.begin(),k.end(),'_','-');o<<"  --"<<k<<" (V1 default "<<e.second.Dump()<<")\n";}

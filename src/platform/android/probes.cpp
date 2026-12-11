@@ -6,8 +6,17 @@
 #include <cerrno>
 #include <cstring>
 #include <cctype>
+#include <regex>
+#include <set>
 #ifdef __ANDROID__
 #include <dlfcn.h>
+#endif
+#if defined(__ANDROID__) && !defined(_WIN32)
+#include <poll.h>
+#include <signal.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+extern char ** environ;
 #endif
 #if defined(__unix__) || defined(__ANDROID__)
 #include <fcntl.h>
@@ -57,7 +66,7 @@ ProcMemSample ProcMemReader::Read() const {
     if(s.smaps_known){s.pss=p.at("Pss:");s.rss=p.at("Rss:");s.private_dirty=p.at("Private_Dirty:");}return s;
 }
 std::vector<ThermalZoneConfig> ThermalZoneReader::Plk110Zones() {
-    return {{"skin",34.5,35,36,50,1000},{"battery",38,40,40.5,42,1000},{"nsp",52,55,58,85,1000}};
+    return {{"skin",34.5,35,36,43,1000},{"battery",38,39.5,40,40.5,1000},{"nsp",52,55,58,60,1000}};
 }
 ThermalZoneReader::ThermalZoneReader(std::filesystem::path root,std::vector<ThermalZoneConfig> zones):root_(std::move(root)),zones_(std::move(zones)) {
     for(auto & z:zones_)std::transform(z.type.begin(),z.type.end(),z.type.begin(),[](unsigned char c){return char(std::tolower(c));});
@@ -67,7 +76,9 @@ ThermalZoneReader::ThermalZoneReader(std::filesystem::path root,std::vector<Ther
 }
 ThermalSample ThermalZoneReader::Read(int status) const {
     if(status<0)status=android_thermal_status();
-    ThermalSample s;if(status>=0&&status<=6){s.known=true;s.level=unsigned(status);}
+    ThermalSample s;s.monotonic_ms=MonotonicMs();s.source="sysfs+android_status";
+    if(status>=0&&status<=6){s.known=true;s.level=unsigned(status);s.android_status=status;}
+    std::set<std::string> seen;
     std::error_code ec;
     for(std::filesystem::directory_iterator i(root_,ec),end;i!=end&&!ec;i.increment(ec)){
         if(i->path().filename().string().rfind("thermal_zone",0)!=0)continue;
@@ -79,11 +90,91 @@ ThermalSample ThermalZoneReader::Read(int status) const {
             if(!(temp>>raw)||(temp>>extra)||!std::isfinite(raw))continue;
             const auto c=raw/z.raw_units_per_c;if(c< -40||c>150)continue;
             s.known=true;s.celsius[type]=c;
+            seen.insert(z.type);
             const unsigned l=c>=z.critical_c?4:c>=z.severe_c?3:c>=z.moderate_c?2:c>=z.light_c?1:0;
             s.level=std::max(s.level,l);
         }
     }
+    s.sensor_complete=seen.size()==zones_.size();
     return s;
+}
+ThermalSample ThermalZoneReader::FromHalDump(const std::string & dump) const {
+    ThermalSample s;s.monotonic_ms=MonotonicMs();s.source="thermalservice";
+    std::smatch status;static const std::regex status_pattern(R"(Thermal Status:\s*([0-6])\b)");
+    if(std::regex_search(dump,status,status_pattern)){s.android_status=std::stoi(status[1]);s.level=unsigned(s.android_status);s.known=true;}
+    const auto begin=dump.find("Current temperatures from HAL:");
+    if(begin==std::string::npos)return s; // cached/history/override values are not current HAL evidence
+    const auto end=dump.find("Current cooling devices",begin);
+    const auto current=dump.substr(begin,end==std::string::npos?end:end-begin);
+    static const std::regex pattern(R"(Temperature\{mValue=([-+0-9.eE]+),\s*mType=\d+,\s*mName=([^,}]+))");
+    std::set<std::string> seen;
+    for(std::sregex_iterator i(current.begin(),current.end(),pattern),last;i!=last;++i) {
+        const auto name=(*i)[2].str();auto lower=name;
+        std::transform(lower.begin(),lower.end(),lower.begin(),[](unsigned char c){return char(std::tolower(c));});
+        double c;try{size_t used=0;const auto value=(*i)[1].str();c=std::stod(value,&used);if(used!=value.size())continue;}catch(const std::exception &){continue;}
+        if(!std::isfinite(c)||c< -40||c>150)continue;
+        for(const auto & z:zones_)if(lower.find(z.type)!=std::string::npos) {
+            s.celsius[name]=c;s.known=true;seen.insert(z.type);
+            const unsigned level=c>=z.critical_c?4:c>=z.severe_c?3:c>=z.moderate_c?2:c>=z.light_c?1:0;
+            s.level=std::max(s.level,level);
+        }
+    }
+    s.sensor_complete=seen.size()==zones_.size();return s;
+}
+namespace {
+std::string current_hal_dump() {
+#if defined(__ANDROID__) && !defined(_WIN32)
+    int fds[2];if(pipe2(fds,O_CLOEXEC)!=0)return {};
+    if(fcntl(fds[0],F_SETFL,O_NONBLOCK)<0){close(fds[0]);close(fds[1]);return {};}
+    char name[]="dumpsys",service[]="thermalservice";char * args[]={name,service,nullptr};
+    const auto parent=getpid();const auto pid=fork();
+    if(pid==0) {
+        // Only async-signal-safe syscall work between fork and exec. A killed
+        // CLI must not leave an unbounded thermalservice child behind.
+        if(prctl(PR_SET_PDEATHSIG,SIGKILL)!=0||getppid()!=parent)_exit(127);
+        if(dup2(fds[1],STDOUT_FILENO)<0)_exit(127);
+        close(fds[0]);close(fds[1]);execve("/system/bin/dumpsys",args,environ);_exit(127);
+    }
+    close(fds[1]);if(pid<0){close(fds[0]);return {};}
+    std::string text;int status=0;bool reaped=false;const auto deadline=MonotonicMs()+1200;
+    while(MonotonicMs()<deadline&&text.size()<65536) {
+        pollfd poller{fds[0],POLLIN,0};(void)poll(&poller,1,50);
+        char data[4096];ssize_t n;
+        while((n=read(fds[0],data,sizeof(data)))>0){text.append(data,size_t(n));if(text.size()>=65536)break;}
+        if(waitpid(pid,&status,WNOHANG)==pid){
+            reaped=true;
+            while(text.size()<65536&&(n=read(fds[0],data,sizeof(data)))>0)text.append(data,size_t(n));
+            break;
+        }
+    }
+    close(fds[0]);
+    if(!reaped){kill(pid,SIGKILL);while(waitpid(pid,&status,0)<0&&errno==EINTR){}return {};}
+    if(text.size()>=65536||!WIFEXITED(status)||WEXITSTATUS(status)!=0)return {};
+    return text;
+#else
+    return {};
+#endif
+}
+}
+ThermalMonitor::ThermalMonitor(ThermalZoneReader reader) {
+    thread_=std::thread([this,reader=std::move(reader)] {
+        std::unique_lock<std::mutex> lock(mutex_);
+        while(!stop_) {
+            lock.unlock();ThermalSample sample;
+            try{sample=reader.Read();if(!sample.sensor_complete){const auto dump=current_hal_dump();if(!dump.empty()){
+                auto hal=reader.FromHalDump(dump);hal.level=std::max(hal.level,sample.level);
+                for(const auto & v:sample.celsius)if(!hal.celsius.count(v.first))hal.celsius.insert(v);
+                sample=std::move(hal);
+            }}}catch(const std::exception &){sample={};}
+            lock.lock();latest_=std::move(sample);wake_.wait_for(lock,std::chrono::milliseconds(1000),[this]{return stop_;});
+        }
+    });
+}
+ThermalMonitor::~ThermalMonitor(){ {std::lock_guard<std::mutex> lock(mutex_);stop_=true;}wake_.notify_all();thread_.join();}
+ThermalSample ThermalMonitor::Read() const {
+    std::lock_guard<std::mutex> lock(mutex_);auto result=latest_;
+    if(result.monotonic_ms<0||MonotonicMs()-result.monotonic_ms>3000){result.known=false;result.sensor_complete=false;}
+    return result;
 }
 bool HtpInflationTracker::Calibrate(unsigned l,double base) {
     if(!l||l>2048||!std::isfinite(base)||base<=0)return false;
@@ -149,7 +240,7 @@ void ForegroundFrameProbe::Poll(double now) {
 ResourceSample ForegroundFrameProbe::Sample(double now,const ProcMemSample & m,const ThermalSample & t,const HtpInflationTracker & h) const {
     ResourceSample s;s.now_ms=now;s.mem_available=m.mem_available;s.low_memory=!m.mem_known;s.thermal=t.level;s.rho_htp=h.rho();
     std::lock_guard<std::mutex> lock(mutex_);const bool fresh=valid_&&std::isfinite(now)&&now>=timestamp_&&now-timestamp_<=timeout_;
-    s.probe_known=fresh&&m.mem_known&&t.known&&std::isfinite(s.rho_htp);
+    s.probe_known=fresh&&m.mem_known&&t.known&&t.sensor_complete&&std::isfinite(s.rho_htp);
     s.scroll_p95_ms=fresh?scroll_:std::numeric_limits<double>::quiet_NaN();s.webgl_p95_ms=fresh?webgl_:std::numeric_limits<double>::quiet_NaN();
     s.foreground_active=fresh&&active_;s.foreground_timestamp_ms=timestamp_;return s;
 }

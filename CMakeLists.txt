@@ -15,7 +15,7 @@ add_library(heteroloop STATIC
   src/scheduler/qos.cpp src/scheduler/coordinator.cpp
   src/agent/adapter.cpp src/telemetry/json.cpp src/telemetry/emitter.cpp
   src/runtime/profile.cpp src/runtime/policy.cpp src/runtime/session.cpp src/runtime/replay.cpp src/runtime/engine.cpp
-  src/runtime/cli_config.cpp src/platform/android/probes.cpp
+  src/runtime/cli_config.cpp src/runtime/generation.cpp src/platform/android/probes.cpp
   src/platform/sm8850/device_factory.cpp src/platform/sm8850/dmabuf_heap_transport.cpp
   src/platform/sm8850/asymmetric_transfer_driver.cpp src/platform/sm8850/weight_sharing_auditor.cpp)
 target_include_directories(heteroloop PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -79,7 +79,7 @@ if(BUILD_TESTING)
   if(NOT MSVC)
     target_compile_options(heteroloop_android_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
   endif()
-  foreach(t proc_mem thermal_zones htp_inflation frame_packets frame_qos probe_sampler weight_audit device_contract dma_transport cli_parity cli_dispatch device_snapshots)
+  foreach(t proc_mem thermal_zones thermal_hal htp_inflation frame_packets frame_qos probe_sampler weight_audit device_contract dma_transport cli_parity cli_dispatch device_snapshots feature_feedback generation)
     add_test(NAME android_${t} COMMAND heteroloop_android_tests ${t})
     set_tests_properties(android_${t} PROPERTIES TIMEOUT 30)
   endforeach()
@@ -104,6 +104,7 @@ if(BUILD_TESTING)
   add_test(NAME replay_matrix COMMAND heteroloop_replay --matrix --profile ${CMAKE_CURRENT_SOURCE_DIR}/profiles/plk110_sm8850_ouro14_q4.json --output ${CMAKE_BINARY_DIR}/matrix.jsonl)
   find_package(Python3 QUIET COMPONENTS Interpreter)
   if(Python3_FOUND)
+    add_test(NAME bringup_guard COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bringup_guard.py)
     add_test(NAME config_presets COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/validate_configs.py --replay $<TARGET_FILE:heteroloop_replay>)
     set_tests_properties(config_presets PROPERTIES TIMEOUT 120)
     add_test(NAME profile_validation COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/validate_profile.py ${CMAKE_CURRENT_SOURCE_DIR}/profiles/plk110_sm8850_ouro14_q4.json)

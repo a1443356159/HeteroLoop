@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Run on flint-1063 only; serialize and record PLK110 bring-up operations."""
 import argparse
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -28,7 +27,7 @@ def adb(*args, check=True):
 def snapshot(label, directory):
     thermal = adb('shell', 'dumpsys thermalservice')
     mem = adb('shell', 'cat /proc/meminfo')
-    processes = adb('shell', 'ps -A -o PID,ARGS')
+    processes = adb('shell', 'ps -A -o PID,PPID,ARGS')
     directory.joinpath(label + '.thermal.txt').write_text(thermal)
     directory.joinpath(label + '.meminfo.txt').write_text(mem)
     directory.joinpath(label + '.ps.txt').write_text(processes)
@@ -57,17 +56,28 @@ def safe(record):
                     for k, limit in [('battery', 40.5), ('skin', 43.0), ('max_nsp', 60.0)]))
 
 
-def foreign(processes, own_pid=None):
+def foreign(processes, own_pid=None, allow_helpers=False):
     matches = []
+    parent_column = 'PPID' in processes.splitlines()[0] if processes.splitlines() else False
     for line in processes.splitlines()[1:]:
-        fields = line.strip().split(None, 1)
-        if len(fields) == 2 and PATTERN.search(fields[1]) and fields[0] != own_pid:
+        fields = line.strip().split(None, 2 if parent_column else 1)
+        if len(fields) != (3 if parent_column else 2):
+            continue
+        command = fields[-1]
+        # A thermal sampler forks briefly under the CLI name before exec. Only
+        # direct children of a verified owned executable qualify, never peers.
+        helper = (allow_helpers and parent_column and fields[1] == own_pid and
+                  (command in ('[heteroloop_andr]', '[dumpsys]', 'dumpsys thermalservice') or
+                   command.startswith('./heteroloop_android_cli ') or
+                   command == '/system/bin/dumpsys thermalservice'))
+        if PATTERN.search(command) and fields[0] != own_pid and not helper:
             matches.append(line)
     if matches:
         raise RuntimeError('Foreign inference process; never killed: ' + '\n'.join(matches))
 
 
 def main():
+    import fcntl
     def interrupted(signum, _frame):
         raise RuntimeError('Bring-up interrupted by signal ' + str(signum))
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -75,7 +85,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=['probe', 'stage', 'run', 'inventory', 'cleanup'])
     parser.add_argument('--label', default='initial')
-    parser.add_argument('--mode', default='unit', choices=['weight_audit', 'unit', 'e1_equiv', 'e52_toolwait', 'e6_matrix'])
+    parser.add_argument('--mode', default='unit', choices=['weight_audit', 'unit', 'e1_equiv', 'e52_toolwait', 'e6_matrix', 'generate'])
     parser.add_argument('--prompt-file', default='prompts/smoke.txt')
     parser.add_argument('--extra', nargs=argparse.REMAINDER, default=[])
     args = parser.parse_args()
@@ -83,7 +93,7 @@ def main():
         raise ValueError('Label must be a single filename component')
     if not re.fullmatch(r'prompts/[A-Za-z0-9_-]+\.txt', args.prompt_file):
         raise ValueError('Prompt file must be inside prompts/*.txt')
-    allowed = {'--ablation', '--config', '--fixed-output-depth', '--tool-window-ms'}
+    allowed = {'--ablation', '--config', '--fixed-output-depth', '--tool-window-ms', '--max-new-tokens', '--tool-result-file'}
     if len(args.extra) % 2:
         raise ValueError('Expected flag/value pairs')
     for flag, value in zip(args.extra[::2], args.extra[1::2]):
@@ -91,6 +101,8 @@ def main():
             raise ValueError('Unsupported bring-up override: ' + flag)
         if flag == '--config' and not re.fullmatch(r'configs/[A-Za-z0-9_-]+\.json', value):
             raise ValueError('Config must stay inside the dedicated package')
+        if flag == '--tool-result-file' and not re.fullmatch(r'prompts/[A-Za-z0-9_-]+\.txt', value):
+            raise ValueError('Tool text must stay inside prompts/*.txt')
     if socket.gethostname() != 'flint-1063' or Path.cwd().resolve() != ROOT:
         raise RuntimeError('Wrong host or isolated working directory')
     directory = ROOT / 'results' / args.label
@@ -148,8 +160,10 @@ def main():
                     while process.poll() is None:
                         time.sleep(2)
                         pid = adb('shell', 'cat ' + PHONE + '/run.pid', check=False).strip()
+                        own_exe = (adb('shell', 'readlink /proc/' + pid + '/exe', check=False).strip()
+                                   if pid.isdigit() else '')
                         record, processes = snapshot('sample-' + str(round(time.monotonic() - started)), directory)
-                        foreign(processes, pid)
+                        foreign(processes, pid, own_exe == PHONE + '/heteroloop_android_cli')
                         if not safe(record) or time.monotonic() - started > 1800:
                             raise RuntimeError('Thermal guard/timeout interrupted owned run')
                         if pid.isdigit():

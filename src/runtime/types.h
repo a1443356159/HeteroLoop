@@ -26,7 +26,7 @@ struct SpanKVVersion {
 struct Features {
     unsigned observed_position = 0, computed_depth = 1;
     double logits_entropy = 0.2, top1_top2_margin = 0.8, exit_gate_prob = 0.99, far_attention_mass = 0.0;
-    bool valid = true, calibrated_low_risk = false, protected_slot = false;
+    bool valid = false, calibrated_low_risk = false, protected_slot = false;
 };
 struct Slot {
     bool valid = false, computed = false, exact_dependency = false;

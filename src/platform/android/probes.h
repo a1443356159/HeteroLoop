@@ -29,14 +29,32 @@ struct ThermalZoneConfig {
     double light_c=40,moderate_c=43,severe_c=46,critical_c=50;
     double raw_units_per_c=1000;
 };
-struct ThermalSample {unsigned level=0;bool known=false;std::map<std::string,double> celsius;};
+struct ThermalSample {
+    unsigned level=0;bool known=false,sensor_complete=false;
+    int android_status=-1;
+    double monotonic_ms=-1;
+    std::string source="unknown";
+    std::map<std::string,double> celsius;
+};
 class ThermalZoneReader {
 public:
     explicit ThermalZoneReader(std::filesystem::path root="/sys/class/thermal",std::vector<ThermalZoneConfig> zones=Plk110Zones());
     static std::vector<ThermalZoneConfig> Plk110Zones();
     ThermalSample Read(int android_status=-1) const;
+    ThermalSample FromHalDump(const std::string &) const;
 private:
     std::filesystem::path root_;std::vector<ThermalZoneConfig> zones_;
+};
+// Sysfs first; Android shell HAL fallback runs on this collector thread only,
+// with a bounded owned child process, never on the coordinator's decode path.
+class ThermalMonitor {
+public:
+    explicit ThermalMonitor(ThermalZoneReader reader=ThermalZoneReader{});
+    ~ThermalMonitor();
+    ThermalSample Read() const;
+private:
+    mutable std::mutex mutex_;std::condition_variable wake_;std::thread thread_;
+    bool stop_=false;ThermalSample latest_;
 };
 class HtpInflationTracker {
 public:

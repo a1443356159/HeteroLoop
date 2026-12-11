@@ -16,7 +16,7 @@ StagedResult MockBackend::Execute(const GraphRequest & r) {
     const unsigned active=++probe_->active;unsigned peak=probe_->max_active.load();
     while(active>peak&&!probe_->max_active.compare_exchange_weak(peak,active)){}
     struct Guard{std::atomic<unsigned> & a;~Guard(){--a;}}guard{probe_->active};
-    {std::lock_guard<std::mutex> lock(probe_->mutex);probe_->order.push_back(r.id);probe_->threads.push_back(std::this_thread::get_id());}
+    {std::lock_guard<std::mutex> lock(probe_->mutex);probe_->order.push_back(r.id);probe_->token_batches.push_back(r.tokens);probe_->threads.push_back(std::this_thread::get_id());}
     if(probe_->on_execute)probe_->on_execute();
     if(probe_->wall_delay_ms.load())std::this_thread::sleep_for(std::chrono::milliseconds(probe_->wall_delay_ms.load()));
     const auto fault=probe_->next_fault.exchange(MockFault::None);

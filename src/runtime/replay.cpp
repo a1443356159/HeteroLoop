@@ -96,7 +96,7 @@ ReplaySummary RunReplay(const Profile & profile,const std::string & trace,unsign
     for(unsigned p=0;p<count;++p) {
         unsigned d=flags.htp_full?4:2;
         if(policy.fixed_output_depth&&!flags.htp_full)d=policy.fixed_output_depth;
-        if(flags.adaptive_depth&&!flags.htp_full){RouterInput input;input.position=p;input.stage=deep?AgentStage::TOOL_CALL:AgentStage::FINAL_RESPONSE;input.features.observed_position=p;input.features.calibrated_low_risk=true;input.overlap=1;input.future_demand_probability=deep?1:0;d=coordinator.PlanStep(input).target_out_depth;}
+        if(flags.adaptive_depth&&!flags.htp_full){RouterInput input;input.position=p;input.stage=deep?AgentStage::TOOL_CALL:AgentStage::FINAL_RESPONSE;input.features.observed_position=p;input.features.valid=true;input.features.calibrated_low_risk=true;input.overlap=1;input.future_demand_probability=deep?1:0;d=coordinator.PlanStep(input).target_out_depth;}
         depths[p]=d;
         if(!effective_pass(p,d,true))native_catchup(p,d);
         const auto output=session.AdvanceStep({"replay",1,p},int32_t(100+p),d,ReadMode::STRICT_RECOVERY,true);

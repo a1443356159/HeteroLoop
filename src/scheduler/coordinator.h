@@ -19,7 +19,7 @@ class Coordinator {
 public:
     explicit Coordinator(Profile p,FeatureFlags f={}):Coordinator(std::move(p),FromFlags(f)){legacy_batch_override_=true;}
     Coordinator(Profile p,PolicyConfig c):debt(c),barrier(c),qos(c),profile_(std::move(p)),flags_(c.Flags()),policy_(c),router_(c),last_epoch_(-c.epoch_ms){c.Validate();}
-    ExitDecision PlanStep(const RouterInput &);
+    ExitDecision PlanStep(const RouterInput &,bool commit=true);
     Admission PlanRecovery(const RecoveryJob &,const AdmissionContext &) const;
     bool EpochDue(double now_ms,bool event);
     SpanDebtQueue debt;

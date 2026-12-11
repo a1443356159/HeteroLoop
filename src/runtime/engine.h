@@ -35,6 +35,8 @@ public:
     size_t committed_steps() const {return session_->committed_steps();}
     QoS qos() const {return coordinator_.qos.tier();}
     const PolicyConfig & policy() const {return config_.policy;}
+    Features LatestFeatures() const;
+    unsigned capacity() const {return config_.capacity;}
 private:
     struct Checkpoint {HiddenLease lease;unsigned depth;size_t words;};
     struct Pending {uint64_t job;unsigned end;MemoryLease memory;std::future<GpuCompletion> future;};
@@ -59,6 +61,8 @@ private:
     std::vector<int32_t> tokens_;
     std::optional<Pending> pending_;
     std::optional<HtpPending> htp_pending_;
+    std::optional<Features> latest_features_;
+    uint64_t features_epoch_=0;
     std::string session_id_="default";
     bool cancelled_=false,last_idle_=true,read_demand_=false,read_calibrated_=false,future_deep_=false;double now_=0,next_gpu_ms_=0;uint64_t next_job_=1000;
 };

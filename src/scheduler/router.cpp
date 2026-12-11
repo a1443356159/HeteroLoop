@@ -4,6 +4,14 @@
 #include <limits>
 
 namespace heteroloop {
+bool GuardAllowsShallow(const Features & f,unsigned position,const PolicyConfig & p) {
+    if(!p.token_safety_guard)return true;
+    return f.valid&&f.computed_depth&&f.computed_depth<=4&&f.observed_position<=position&&
+        position-f.observed_position<=p.feature_max_age&&std::isfinite(f.logits_entropy)&&
+        std::isfinite(f.top1_top2_margin)&&std::isfinite(f.exit_gate_prob)&&std::isfinite(f.far_attention_mass)&&
+        f.top1_top2_margin>=p.guard_min_margin&&f.logits_entropy<=p.guard_max_entropy&&
+        f.exit_gate_prob>=p.guard_min_exit_prob&&f.far_attention_mass<=p.guard_max_far_attn&&!f.protected_slot;
+}
 double DebtAwareChunkRouter::Cost(unsigned d,const RouterInput & in) const {
     if(!d||d>4)throw std::invalid_argument("router depth");
     const double eta=in.qos>=QoS::RED?0:std::clamp(in.overlap,0.0,1.0);
@@ -19,9 +27,7 @@ ExitDecision DebtAwareChunkRouter::Decide(const RouterInput & in) {
     started_=true;stage_=in.stage;last_position_=in.position;
     if(in.stage==AgentStage::TOOL_WAIT)return {4,4,false,false};
     if(!policy_.adaptive_depth||policy_.htp_full)return {4,4,false,true};
-    const bool uncertain=policy_.token_safety_guard&&(!f.valid||!f.computed_depth||f.computed_depth>4||in.position-f.observed_position>policy_.feature_max_age||
-        !std::isfinite(f.logits_entropy)||!std::isfinite(f.top1_top2_margin)||!std::isfinite(f.exit_gate_prob)||!std::isfinite(f.far_attention_mass)||
-        f.top1_top2_margin<policy_.guard_min_margin||f.logits_entropy>policy_.guard_max_entropy||f.exit_gate_prob<policy_.guard_min_exit_prob||f.far_attention_mass>policy_.guard_max_far_attn||f.protected_slot);
+    const bool uncertain=!GuardAllowsShallow(f,in.position,policy_);
     const bool protected_stage=policy_.stage_prior_enabled&&(in.stage==AgentStage::PLANNING||in.stage==AgentStage::RESULT_REASONING||!f.calibrated_low_risk);
     if(uncertain||protected_stage) {
         calm_=0;++risky_;depth_=4;

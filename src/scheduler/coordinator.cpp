@@ -9,11 +9,13 @@ FeatureFlags FeatureFlags::Ablation(unsigned b){
     FeatureFlags f;f.adaptive_depth=false; // shared frozen exit trace isolates the 2x2 scheduler matrix
     f.demand_admission=b==3||b==5;f.resource_admission=b==4||b==5;f.htp_full=b==0;f.hetero_repair=b>=2;return f;
 }
-ExitDecision Coordinator::PlanStep(const RouterInput & in){
+ExitDecision Coordinator::PlanStep(const RouterInput & in,bool commit){
     if(flags_.htp_full)return {4,4,false,in.stage!=AgentStage::TOOL_WAIT};
     if(policy_.fixed_output_depth)return {policy_.fixed_output_depth,4,false,in.stage!=AgentStage::TOOL_WAIT};
     if(!flags_.adaptive_depth)return {4,4,false,in.stage!=AgentStage::TOOL_WAIT};
-    return router_.Decide(in);
+    auto preview=router_;const auto result=preview.Decide(in);
+    if(commit)router_=std::move(preview);
+    return result;
 }
 Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext & c) const {
     if(flags_.profile_only)return {};

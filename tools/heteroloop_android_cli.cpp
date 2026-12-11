@@ -1,5 +1,6 @@
 #include "runtime/cli_config.h"
 #include "runtime/engine.h"
+#include "runtime/generation.h"
 #include "platform/android/probes.h"
 #include "platform/sm8850/device_factory.h"
 #include <filesystem>
@@ -11,8 +12,8 @@
 #include <cmath>
 using namespace heteroloop;
 namespace {
-std::vector<llama_token> tokenize(const CliConfig & c) {
-    std::ifstream in(std::filesystem::u8path(c.prompt_file),std::ios::binary);
+std::vector<llama_token> tokenize(const CliConfig & c,const std::string & path,bool special=true) {
+    std::ifstream in(std::filesystem::u8path(path),std::ios::binary);
     if(!in)throw std::runtime_error("cannot read prompt file");
     const std::string text((std::istreambuf_iterator<char>(in)),{});
     if(text.empty()||text.size()>1024*1024)throw std::invalid_argument("prompt must contain 1..1MiB bytes");
@@ -20,10 +21,10 @@ std::vector<llama_token> tokenize(const CliConfig & c) {
     std::unique_ptr<llama_model,decltype(&llama_model_free)> model(llama_model_load_from_file(c.model.c_str(),params),llama_model_free);
     if(!model)throw std::runtime_error("vocabulary load failed");
     const auto * vocab=llama_model_get_vocab(model.get());
-    const auto required=llama_tokenize(vocab,text.data(),int32_t(text.size()),nullptr,0,true,true);
+    const auto required=llama_tokenize(vocab,text.data(),int32_t(text.size()),nullptr,0,special,true);
     if(required>=0||-int64_t(required)>c.capacity)throw std::invalid_argument("prompt token count exceeds capacity");
     std::vector<llama_token> tokens(size_t(-required));
-    const auto n=llama_tokenize(vocab,text.data(),int32_t(text.size()),tokens.data(),int32_t(tokens.size()),true,true);
+    const auto n=llama_tokenize(vocab,text.data(),int32_t(text.size()),tokens.data(),int32_t(tokens.size()),special,true);
     if(n<1)throw std::runtime_error("tokenization failed");
     tokens.resize(size_t(n));return tokens;
 }
@@ -32,12 +33,28 @@ std::shared_ptr<PhysicalMemoryLedger> ledger(const PolicyConfig & p) {
     const auto m=ProcMemReader{}.Read();if(!m.mem_known)throw std::runtime_error("MemAvailable unavailable");
     return std::make_shared<PhysicalMemoryLedger>(m.mem_available,m.mem_available,uint64_t(p.mem_floor_mib)*MiB);
 }
+void observe_resources(HeteroLoopRuntime & runtime,ForegroundFrameProbe & foreground,ThermalMonitor & thermal,
+    ProcMemReader & proc,HtpInflationTracker & inflation,TelemetryEmitter & out) {
+    const auto now=MonotonicMs();foreground.Poll(now);const auto m=proc.Read();const auto t=thermal.Read();
+    const auto sample=foreground.Sample(now,m,t,inflation);runtime.ObserveResources(sample);
+    Json::Object temperatures;for(const auto & entry:t.celsius)temperatures.emplace(entry.first,entry.second);
+    out.Emit("resource_sample",now,{{"probe_known",sample.probe_known},
+        {"rho_htp",std::isfinite(sample.rho_htp)?Json(sample.rho_htp):Json()},
+        {"thermal",int(t.level)},{"thermal_known",t.known},{"thermal_sensor_complete",t.sensor_complete},
+        {"thermal_status",t.android_status},{"thermal_source",t.source},{"thermal_monotonic_ms",t.monotonic_ms},
+        {"thermal_celsius",std::move(temperatures)},{"mem_available",double(m.mem_available)},
+        {"pss",double(m.pss)},{"rss",double(m.rss)},{"private_dirty",double(m.private_dirty)},
+        {"foreground_active",sample.foreground_active},{"foreground_timestamp_ms",sample.foreground_timestamp_ms},
+        {"scroll_p95_ms",std::isfinite(sample.scroll_p95_ms)?Json(sample.scroll_p95_ms):Json()},
+        {"webgl_p95_ms",std::isfinite(sample.webgl_p95_ms)?Json(sample.webgl_p95_ms):Json()},{"qos",int(runtime.qos())}});
+}
 void run_runtime(const CliConfig & c,const Profile & profile,const std::vector<llama_token> & tokens,PolicyConfig policy,double window,TelemetryEmitter & out) {
+    ThermalMonitor thermal;
     auto memory=ledger(policy);auto pair=Sm8850DeviceFactory(options(c,policy,&out),memory).CreatePair();
     RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;config.telemetry=&out;
     config.physical_memory=memory;config.capture_device_snapshots=true;
     HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
-    HtpInflationTracker inflation(profile);ForegroundFrameProbe foreground(c.probe_timeout_ms);ThermalZoneReader thermal;ProcMemReader proc;
+    HtpInflationTracker inflation(profile);ForegroundFrameProbe foreground(c.probe_timeout_ms);ProcMemReader proc;
     if(!c.foreground_socket.empty()){std::string error;if(!foreground.Open(c.foreground_socket,error))throw std::runtime_error(error);}
     uint64_t revision=0;
     auto event=[&](AgentStage stage,AgentEventKind kind,std::string call={}){
@@ -45,13 +62,11 @@ void run_runtime(const CliConfig & c,const Profile & profile,const std::vector<l
         if(runtime.SubmitAgentEvent(e)!=EventDisposition::Accepted)throw std::runtime_error("agent event rejected");
         out.Emit("agent_event",e.monotonic_us/1000.0,{{"stage",int(stage)},{"kind",int(kind)},{"call_id",e.call_id}});
     };
-    auto observe=[&]{const auto now=MonotonicMs();foreground.Poll(now);const auto m=proc.Read();const auto t=thermal.Read();const auto sample=foreground.Sample(now,m,t,inflation);runtime.ObserveResources(sample);
-        out.Emit("resource_sample",now,{{"probe_known",sample.probe_known},{"rho_htp",std::isfinite(sample.rho_htp)?Json(sample.rho_htp):Json()},{"thermal",int(t.level)},{"thermal_known",t.known},{"mem_available",double(m.mem_available)},{"pss",double(m.pss)},{"rss",double(m.rss)},{"private_dirty",double(m.private_dirty)},{"foreground_active",sample.foreground_active},{"foreground_timestamp_ms",sample.foreground_timestamp_ms},{"scroll_p95_ms",std::isfinite(sample.scroll_p95_ms)?Json(sample.scroll_p95_ms):Json()},{"webgl_p95_ms",std::isfinite(sample.webgl_p95_ms)?Json(sample.webgl_p95_ms):Json()},{"qos",int(runtime.qos())}});
-    };
+    auto observe=[&]{observe_resources(runtime,foreground,thermal,proc,inflation,out);};
     event(AgentStage::TOOL_CALL,AgentEventKind::StartRequest);
     const auto start=MonotonicMs();int32_t next_token=0;
     for(size_t i=0;i<tokens.size();++i){
-        observe();RouterInput input;input.features.valid=false; // no invented calibration/guard evidence
+        observe();RouterInput input; // runtime supplies the last committed model observation
         auto step=runtime.AdvanceStep(tokens[i],input);
         if(step.status==StepStatus::Blocked){ReadContract read;read.end=unsigned(i);read.round=4;read.prefix_epoch=runtime.snapshot().prefix_epoch;
             const auto result=runtime.EnsureRead(read,policy.strict_escalation_ms);
@@ -87,6 +102,47 @@ void run_runtime(const CliConfig & c,const Profile & profile,const std::vector<l
     if(barrier.action!=BarrierAction::Pass)throw std::runtime_error("native Strict failed");
 }
 uint64_t hash_words(const std::vector<uint16_t> & words){uint64_t h=1469598103934665603ULL;for(auto w:words){h^=w;h*=1099511628211ULL;}return h;}
+void run_generation(const CliConfig & c,const Profile & profile,const std::vector<llama_token> & prompt,TelemetryEmitter & out) {
+    const auto policy=c.Effective(c.ablation);
+    const auto tool=c.tool_result_file.empty()?std::vector<llama_token>{}:tokenize(c,c.tool_result_file,false);
+    if(prompt.size()+tool.size()>c.capacity)throw std::invalid_argument("prompt and tool text exceed capacity");
+    auto params=llama_model_default_params();params.vocab_only=true;params.n_gpu_layers=0;
+    std::unique_ptr<llama_model,decltype(&llama_model_free)> vocabulary(llama_model_load_from_file(c.model.c_str(),params),llama_model_free);
+    if(!vocabulary)throw std::runtime_error("generation vocabulary unavailable");
+    const auto * vocab=llama_model_get_vocab(vocabulary.get());
+    ThermalMonitor thermal;auto memory=ledger(policy);auto pair=Sm8850DeviceFactory(options(c,policy,&out),memory).CreatePair();
+    RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;
+    config.telemetry=&out;config.physical_memory=memory;config.capture_device_snapshots=true;
+    HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
+    ForegroundFrameProbe foreground(c.probe_timeout_ms);HtpInflationTracker inflation(profile);ProcMemReader proc;
+    if(!c.foreground_socket.empty()){std::string error;if(!foreground.Open(c.foreground_socket,error))throw std::runtime_error(error);}
+    std::string text,bytes_hex;Json::Array token_ids;
+    GenerationHooks hooks;hooks.now_ms=MonotonicMs;
+    hooks.observe=[&]{observe_resources(runtime,foreground,thermal,proc,inflation,out);};
+    hooks.is_eog=[vocab](int32_t token){return llama_vocab_is_eog(vocab,token);};
+    hooks.event=[&](const AgentEvent & e){out.Emit("agent_event",e.monotonic_us/1000.0,
+        {{"stage",int(e.stage)},{"kind",int(e.kind)},{"call_id",e.call_id}});};
+    hooks.tool_wait=[&](double ms){const auto start=MonotonicMs();do{hooks.observe();
+        const auto remaining=ms-(MonotonicMs()-start);if(remaining<=0)break;
+        std::this_thread::sleep_for(std::chrono::duration<double,std::milli>(std::min(policy.epoch_ms,remaining)));
+    }while(true);};
+    hooks.output=[&](int32_t token,unsigned position){
+        std::vector<char> piece(256);auto n=llama_token_to_piece(vocab,token,piece.data(),int32_t(piece.size()),0,false);
+        if(n<0){piece.resize(size_t(-int64_t(n)));n=llama_token_to_piece(vocab,token,piece.data(),int32_t(piece.size()),0,false);}
+        if(n<0)throw std::runtime_error("token detokenization failed");
+        text.append(piece.data(),size_t(n));token_ids.emplace_back(token);
+        static const char hex[]="0123456789abcdef";
+        for(int i=0;i<n;++i){const auto byte=static_cast<unsigned char>(piece[size_t(i)]);bytes_hex+=hex[byte>>4];bytes_hex+=hex[byte&15];}
+        out.Emit("generated_token",MonotonicMs(),{{"position",int(position)},{"token",token}});
+    };
+    const auto start=MonotonicMs();
+    const auto result=Generate(runtime,prompt,tool,c.max_new_tokens,c.tool_window_ms<0?400:c.tool_window_ms,hooks);
+    out.Emit("generation_summary",MonotonicMs(),{{"simulation",false},{"acceptance_signed",false},
+        {"fixed_history",false},{"prompt_tokens",int(prompt.size())},{"tool_prefill_tokens",int(result.tool_prefill_tokens)},
+        {"provided_tool_text",!tool.empty()},{"external_tool_executed",false},{"generated_tokens",int(result.tokens.size())},
+        {"stop_reason",result.stop_reason},{"token_ids",std::move(token_ids)},{"text",Utf8Display(text)},
+        {"output_bytes_hex",bytes_hex},{"wall_ms",MonotonicMs()-start},{"ledger_peak_bytes",double(memory->peak())}});
+}
 std::vector<uint16_t> equivalence_pass(const CliConfig & c,const std::vector<llama_token> & tokens,unsigned split,TelemetryEmitter & out) {
     auto policy=c.Effective(c.ablation);auto memory=ledger(policy);
     auto pair=Sm8850DeviceFactory(options(c,policy,&out),memory).CreatePair();
@@ -121,12 +177,13 @@ int main(int argc,char ** argv) {
         throw std::runtime_error("device CLI execution requires Android; use host CTests for local verification");
 #endif
         const auto profile=Profile::Load(c.profile);const auto p=c.Effective(c.ablation);options(c,p).Validate();
-        const auto tokens=c.mode==DeviceMode::WeightAudit?std::vector<llama_token>{}:tokenize(c);
+        const auto tokens=c.mode==DeviceMode::WeightAudit?std::vector<llama_token>{}:tokenize(c,c.prompt_file);
         std::ofstream file;if(!c.output.empty()){file.open(std::filesystem::u8path(c.output));if(!file)throw std::runtime_error("cannot open output");}
         TelemetryEmitter out(c.output.empty()?std::cout:file);
         out.Emit("device_run",MonotonicMs(),{{"mode",DeviceModeName(c.mode)},{"device","PLK110"},{"platform","SM8850/v81/Adreno840"},{"simulation",false},{"acceptance_signed",false},{"model",c.model},{"policy",p.ToJson()}});
         if(c.mode==DeviceMode::WeightAudit){out.Emit("weight_audit",MonotonicMs(),Sm8850DeviceFactory::AuditWeights().ToJson().object());return 0;}
         if(p.profile_only){out.Emit("policy_config",MonotonicMs(),p.ToJson().object());return 0;}
+        if(c.mode==DeviceMode::Generate){run_generation(c,profile,tokens,out);return 0;}
         if(c.mode==DeviceMode::Equivalence){const auto reference=equivalence_pass(c,tokens,0,out);bool equal=true;
             for(unsigned split=1;split<4;++split){const bool match=reference==equivalence_pass(c,tokens,split,out);equal=equal&&match;out.Emit("e1_equivalence",MonotonicMs(),{{"split",int(split)},{"fp16_bitwise_equal",match},{"fp16_words_compared",double(reference.size())},{"acceptance_signed",false}});}return equal?0:2;
         }

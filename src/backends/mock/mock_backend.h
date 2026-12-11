@@ -12,6 +12,7 @@ enum class MockFault { None, SyncFail, Timeout, StaleGeneration, PrefixMutation,
 struct MockProbe {
     std::mutex mutex;
     std::vector<uint64_t> order;
+    std::vector<std::vector<int32_t>> token_batches;
     std::vector<std::thread::id> threads;
     std::atomic<unsigned> active{0}, max_active{0}, workspace_releases{0};
     std::atomic<unsigned> graph_builds{0},graph_hits{0},dmabuf_transfers{0},staging_transfers{0};

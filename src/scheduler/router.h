@@ -15,6 +15,7 @@ struct RouterInput {
     bool allow_r1_exit=false;
 };
 struct ExitDecision {unsigned target_out_depth=4,target_kv_depth=4;bool chunk_lock=false;bool decode_allowed=true;};
+bool GuardAllowsShallow(const Features &,unsigned position,const PolicyConfig &);
 class DebtAwareChunkRouter {
 public:
     static constexpr unsigned W_chunk=16;

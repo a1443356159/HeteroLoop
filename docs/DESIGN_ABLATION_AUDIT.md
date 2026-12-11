@@ -1,5 +1,20 @@
 # Design & Paper-Storyline Cross-Verification Audit
 
+## 2026-12-11 实现与真机证据更新
+
+本节更新以 `96cf750` 为起点。后面的原始矩阵保留为 2026-12-10 Host 审计历史，不能再直接当作当前缺口清单。新一轮接线、运行命令及证据见 [MECHANISM_WIRING_REPORT.md](MECHANISM_WIRING_REPORT.md)；此前完整诊断套件见 [PLK110_BRINGUP_REPORT.md](PLK110_BRINGUP_REPORT.md)。
+
+| 主线 | 当前已落地 | 仍然缺少的部分 |
+|---|---|---|
+| Method 1 | 真实 R1 entropy/margin/far-attention/可用 gate 导出；已提交 token 特征反馈给后续路由；缺失 gate 用 NaN/JSON null 表示；默认特征不再伪装有效；阻塞重试不推进迟滞；高风险特征不能凭 `calibrated_low_risk` 标记绕过 Strict | 当前 GGUF 缺 exit gate；训练好的 Joint Gate、held-out 风险标定、同 token 先 R1 再动态续跑未完成。测得特征不会自动成为校准证据 |
+| Method 2 | 新增 `generate`：贪心自由生成、EOS/容量终止、模型输出 token 反馈、ToolIssued/Returned 屏障、已提供工具文本的真实逐 token Prefill | 工具文本文件是外部提供的结果，尚非自主工具执行器；没有完整 Agent 任务准确率结论。GPU Strict 数值合同、Dormant checkpoint 自动驱逐/重建仍待完成 |
+| Method 3 | sysfs 已按名称匹配 NSP；新增后台 `thermalservice` 当前 HAL 温度回退、传感器完整性和新鲜度检查、数值温度日志。NSP >=60 C 可独立升至 URGENT，即使全局 HAL Status=0；采集子进程有超时和父进程死亡清理 | 真实前台滑动/WebGL 生产端、干净 HTP 基线、校准后的 GREEN 准入尚缺；保持 unknown/YELLOW。多会话和 Ragged Batching 未实现 |
+| Runtime / Data plane | 双后端真机启动、静态图与二进制内核缓存、模型/KV/workspace 句柄对账和驱动保守预算均已有实现。KHR DMA-BUF 导入 + 4 KiB 模式回读已真机验证 | 大前缀 DMA 真实图执行、带宽收益和故障生命周期仍未验收；它是导入镜像后复制到 GPU 私有平面，并非权重或权威 KV 直接共享。Scheme B/C、精确驱动私有驻留、8K 分页仍未完成 |
+
+特别校正：现有真实导入路径使用 KHR external-memory 接口，不是尚未接入的 `clImportMemoryARM`；驱动内存不是完全没有计账，而是保留每后端 256 MiB 的保守 envelope，不能把这个预算当作实际测量。
+
+## 原始 Host 审计记录
+
 Audit date: 2026-12-10. Baseline: `main`, `26719e6f8e3b99f17b16fc92e042f52ac7c87f34`.
 This is a source and host-behavior audit, independently comparing the implementation with the supplied design and paper. No phone, Android runtime, remote execution, model inference, or GPU experiment was used. All edits, fixtures, generated outputs and Git changes are confined to HeteroLoop.
 

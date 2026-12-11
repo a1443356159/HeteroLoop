@@ -1,6 +1,7 @@
 #include "backends/llama_cpp/device_backend.h"
 #include <chrono>
 #include <memory>
+#include <cmath>
 
 namespace heteroloop {
 LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory) {
@@ -29,7 +30,9 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         if(binding->reconcile_workspace&&!binding->reconcile_workspace()){x.status=BackendStatus::UNAVAILABLE;return x;}
         x.elapsed_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
         x.hidden=std::move(y.hidden);x.logits=std::move(y.logits);
-        x.features={r.begin,1,y.entropy,y.margin,y.exit_gate_prob,y.far_attention_mass,r.export_features,false,false};
+        const bool complete=r.export_features&&r.r_begin==0&&std::isfinite(y.entropy)&&std::isfinite(y.margin)&&
+            std::isfinite(y.exit_gate_prob)&&std::isfinite(y.far_attention_mass);
+        x.features={r.begin,r.export_features?1u:0u,y.entropy,y.margin,y.exit_gate_prob,y.far_attention_mass,complete,false,false};
         for(auto & s:y.slices)x.slices.push_back({s.position,s.round,std::move(s.data)});
         if(binding->gpu_worker&&!transfer(TransferDirection::GPU_TO_HTP_WRITEBACK,size_t(r.end-r.begin)*(r.r_end-r.r_begin)*24*4096*2)){x.status=BackendStatus::SYNC_FAIL;return x;}
         AsymmetricTransport::PublishVisible(x,[&]{
