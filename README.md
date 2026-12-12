@@ -32,6 +32,8 @@ The [resource scheduling review](docs/RESOURCE_SCHEDULER_REVIEW.md) covers frame
 
 ## CUDA accuracy experiments
 
+[Consumer-driven KV recovery](docs/KV_DEPENDENCY_RECOVERY.md) supports full dependencies, explicit target positions and different lookback windows per loop. The default remains strict. See the live `AdvanceStep`, `EnsureTargets` and `QueueTargets` contracts and the CUDA `--suite recovery` integration check.
+
 [Single-GPU cross-loop batching](docs/CUDA_LOOP_BATCHING.md) pairs the current R1/R2 decode with the previous position's R3/R4 KV recovery in one CUDA graph. The opt-in `--suite loop` compares six schedules, includes the final drain and checks KV against Full R4 on the same token history. Fixed R2 predictions can differ from Full R4.
 
 The [paired BF16 and Q4 study](docs/OURO_PRECISION.md) checks current-token exit decisions, exact prefix repair, stale suffixes and the cost of catching up on identical token histories. These short controls do not measure free-generation task accuracy.
