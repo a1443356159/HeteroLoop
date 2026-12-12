@@ -82,6 +82,9 @@ class KvTransaction;
 // [round][layer][K,V][position][width/2] order. Storage has no sequence state.
 struct NativeKvSpan {std::shared_ptr<const uint16_t> data;size_t words=0;};
 using NativeKvExport=std::function<NativeKvSpan(unsigned,unsigned)>;
+// Fill the unpublished tail's deeper planes from its last computed round.
+// Owner-only. A successful return certifies that every write is fenced.
+using NativeKvTail=std::function<bool(unsigned position,unsigned depth)>;
 struct ModuleInputs;
 struct GraphRequest {
     uint64_t id = 0, revision = 1, device_generation = 1;
@@ -98,7 +101,7 @@ struct GraphRequest {
     // Sorted physical positions in [begin,end). Unselected gaps remain inputs.
     std::vector<unsigned> selected;
     unsigned row_count() const {return selected.empty()?end-begin:unsigned(selected.size());}
-    bool device_append=false; // issued only by KvManager for a new strict full-depth tail
+    bool device_append=false; // issued only by KvManager for a new fenced device tail
     std::string transport_policy = "asymmetric";
     size_t dmabuf_threshold_bytes = 2*1024*1024;
     std::vector<int32_t> tokens;
@@ -132,11 +135,12 @@ inline void ConfigureGraph(GraphRequest & r,const PolicyConfig & p) {
 struct DecodeTimings {
     double setup=0,inputs=0,outputs=0,features=0,confidence=0,kv=0;
     double decision=0,sampling=0,materialize=0,reconcile=0;
-    unsigned graphs=0,misses=0,kv_bytes=0;uint64_t import_bytes=0;
+    unsigned graphs=0,misses=0,kv_bytes=0,gpu_confidence=0;uint64_t import_bytes=0;
     void Add(const DecodeTimings & x){
         setup+=x.setup;inputs+=x.inputs;outputs+=x.outputs;features+=x.features;
         confidence+=x.confidence;kv+=x.kv;decision+=x.decision;sampling+=x.sampling;
         reconcile+=x.reconcile;materialize+=x.materialize;graphs+=x.graphs;misses+=x.misses;kv_bytes+=x.kv_bytes;import_bytes+=x.import_bytes;
+        gpu_confidence+=x.gpu_confidence;
     }
 };
 struct StagedResult {

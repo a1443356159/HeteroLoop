@@ -31,7 +31,8 @@ StagedResult LlamaCppAdapter::ExecuteWithPrevious(const GraphRequest & r,StagedR
        x.request.id!=r.id||x.request.revision!=r.revision||x.request.device_generation!=r.device_generation)
         x.status=BackendStatus::STALE_GENERATION;
     if(x.status==BackendStatus::OK&&(!x.staging_visible||!old.staging_visible||
-       old.status!=BackendStatus::OK||x.slices.size()!=2||old.slices.size()!=old.request.row_count()*(old.request.r_end-2)))
+       old.status!=BackendStatus::OK||x.device_published!=r.device_append||x.slices.size()!=(r.device_append?0u:2u)||
+       old.slices.size()!=old.request.row_count()*(old.request.r_end-2)))
         x.status=BackendStatus::SYNC_FAIL;
     old.status=x.status;
     old.reference_domain=x.reference_domain=reference_domain();

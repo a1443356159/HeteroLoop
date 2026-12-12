@@ -14,6 +14,8 @@ struct LlamaDeviceBindings {
     std::function<void(const GraphRequest &)> remember_paired;
     std::function<std::vector<uint8_t>(const GraphRequest &)> resident;
     NativeKvExport native_storage;
+    NativeKvTail native_tail;
+    std::function<bool(const ggml_tensor *,double &,double &)> device_confidence;
     std::function<std::shared_ptr<uint16_t>(size_t)> transfer_storage;
     bool graph_cache_enabled=true,verified_dmabuf=false,gpu_worker=false;
     size_t workspace_limit_bytes=0;

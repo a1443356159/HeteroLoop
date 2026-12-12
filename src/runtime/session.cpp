@@ -14,6 +14,17 @@ struct CancelPending {
     ~CancelPending(){store.Cancel(request);}
 };
 bool Finite(const std::vector<float> & v){return !v.empty()&&std::all_of(v.begin(),v.end(),[](float f){return std::isfinite(f);});}
+// Keep the scalar reference order for threshold ties. The parallel FP64
+// reduction otherwise changes only the order of the softmax moment sums.
+double ReferenceEntropy(const std::vector<float> & logits){
+    const double maximum=*std::max_element(logits.begin(),logits.end());
+    double sum=0,weighted=0;
+    for(double z:logits){
+        const double e=std::exp(z-maximum);
+        sum+=e;weighted+=e*(z-maximum);
+    }
+    return std::log(sum)-weighted/sum;
+}
 }
 std::optional<StepOutput> InferenceSession::Cached(const StepKey & key,int32_t input) const {
     const auto old=committed_.find(key);if(old==committed_.end())return {};
@@ -29,8 +40,13 @@ StepOutput InferenceSession::Finish(const StepKey & key,int32_t input,StagedResu
     CancelPending cancel{store_,x.request};
     if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
     const auto sampling=Timer::now();
-    if(x.status!=BackendStatus::OK||!Finite(x.logits))return {StepStatus::Error,0,0,std::move(x)};
-    const auto sampled=int32_t(std::max_element(x.logits.begin(),x.logits.end())-x.logits.begin());
+    if(x.status!=BackendStatus::OK||x.logits.empty())return {StepStatus::Error,0,0,std::move(x)};
+    int32_t sampled=0;
+    for(size_t i=0;i<x.logits.size();++i){
+        const auto value=x.logits[i];
+        if(!std::isfinite(value))return {StepStatus::Error,0,0,std::move(x)};
+        if(value>x.logits[sampled])sampled=int32_t(i);
+    }
     const auto publication=Timer::now();
     x.decode.sampling=std::chrono::duration<double,std::milli>(publication-sampling).count();
     const auto status=owner_.Commit(x).get();
@@ -140,6 +156,8 @@ StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t inp
         if(cancelled_||x.status==BackendStatus::CANCELLED)return {StepStatus::Cancelled,0,0,{}};
         const auto deciding=Timer::now();
         if(x.status!=BackendStatus::OK||!Finite(x.logits)||!Finite(x.hidden))return {StepStatus::Error,0,0,{}};
+        if(x.decode.gpu_confidence&&std::abs(x.features.logits_entropy-exit_policy.max_entropy)<=1e-8)
+            x.features.logits_entropy=ReferenceEntropy(x.logits);
         uint64_t bytes=(x.hidden.size()+x.logits.size()+x.request.hidden.size())*sizeof(float);
         for(const auto & s:x.slices)bytes+=s.data.size()*sizeof(uint16_t);
         if(bytes>envelope/2)return {StepStatus::Error,0,0,{}};

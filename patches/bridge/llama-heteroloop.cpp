@@ -286,7 +286,10 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
     }else if(r.prefill?(r.r_begin||r.r_end!=R||r.export_features||r.token_continuation||r.skip_lm_head):
        (r.batch>8||(r.batch&(r.batch-1))))
         return GGML_STATUS_FAILED;
-    if((r.native_prefill&&!r.prefill)||(r.device_append&&(r.transfer||r.r_begin||r.r_end!=R||r.token_continuation)))
+    const bool adaptive=r.batch==1&&r.r_end>=2&&r.current_round_features&&r.export_features&&
+        !r.prefill&&!r.skip_lm_head&&!r.cuda_recovery&&(!r.r_begin||r.token_continuation);
+    if((r.native_prefill&&!r.prefill)||(r.device_append&&
+       ((r.transfer&&!r.pair_previous_r2)||(!adaptive&&(r.r_begin||r.r_end!=R||r.token_continuation)))))
         return GGML_STATUS_FAILED;
     const bool paired=r.pair_previous_r2;
     if(r.preview_r3&&(r.batch!=1||r.r_begin||r.r_end!=2||r.prefill||r.skip_lm_head))return GGML_STATUS_FAILED;
@@ -300,8 +303,8 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
     }else if(r.previous_depth!=4)return GGML_STATUS_FAILED;
     if((r.native_joint&&!r.wide_joint)||(r.wide_joint&&!paired))return GGML_STATUS_FAILED;
     if(paired&&(!history||history>(r.wide_joint?31u:3u)||history>r.begin||r.previous_position>r.begin-history||
-       r.batch!=1||r.r_begin||r.r_end!=2||r.prefill||r.device_append||r.native_prefill||
-       r.hidden.size()!=size_t(D)*history||!r.transfer||r.transfer_words!=size_t(2+history*(r.previous_depth-2))*L*D*2))
+       r.batch!=1||r.r_begin||r.r_end!=2||r.prefill||(r.device_append&&!selected)||r.native_prefill||
+       r.hidden.size()!=size_t(D)*history||!r.transfer||r.transfer_words!=size_t((r.device_append?0:2)+history*(r.previous_depth-2))*L*D*2))
         return GGML_STATUS_FAILED;
     const bool resume=r.r_begin!=0;
     if(resume!=r.skip_tok_embd||(resume?r.hidden.size()!=size_t(D)*r.batch:r.tokens.size()!=r.batch))return GGML_STATUS_FAILED;
@@ -546,10 +549,17 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
         out.output_ms=ms(readback_started,feature_started);
         if(r.export_features) {
             if(g->t_feature_logits){
-                std::vector<float> first(size_t(g->t_feature_logits->ne[0]));
-                ggml_backend_tensor_get(g->t_feature_logits,first.data(),0,first.size()*sizeof(float));
                 const auto start=Clock::now();
-                features(first,out);
+                if(g->t_feature_logits==g->t_logits&&r.batch==1){
+                    if(r.device_confidence&&r.current_round_features){
+                        if(!r.device_confidence(g->t_logits,out.entropy,out.margin))return GGML_STATUS_FAILED;
+                        out.gpu_confidence=true;
+                    }else features(out.logits,out);
+                }else{
+                    std::vector<float> first(size_t(g->t_feature_logits->ne[0]));
+                    ggml_backend_tensor_get(g->t_feature_logits,first.data(),0,first.size()*sizeof(float));
+                    features(first,out);
+                }
                 out.confidence_ms=ms(start,Clock::now());
             }
             if(g->t_gate){float probability=0;ggml_backend_tensor_get(g->t_gate,&probability,0,sizeof(probability));out.exit_gate_prob=probability;}
@@ -562,7 +572,7 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
         }
         const auto kv_started=Clock::now();
         out.features_ms=ms(feature_started,kv_started);
-        if(r.device_append){
+        if(r.device_append&&!paired){
             // All K/V writes were fenced above. The owner will publish their
             // versions only if this exact append transaction is still current.
         }else if(r.transfer){
@@ -571,9 +581,10 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
             std::array<size_t,R+1> base{};
             auto width=[&](unsigned q){return paired&&q>=2?history:unsigned(n);};
             auto first=[&](unsigned q){return paired&&q>=2?r.previous_position:r.begin;};
-            for(unsigned q=r.r_begin;q<plane_end;++q)base[q+1]=base[q]+size_t(width(q))*D*L*2;
+            const unsigned transfer_begin=r.device_append?2u:r.r_begin;
+            for(unsigned q=transfer_begin;q<plane_end;++q)base[q+1]=base[q]+size_t(width(q))*D*L*2;
             if(r.transfer_words!=base[plane_end])return GGML_STATUS_FAILED;
-            for(unsigned q=r.r_begin;q<plane_end;++q){
+            for(unsigned q=transfer_begin;q<plane_end;++q){
                 const size_t words=size_t(width(q))*D;
                 for(int l=0;l<L;++l){
                     const auto & plane=planes[q*L+l];
@@ -597,7 +608,7 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
             ggml_backend_synchronize(backend);
             // Prefill publishes packed rows atomically. Other consumers still
             // require ordinary slices for checkpoints, continuation and E1.
-            if(!r.prefill)for(unsigned i=0;i<std::max(unsigned(n),history);++i)for(unsigned q=r.r_begin;q<plane_end;++q){
+            if(!r.prefill)for(unsigned i=0;i<std::max(unsigned(n),history);++i)for(unsigned q=transfer_begin;q<plane_end;++q){
                 if(i>=width(q))continue;
                 llama_hl_slice s;s.position=selected&&q>=2?history_position(r,i):first(q)+i;s.round=q+1;s.data.resize(L*D*2);
                 for(int l=0;l<L*2;++l){

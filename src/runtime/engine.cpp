@@ -573,7 +573,7 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input,const 
             coordinator_.debt.Register(s.length,native_depth,decision.target_kv_depth,s.prefix_epoch,
                 token_exit||native_depth!=actual_depth?ReadMode::STRICT_RECOVERY:mode,now_,now_+1000);
         }
-        if(!modules&&actual_depth<max_depth()){
+        if(!modules&&actual_depth<max_depth()&&!out.result.request.device_append){
             const auto fallback=std::chrono::steady_clock::now();
             htp_->Control([p=s.length,d=actual_depth](KvManager & kv){
                 for(unsigned q=d+1;q<=4;++q)if(!kv.Materialize(p,p+1,q))throw std::runtime_error("missing fallback source");

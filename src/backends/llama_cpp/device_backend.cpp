@@ -22,6 +22,13 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
             return live?live->native_storage(first,end):NativeKvSpan{};
         };
     };
+    h.native_tail=[binding]() -> NativeKvTail {
+        if(!binding->native_tail)return {};
+        return [weak=std::weak_ptr<LlamaDeviceBindings>(binding)](unsigned position,unsigned depth){
+            auto live=weak.lock();
+            return live&&live->native_tail(position,depth);
+        };
+    };
     auto run=[binding](const GraphRequest & r,StagedResult * previous){
         // An import/graph/writeback failure can occur after queuing device work.
         // Drain it before the worker releases its snapshot and checkpoint leases.
@@ -46,6 +53,7 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         q.partial_prefill=r.partial_prefill;
         q.cuda_recovery=r.snapshot.reference_domain==ReferenceDomain::CUDA&&(r.recovery||r.fixed_token_replay);
         q.device_append=r.device_append;
+        q.device_confidence=binding->device_confidence;
         q.native_prefill=r.prefill&&r.device_append;
         if(q.device_append&&(!binding->native_storage||binding->gpu_worker)){x.status=BackendStatus::INVALID;return x;}
         x.import_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-importing).count();
@@ -64,8 +72,8 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
             q.previous_positions=previous->request.selected;q.previous_depth=previous->request.r_end;
         }
         std::shared_ptr<uint16_t> storage;
-        if(binding->transfer_storage&&!q.device_append){
-            const auto words=(size_t(q.batch)*(q.r_end-q.r_begin)+(previous?(q.previous_depth-2)*q.previous_count:0))*24*4096;
+        if(binding->transfer_storage&&(!q.device_append||previous)){
+            const auto words=((q.device_append?0:size_t(q.batch)*(q.r_end-q.r_begin))+(previous?(q.previous_depth-2)*q.previous_count:0))*24*4096;
             storage=binding->transfer_storage(words);
             if(storage){q.transfer=storage.get();q.transfer_words=words;}
         }
@@ -78,6 +86,7 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         x.decode.setup=y.setup_ms;x.decode.inputs=y.input_ms;x.decode.outputs=y.output_ms;
         x.decode.features=y.features_ms;x.decode.confidence=y.confidence_ms;x.decode.kv=y.kv_ms;
         x.decode.graphs=1;x.decode.misses=!y.graph_cache_hit;
+        x.decode.gpu_confidence=y.gpu_confidence;
         // Frozen rows are populated only for misses on the CUDA primary.
         if(r.snapshot_rows)for(const auto & v:*r.snapshot_rows)if(v)x.decode.import_bytes+=v->data.size()*sizeof(uint16_t);
         for(const auto & s:y.slices)x.decode.kv_bytes+=unsigned(s.data.size()*sizeof(uint16_t));

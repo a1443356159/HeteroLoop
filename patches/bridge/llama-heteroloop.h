@@ -23,6 +23,7 @@ struct llama_hl_request {
     bool prefill=false;
     bool partial_prefill=false; // CUDA Strict: dense hidden rows, only the missing recurrent rounds
     bool native_prefill=false,device_append=false;
+    std::function<bool(const ggml_tensor *,double &,double &)> device_confidence;
     // Row 0 runs R1/2. A contiguous causal group at previous_position
     // resumes R3/4 from its own H2 rows, independent of row 0.
     bool pair_previous_r2=false;
@@ -54,7 +55,7 @@ struct llama_hl_result {
     double graph_compute_ms=0,readback_ms=0;
     // CPU wall spans. confidence_ms is nested in features_ms.
     double setup_ms=0,input_ms=0,output_ms=0,features_ms=0,confidence_ms=0,kv_ms=0;
-    bool graph_cache_hit=false;
+    bool graph_cache_hit=false,gpu_confidence=false;
     std::vector<float> hidden,logits;
     std::vector<float> preview_q,preview_k;
     std::vector<llama_hl_slice> slices;

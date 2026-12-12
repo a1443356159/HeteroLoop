@@ -1,5 +1,6 @@
 #include "experiments/cuda_throughput.h"
 #include "platform/cuda/device_factory.h"
+#include "platform/cuda/decode_ops.h"
 #include "platform/android/probes.h"
 #include "ggml-cuda.h"
 #include "llama-heteroloop.h"
@@ -36,6 +37,7 @@ class Native {
     std::unique_ptr<llama_model,decltype(&llama_model_free)> model_{nullptr,llama_model_free};
     std::unique_ptr<llama_context,decltype(&llama_free)> ctx_{nullptr,llama_free};
     ggml_backend_dev_t device_;
+    bool discrete_=false;
     const CliConfig & c_;
     TelemetryEmitter & out_;
     const uint64_t host_floor_;
@@ -43,7 +45,9 @@ class Native {
     int vocab_=0;
     void Admit(){
         size_t free=0,total=0;
-        ggml_backend_dev_memory(device_,&free,&total);
+        if(discrete_){
+            if(!cuda::LiveMemory(free,total))throw std::runtime_error("native CUDA memory query");
+        }else ggml_backend_dev_memory(device_,&free,&total);
         const auto host=ReadAvailableMemory();
         const bool allowed=host.mem_known&&host.mem_available>=host_floor_&&free>=uint64_t(c_.cuda_vram_floor_mib)*MiB;
         out_.Emit("cuda_admission",MonotonicMs(),{{"allowed",allowed},{"role","llama_context"},
@@ -55,7 +59,9 @@ public:
         host_floor_(uint64_t(c.Effective(c.ablation).mem_floor_mib)*MiB){
         auto reg=ggml_backend_cuda_reg();
         if(!reg||c.cuda_device>=ggml_backend_reg_dev_count(reg))throw std::runtime_error("native CUDA device");
-        device_=ggml_backend_reg_dev_get(reg,c.cuda_device);Admit();
+        device_=ggml_backend_reg_dev_get(reg,c.cuda_device);
+        discrete_=ggml_backend_reg_dev_count(reg)==1&&cuda::SingleDiscreteDevice();
+        Admit();
         auto p=llama_model_default_params();ggml_backend_dev_t devices[]={device_,nullptr};
         p.devices=devices;p.n_gpu_layers=999;p.check_tensors=true;p.load_mode=LLAMA_LOAD_MODE_NONE;
         const llama_model_tensor_buft_override overrides[]={{".*",ggml_backend_dev_buffer_type(device_)},{nullptr,nullptr}};
@@ -229,7 +235,7 @@ void DecodeSample::Emit(TelemetryEmitter & out,const std::string & arm,const std
         {"wall_ms",wall},{"tick_ms",tick},{"prepare_ms",prepare},{"queue_ms",queue},{"backend_ms",backend},
         {"workspace_ms",workspace},{"reconcile_ms",d.reconcile},{"import_ms",import},{"setup_ms",d.setup},{"inputs_ms",d.inputs},
         {"graph_ms",graph},{"outputs_ms",d.outputs},{"features_ms",d.features},{"confidence_ms",d.confidence},
-        {"kv_readback_ms",d.kv},{"decision_ms",d.decision},{"sampling_ms",d.sampling},
+        {"kv_readback_ms",d.kv},{"decision_ms",d.decision},{"sampling_ms",d.sampling},{"gpu_confidence",int(d.gpu_confidence)},
         {"publish_ms",publish},{"fallback_ms",d.materialize},{"kv_bytes",double(d.kv_bytes)},
         {"import_bytes",double(d.import_bytes)}});
 }

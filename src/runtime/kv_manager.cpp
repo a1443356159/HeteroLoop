@@ -13,6 +13,9 @@ class KvTransaction {
     std::shared_ptr<const int> owner;
     uint64_t serial=0;
     std::atomic<uint64_t> published_version{0};
+    // Pin only the cancelled predecessor ticket, never its payload. No other
+    // primary graph may use the unpublished tail between two continuations.
+    std::shared_ptr<KvTransaction> predecessor;
     bool awaiting_prefix=false,preview_only=false;
     KvTransactionState state=KvTransactionState::Prepared;
     std::optional<GraphRequest> prepared;
@@ -82,32 +85,38 @@ void KvManager::BindWriter(std::thread::id id) {
 void KvManager::CheckWriter() const {
     if (writer_ == std::thread::id{} || writer_ != std::this_thread::get_id()) throw std::logic_error("KV write outside reference owner");
 }
-void KvManager::BindNativeStorage(NativeKvExport reader){
+void KvManager::BindNativeStorage(NativeKvExport reader,NativeKvTail tail){
     CheckWriter();
     if(!reader||reference_domain_!=ReferenceDomain::CUDA||cached_rows_.empty()||layout_.segmented()){
         planes_.AllocateDense();return;
     }
     device_versions_.resize(state_.slots.size());
     export_=std::move(reader);
+    if(selected_history_)complete_tail_=std::move(tail);
 }
 // A stale queued graph must never overwrite a committed device-only row.
 // Before a legitimate rewrite preserve the previous bytes for rollback.
 bool KvManager::BeginPrimary(const GraphRequest & r){
     if(!export_)return !r.device_append;
     std::lock_guard<std::mutex> lock(mutex_);CheckWriter();
-    fenced_append_.reset();
     const auto & t=r.kv_transaction;
     if(!t||t->owner!=identity_||!t->prepared||t->state!=KvTransactionState::Prepared||
        !SameRequest(r,*t->prepared)||state_.prefix_epoch!=r.snapshot.prefix_epoch||
        (r.device_append&&r.begin!=state_.length))return false;
     for(const auto & stamp:r.target_set)
         if(state_.slots[stamp.position][stamp.round-1].version!=stamp.version)return false;
+    if(r.device_append&&r.token_continuation&&
+       (!t->predecessor||t->predecessor!=fenced_append_.lock()))return false;
+    fenced_append_.reset();
+    t->predecessor.reset();
     if(r.selected.empty())ExportLocked(r.begin,std::min(state_.length,r.end));
     else for(auto p:r.selected)ExportLocked(p,p+1);
     return true;
 }
 void KvManager::ConfirmAppend(const GraphRequest & r){
-    CheckWriter();fenced_append_=r.kv_transaction;
+    std::lock_guard<std::mutex> lock(mutex_);CheckWriter();
+    if(r.kv_transaction&&r.kv_transaction->state==KvTransactionState::Prepared)
+        fenced_append_=r.kv_transaction;
 }
 void KvManager::ExportLocked(unsigned begin,unsigned end){
     CheckWriter();
@@ -173,11 +182,13 @@ GraphRequest KvManager::PrepareLocked(GraphRequest r,bool token_extension,bool p
     PruneTransactions();
     if(transactions_.size()>=max_pending_)throw std::runtime_error("RESOURCE_EXHAUSTED: KV pending transactions");
     r.snapshot = state_;
-    // A single complete native append never needs rollback storage for its
-    // unpublished tail. Continuations, approximate history and repairs stage.
-    r.device_append=export_&&prefer_resident&&r.begin==state_.length&&!r.r_begin&&r.r_end==kRounds&&
-        !r.recovery&&!r.fixed_token_replay&&!r.token_continuation&&
-        r.tokens.size()==r.end-r.begin&&(state_.exact_prefix[kRounds-1]==r.begin||selected_history_);
+    // Only selected-history decode guarantees that continuation will never
+    // schedule a prefix repair over the unpublished device tail.
+    const bool adaptive_tail=complete_tail_&&r.current_round_features&&r.export_features&&
+        r.end==r.begin+1&&r.r_end>=2&&!r.prefill&&(!r.r_begin||token_extension);
+    r.device_append=export_&&prefer_resident&&r.begin==state_.length&&!r.recovery&&!r.fixed_token_replay&&
+        r.tokens.size()==r.end-r.begin&&(adaptive_tail||(!r.r_begin&&r.r_end==kRounds&&
+        !r.token_continuation&&(state_.exact_prefix[kRounds-1]==r.begin||selected_history_)));
     r.read_set.clear(); r.target_set.clear();
     // Conservative read set: all rounds in the causal prefix plus the resume boundary.
     for (unsigned p = 0; p < r.begin; ++p)
@@ -380,8 +391,16 @@ KvReadView KvManager::ContinueToken(GraphRequest r,const StagedResult & previous
     auto contract=c;contract.low_risk_calibrated=false;contract.allow_cross_backend=false;
     const auto decision=DemandDrivenCausalBarrier{strict}.Check(state_,contract);
     if(decision.action!=BarrierAction::Pass)return {decision,{}};
+    if(old.device_append&&(!prefer_resident||!complete_tail_||!r.export_features))
+        return {{BarrierAction::Conflict,0,0},{}};
     CancelLocked(old.kv_transaction);PruneTransactions();
-    return {decision,PrepareLocked(std::move(r),true,prefer_resident)};
+    auto next=PrepareLocked(std::move(r),true,prefer_resident);
+    if(next.device_append!=old.device_append){
+        CancelLocked(next.kv_transaction);
+        return {{BarrierAction::Conflict,0,0},{}};
+    }
+    if(next.device_append)next.kv_transaction->predecessor=old.kv_transaction;
+    return {decision,std::move(next)};
 }
 void KvManager::PruneTransactions() {
     for(auto i=transactions_.begin();i!=transactions_.end();) {
@@ -521,7 +540,7 @@ CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t gene
     if(r.partial_prefill&&(result.numeric!=NumericClass::REFERENCE||result.hidden.size()!=r.hidden.size()||
        !std::all_of(result.hidden.begin(),result.hidden.end(),[](float x){return std::isfinite(x);})||
        !result.logits.empty()))return CommitStatus::Invalid;
-    if(r.device_append&&(!export_||!publish||r.begin!=state_.length||r.kv_transaction!=fenced_append_.lock()||
+    if(r.device_append&&(!export_||(!publish&&!complete_tail_)||r.begin!=state_.length||r.kv_transaction!=fenced_append_.lock()||
        packed||result.packed_words||!result.slices.empty()||result.numeric!=NumericClass::REFERENCE))
         return CommitStatus::Invalid;
     if(packed||result.packed_words){
@@ -601,6 +620,10 @@ CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t gene
     }
     // Shadow payload has already been validated in full; host copies cannot partially fail.
     if(r.device_append){
+        // All dependency checks have succeeded. Even a partial copy failure
+        // can only affect the uncommitted position, never a published prefix.
+        if(r.r_end<kRounds&&(!complete_tail_||!complete_tail_(r.begin,r.r_end)))
+            return CommitStatus::Invalid;
         planes_.DropHost(r.begin,r.end);
         std::fill(device_versions_.begin()+r.begin,device_versions_.begin()+r.end,seq);
         (r.prefill?stats_.native_prefill_tokens:stats_.native_decode_tokens)+=r.end-r.begin;
@@ -627,6 +650,17 @@ CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t gene
         slot = {true, true, a.closed, s.round, a.numeric,
                 a.closed ? ApproxQualityClass::EXACT_PREFIX : ApproxQualityClass::BOUNDED_WINDOW,
                 seq, state_.prefix_epoch, a.oldest, a.gap};
+    }
+    if(r.device_append&&r.r_end<kRounds){
+        auto & row=state_.slots[r.begin];
+        for(unsigned q=r.r_end+1;q<=kRounds;++q){
+            auto & dst=row[q-1];
+            dst=row[r.r_end-1];
+            dst.computed=dst.exact_dependency=false;
+            dst.quality=ApproxQualityClass::REUSE_APPROX;
+            dst.oldest_approx=std::min(r.begin,dst.oldest_approx);
+            dst.max_round_gap=std::max(q-r.r_end,dst.max_round_gap);
+        }
     }
     if(!r.recovery&&r.tokens.size()==r.end-r.begin)
         for(unsigned p=r.begin;p<r.end;++p)committed_inputs_[p]=r.tokens[p-r.begin];

@@ -96,11 +96,12 @@ public:
     CommitStatus CommitRecovery(const StagedResult & r,uint64_t generation) { return Commit(r,generation); }
 private:
     friend class HtpOwner;
-    void BindNativeStorage(NativeKvExport);
+    void BindNativeStorage(NativeKvExport,NativeKvTail);
     bool BeginPrimary(const GraphRequest &);
     void ConfirmAppend(const GraphRequest &);
     void ExportLocked(unsigned begin,unsigned end);
     NativeKvExport export_;
+    NativeKvTail complete_tail_;
     std::weak_ptr<KvTransaction> fenced_append_;
     std::vector<uint64_t> device_versions_;
     bool ResolvePrimary(GraphRequest &,const std::vector<uint8_t> & resident);

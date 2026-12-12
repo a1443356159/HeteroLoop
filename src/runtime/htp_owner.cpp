@@ -126,7 +126,7 @@ std::future<bool> HtpOwner::Reset() {
 OwnerStats HtpOwner::Stats() const {std::lock_guard<std::mutex> lock(mutex_);return {submitted_,sync_fail_,timeout_,generation(),open_};}
 void HtpOwner::Run() {
     try{backend_->BindOwner(std::this_thread::get_id());if(!backend_->Reset(generation()))throw std::runtime_error("HTP initialization failed");store_.BindWriter(std::this_thread::get_id());
-        store_.BindNativeStorage(backend_->NativeStorage());}
+        store_.BindNativeStorage(backend_->NativeStorage(),backend_->NativeTail());}
     catch(...){std::lock_guard<std::mutex> lock(mutex_);startup_error_=std::current_exception();ready_=true;started_.notify_all();return;}
     {std::lock_guard<std::mutex> lock(mutex_); ready_=true;} started_.notify_all();
     for(;;) {

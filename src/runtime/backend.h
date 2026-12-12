@@ -33,6 +33,7 @@ protected:
     // backend must also verify every stamp at the actual import boundary.
     virtual std::vector<uint8_t> ResidentRows(const GraphRequest &){return {};}
     virtual NativeKvExport NativeStorage(){return {};}
+    virtual NativeKvTail NativeTail(){return {};}
     virtual bool Reset(uint64_t generation) = 0;
     virtual void ReleaseWorkspace() = 0;
     virtual void Shutdown() = 0;

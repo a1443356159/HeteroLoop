@@ -40,7 +40,7 @@ class PlaneResidency {
                 if(p>=s.retained_prefix){versions_[p]={};continue;}
                 for(unsigned q=0;q<kRounds;++q){
                     const auto & cell=s.slots[p][q];
-                    if(!strict_slot(cell)||cell.epoch!=s.prefix_epoch||cell.version!=versions_[p][q])
+                    if(!cell.valid||cell.epoch!=s.prefix_epoch||cell.version!=versions_[p][q])
                         versions_[p][q]=0;
                 }
             }
@@ -64,6 +64,9 @@ public:
     void Begin(const GraphRequest & r){
         Reconcile(r);
         pending_=r.kv_transaction;begin_=r.begin;end_=r.end;first_=r.r_begin;last_=r.r_end;
+        // The manager publishes all computed rounds plus any fenced shallow
+        // copies together. The ticket has no version until the final commit.
+        if(r.device_append){first_=0;last_=kRounds;}
         // Resuming from R3 writes R4 only. Its published R1..R3 remain usable.
         if(!r.selected.empty()){
             end_=begin_;
