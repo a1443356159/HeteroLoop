@@ -45,7 +45,7 @@ gate 使用当前轮单值阈值，不声称已复现 Ouro 累计退出概率的
 
 旧配置保留逐 token 模式。[stage_chunk.json](../experiments/token_exit/stage_chunk.json) 选择 `chunk_router=true`。阶段变化重新起窗。首次从 `min_depth` 开始，窗口内若某 token 升深，后续 token 的起始深度一并提升。降深需要到达 Chunk 边界、危险锁已解除且满足平稳窗口，每次最多下降一轮。受保护的输出强制 R4。到达 R4 时即使缺失 gate 也可以提交，但缺失必需信号的 R4 不能作为低风险观察。执行失败或等待历史期间，路由器状态不前进。
 
-显式传入 `RouterInput.has_cost_estimate=true` 时，边界处可通过已有债务感知代价提高起始深度。默认 CLI 没有逐深度标定输入，保持关闭。调度层 `chunk_size` 控制决策周期，`tool_call_kv_depth` 和 `final_response_kv_depth` 独立控制可选预补齐的目标上限。后两者均默认 4，不限制 Strict 追赶。
+选择 [joint_chunk.json](../experiments/token_exit/joint_chunk.json) 后，运行时在边界自动根据历史闭包、预测工具窗口与前台资源状态计算起始深度，详见[联合决策](JOINT_CHUNK_ROUTING.md)。旧调用方仍可在关闭联合模式时通过 `RouterInput.has_cost_estimate=true` 显式提供代价。调度层 `chunk_size` 控制决策周期，`tool_call_kv_depth` 和 `final_response_kv_depth` 独立控制可选预补齐的目标上限。后两者均默认 4，不限制 Strict 追赶。
 
 ## 共享 CLI
 
@@ -71,4 +71,4 @@ CUDA 使用已明确选择的设备 mask，沿用独立工作目录、私有 cac
 
 单 token 最多四段，升深时的事务冲突不在内部无限循环。CPU staged result 预留 4 MiB 有界 envelope，随返回结果生命周期释放；设备 workspace/图缓存继续由原平台管理。
 
-仍需实现自动结构化参数识别、语义分段、窗口预测与完整成本输入。训练和风险标定另列于[后续研究清单](DEFERRED_MECHANISM_EXPERIMENTS.md)。Chunk 方法应分开研究输出风险的局部性与 KV 需求的持续性，并计入依赖闭包和重建工作。
+仍需实现自动结构化参数识别、语义分段、基于工具历史的窗口预测与完整成本标定。训练和风险标定另列于[后续研究清单](DEFERRED_MECHANISM_EXPERIMENTS.md)。Chunk 方法应分开研究输出风险的局部性与 KV 需求的持续性，并计入依赖闭包和重建工作。

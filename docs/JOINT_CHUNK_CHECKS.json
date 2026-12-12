@@ -1,0 +1,44 @@
+{
+  "source_commit": "87d9a1c622dc89c4e793be6fa7d45c218b0eacfc",
+  "source_archive_sha256": "7dfa510a61d7e50d3b11c3443bbaa2fc5c99fc222c1ed2acc2f2b33342d82ee6",
+  "scope": "Remote compilation and deterministic regressions with mock backends. No hardware inference, model evaluation or timing calibration.",
+  "cuda": {
+    "host": "flint-1058",
+    "preset": "cuda-accuracy",
+    "status": "pass",
+    "binary_sha256": "354a7fb22f4e370c81d357d8482ed314285eb0ba93127e5a97f44fbcf9e1fcff",
+    "regression_summary": [
+      "100% tests passed, 0 tests failed out of 115",
+      "Total Test time (real) =  17.10 sec"
+    ],
+    "selected_cases": [
+      " 22/115 Test   #7: joint_guard ......................   Passed    0.06 sec",
+      " 25/115 Test   #9: joint_generation .................   Passed    0.06 sec",
+      " 27/115 Test   #4: joint_admission ..................   Passed    0.06 sec",
+      " 32/115 Test   #1: joint_config .....................   Passed    0.06 sec",
+      " 34/115 Test   #5: joint_provenance .................   Passed    0.06 sec",
+      " 41/115 Test   #6: joint_pressure ...................   Passed    0.06 sec",
+      " 93/115 Test   #3: joint_overlap ....................   Passed    0.06 sec",
+      " 96/115 Test   #2: joint_closure ....................   Passed    0.06 sec",
+      "101/115 Test   #8: joint_retry ......................   Passed    0.06 sec",
+      "114/115 Test  #10: joint_deadline ...................   Passed    0.06 sec"
+    ]
+  },
+  "android": {
+    "host": "flint-1063",
+    "toolchain": "cmake/android_sm8850.cmake",
+    "status": "pass",
+    "targets": [
+      "heteroloop",
+      "heteroloop_replay",
+      "heteroloop_android_cli",
+      "htp-v81"
+    ],
+    "package_files_sha256": {
+      "experiments/token_exit/joint_chunk.json": "90cc1a7fc7321d75a5a9411cf36303b4fa2fda23345c1b4dac6fe5547b91d75c",
+      "heteroloop_android_cli": "1c041d6b63994f0d87d26b848c33a822a03368c4d7da3a56b75fcf70bae2f42f",
+      "heteroloop_replay": "35bd1bd2db5b6530765b4d5ae1b2b37dc8a92ecbffb29be4e2a847014be272e5",
+      "lib/libggml-htp-v81.so": "db38e12c3924626c374361bd838f4be4526fb0d4b46284f9842143afecb0e8d8"
+    }
+  }
+}

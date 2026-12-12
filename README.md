@@ -40,6 +40,8 @@ See [CUDA build, E1 recovery and dataset accuracy instructions](docs/CUDA_ACCURA
 
 [Current-token dynamic exit](docs/TOKEN_DYNAMIC_EXIT.md) uses `--token-exit-config` to inspect confidence at the candidate round, continue from FP32 hidden when needed, and publish the token and KV once. The opt-in [stage and chunk policy](experiments/token_exit/stage_chunk.json) combines a starting depth for each chunk with per-token escalation and stage-specific recovery limits. Logits thresholds remain uncalibrated. Missing required gate signals continue to R4. The [locality research note](docs/CHUNK_LOCALITY_RESEARCH_NOTE.md) describes the hypotheses to evaluate later.
 
+The opt-in [joint chunk policy](experiments/token_exit/joint_chunk.json) prices a native KV closure and the part of a predicted tool wait that the resource scheduler can use. It sets the first round to check. Each token still has to pass its own confidence guard. [Decision flow and logging](docs/JOINT_CHUNK_ROUTING.md) describes the shared Android and CUDA path and the limits of the cost estimates.
+
 ## Replay
 
 ```powershell
