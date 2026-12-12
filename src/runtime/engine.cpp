@@ -97,11 +97,12 @@ Features HeteroLoopRuntime::LatestFeatures() const {
 }
 unsigned HeteroLoopRuntime::recovery_depth() const {
     CheckCoordinator();
+    const auto ceiling=config_.consumer?config_.consumer->max_target_depth:max_depth();
     if(config_.token_exit.enabled){
-        if(coordinator_.agent.stage()==AgentStage::TOOL_CALL)return std::min(max_depth(),config_.token_exit.tool_call_kv_depth);
-        if(coordinator_.agent.stage()==AgentStage::FINAL_RESPONSE)return std::min(max_depth(),config_.token_exit.final_response_kv_depth);
+        if(coordinator_.agent.stage()==AgentStage::TOOL_CALL)return std::min(ceiling,config_.token_exit.tool_call_kv_depth);
+        if(coordinator_.agent.stage()==AgentStage::FINAL_RESPONSE)return std::min(ceiling,config_.token_exit.final_response_kv_depth);
     }
-    return max_depth();
+    return ceiling;
 }
 std::optional<uint64_t> HeteroLoopRuntime::joint_tool_window_us() const {
     CheckCoordinator();
@@ -135,8 +136,8 @@ EventDisposition HeteroLoopRuntime::SubmitAgentEvent(const AgentEvent & e,bool d
     if(config_.consumer&&e.kind==AgentEventKind::StartRequest){
         if(gate_)gate_->revoked->store(true);
         PollCompletion(true);queued_targets_.clear();
-        remaining_=config_.consumer->budget;
-        if(config_.telemetry)config_.telemetry->Emit("consumer_turn",now_,{{"session",session_id_},
+        remaining_=config_.consumer->budget;optional_exhausted_=false;
+        if(config_.telemetry)config_.telemetry->Emit("consumer_turn",e.monotonic_us/1000.0,{{"session",session_id_},
             {"turn",double(e.turn_id)},{"rounds",int(remaining_.rounds)},{"service_ms",remaining_.service_ms}});
     }
     if(old_stage!=e.stage||e.kind==AgentEventKind::StartRequest){
@@ -194,7 +195,7 @@ std::vector<KvTarget> HeteroLoopRuntime::ConsumerTargets(const Snapshot & s,unsi
     Features previous;
     if(latest_features_&&features_epoch_==s.prefix_epoch&&latest_features_->observed_position<s.length)
         previous=*latest_features_;
-    const KvConsumerSignals signals{s.length,depth,coordinator_.agent.stage(),qos(),background,
+    const KvConsumerSignals signals{s.length,std::min(depth,config_.consumer->max_target_depth),coordinator_.agent.stage(),qos(),background,
         s.exact_prefix,previous,probability,coordinator_.agent.RemainingWindowMs(now_),remaining_};
     return SelectKvTargets(*config_.consumer,signals,config_.select_history);
 }
@@ -214,7 +215,8 @@ ChunkEstimate HeteroLoopRuntime::EstimateChunk(const Snapshot & s,const RouterIn
     ChunkContext ctx;
     ctx.stage=input.stage;
     ctx.resources=ResourceContext(now_,s.length);
-    ctx.sparse_selection=config_.consumer&&(config_.consumer->dependencies.truncated()||config_.select_history);
+    ctx.sparse_selection=config_.consumer&&(config_.consumer->dependencies.truncated()||
+        config_.consumer->max_target_depth<max_depth()||config_.select_history);
     if(config_.forecast_chunk){
         ChunkSignals signals;
         signals.position=s.length;signals.stage=input.stage;signals.exact_prefix=s.exact_prefix;
@@ -413,7 +415,7 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input,const 
         // token continuations always get native history for the required round.
         // Adaptive execution owns the initial Strict read as well as every
         // continuation. Its configured incremental/full/restart policy applies.
-        if(mode==ReadMode::STRICT_RECOVERY&&!(automatic&&token_exit)&&
+        if(mode==ReadMode::STRICT_RECOVERY&&!(automatic&&token_exit)&&s.exact_prefix[depth-1]<s.length&&
            !EnsureTargets({{s.length-1,depth}},s.prefix_epoch))
             return {StepStatus::Blocked,0,0,{}};
         if(config_.telemetry)config_.telemetry->Emit("kv_consumer",now_,{{"end",int(s.length)},
@@ -708,11 +710,19 @@ bool HeteroLoopRuntime::EnsureTargets(const std::vector<KvTarget> & targets,uint
     const auto limit=config_.policy.span_coalescing?config_.policy.max_span_len:1u;
     const auto initial=KvRecoveryPlanner::Plan(s,targets,limit,dep);
     if(initial.spans.empty())return true;
+    // Measure actual coordinator stalls, including any device drain. Never
+    // add waiting times to backend service times or to executed token-rounds.
     const auto started=std::chrono::steady_clock::now();
+    struct TrackWait {
+        std::chrono::steady_clock::time_point start;
+        double & total;
+        ~TrackWait(){total+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();}
+    } wait{started,dep.truncated()?work_.optional_wait_ms:work_.strict_wait_ms};
     if(config_.consumer&&dep.truncated()){
         // Never queue a speculative wait behind a running device graph.
         PollCompletion();
-        if(gate_||qos()>=QoS::RED||!remaining_.rounds||!remaining_.service_ms||!config_.consumer->max_wait_ms){
+        if(gate_||qos()>=QoS::RED||!remaining_.rounds||!remaining_.service_ms||!config_.consumer->max_wait_ms||
+           (qos()==QoS::YELLOW&&!coordinator_.qos.evidence_known()&&now_<next_optional_ms_)){
             ++work_.budget_holds;return false;
         }
     }
@@ -743,14 +753,12 @@ bool HeteroLoopRuntime::EnsureTargets(const std::vector<KvTarget> & targets,uint
             const auto & span=next.spans.front();
             if(!admitted()||!PrepareFallbacks(span.begin,span.target_depth,epoch)||
                !Repair(span.begin,span.target_depth,dep,started)){
-                if(config_.consumer)work_.optional_wait_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
                 ReconcileDebt();return false;
             }
             ReconcileDebt();s=kv_->AcquireSnapshot();
             if(s.prefix_epoch!=epoch)return false;
             next=KvRecoveryPlanner::Plan(s,targets,limit,dep);
         }
-        if(config_.consumer)work_.optional_wait_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
         return next.spans.empty();
     }
     if(s.layout.last()){
@@ -908,7 +916,7 @@ RecoveryWork HeteroLoopRuntime::FinishMeasurements(){
         {"consumer_enabled",bool(config_.consumer)},{"optional_reserved_rounds",double(w.optional_reserved)},
         {"optional_predicted_ms",w.optional_predicted_ms},{"optional_backend_ms",w.optional_backend_ms},
         {"optional_wait_ms",w.optional_wait_ms},{"budget_holds",double(w.budget_holds)},
-        {"strict_repair_rounds",double(w.strict_rounds)},
+        {"strict_repair_rounds",double(w.strict_rounds)},{"strict_wait_ms",w.strict_wait_ms},
         {"session",session_id_},{"token_confidence",config_.token_exit.enabled},
         {"foreground_rounds",double(w.foreground)},{"committed_foreground_rounds",double(w.committed_foreground)},
         {"discarded_foreground_rounds",double(w.foreground-w.committed_foreground)},
@@ -1036,7 +1044,11 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
         if(gate_&&gate_->blocked_read)gate_->revoked->store(true);
         waiting_read_.reset();
     }
-    PollCompletion();ReconcileDebt();
+    PollCompletion();
+    // A turn cannot acquire more speculative credits by polling, changing
+    // stages or submitting another hint. Blocked readers still take priority.
+    if(optional_exhausted_&&!waiting_read_)return;
+    ReconcileDebt();
     if(cancelled_||pending_||htp_pending_||!device_admission_open_||coordinator_.qos.tier()==QoS::URGENT||!coordinator_.EpochDue(now,event))return;
     if(!config_.flags.hetero_repair)return; // No optional background work in B1; Strict still catches up.
     if(memory_->urgent()||config_.flags.profile_only)return;
@@ -1080,6 +1092,7 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
         const auto plan=KvRecoveryPlanner::Plan(s,targets,
             config_.policy.span_coalescing?config_.policy.max_span_len:1u,dep);
         if(plan.spans.empty()){
+            if(automatic&&(!remaining_.rounds||!remaining_.service_ms))optional_exhausted_=true;
             if(explicit_request)queued_targets_.clear();
             return;
         }
@@ -1121,7 +1134,10 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
     if(!ctx.probe_known&&ctx.qos==QoS::YELLOW&&!reader&&now<next_optional_ms_)return;
     if(config_.policy.timing_policy!="demand_aware")ctx.deep_demand=true;
     const auto plan=coordinator_.PlanRecovery(*job,ctx);
-    if(plan.budget_rejections&&plan.action==Affinity::DEFER_HOLD)++work_.budget_holds;
+    if(plan.budget_rejections&&plan.action==Affinity::DEFER_HOLD){
+        ++work_.budget_holds;
+        if(!remaining_.rounds||!remaining_.service_ms)optional_exhausted_=true;
+    }
     if(config_.telemetry)config_.telemetry->Emit("recovery_admission",now_,{
         {"begin",int(job->begin)},{"span_end",int(job->end)},{"target_depth",int(job->target_depth)},
         {"action",int(plan.action)},{"reason",plan.reason},{"resource_qos",int(ctx.qos)},{"qos_reason",qos_reason()},

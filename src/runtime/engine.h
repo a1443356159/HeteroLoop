@@ -14,7 +14,7 @@ struct RecoveryWork {
     uint64_t evicted_checkpoints=0,stale_checkpoints=0;
     uint64_t fallback_copies=0,truncated_rounds=0,approximate_targets=0;
     uint64_t optional_reserved=0,budget_holds=0,strict_rounds=0;
-    double optional_predicted_ms=0,optional_backend_ms=0,optional_wait_ms=0;
+    double optional_predicted_ms=0,optional_backend_ms=0,optional_wait_ms=0,strict_wait_ms=0;
     uint64_t prelude_calls=0,coda_calls=0,head_calls=0;
 };
 struct RuntimeConfig {
@@ -150,6 +150,7 @@ private:
     GuardedChunkRouter chunk_;
     RecoveryWork work_;
     KvRecoveryBudget remaining_;
+    bool optional_exhausted_=false;
     std::map<unsigned,Checkpoint> checkpoints_;
     std::vector<int32_t> tokens_;
     std::vector<KvTarget> queued_targets_;

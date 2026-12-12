@@ -153,28 +153,28 @@ def consumer_summary(rows,mode,name):
         raise RuntimeError('Uncalibrated mixed read or missing consumer')
     info=dict(turns=turns,reads=len(readers),chunks=len(events('chunk_plan')),
               guard_restores=len(events('consumer_guard')),work=work,policy=config)
-    if name in ('consumer-full','consumer-selected','consumer-window','consumer-no-time'):
+    if name in ('consumer-full','consumer-selected','consumer-window','consumer-no-time','consumer-partial'):
         plans=events('consumer_plan')
         batches=[r for r in events('recovery_dispatch') if r['source']=='consumer']
         repair,=events('accuracy_repair_kv')
         n=repair['prefix_tokens']
-        expected={'consumer-full':[(0,4),(1,4)],'consumer-selected':[(n-1,4)],
+        expected={'consumer-full':[(0,4),(1,4)],'consumer-selected':[(n-1,4)],'consumer-partial':[(n-1,3)],
                   'consumer-window':[(n-3,3),(n-2,4),(n-1,4)],'consumer-no-time':[]}[name]
         if (not plans or any(r['stage']!=2 or r['dependency']!=config['dependency'] for r in plans) or
                 [(r['begin'],r['target_depth']) for r in batches]!=expected or
                 any(r['lane']!='secondary' or r['end']!=r['begin']+1 for r in batches)):
             raise RuntimeError('Unexpected consumer dispatch')
-        planned={'full':2*n,'selected':2,'window':5}[config['dependency']]
+        planned={'full':2*n,'selected':config['max_target_depth']-2,'window':5}[config['dependency']]
         rounds=sum(d-2 for _,d in expected)
         strict=2*n-(rounds if config['dependency']=='full' else 0)
-        if (plans[0]['full_missing']!=2*n or plans[0]['closure_missing']!=planned or
+        if (plans[0]['full_missing']!=(config['max_target_depth']-2)*n or plans[0]['closure_missing']!=planned or
                 work['optional_reserved_rounds']!=rounds or work['strict_repair_rounds']!=strict or
                 work['background_secondary_rounds']!=rounds or work['catchup_rounds']!=strict or
                 work['discarded_repair_rounds'] or work['fixed_replay_rounds'] or
                 work['truncated_rounds']!=(rounds if config['dependency']!='full' else 0)):
             raise RuntimeError('Unexpected recovery work')
-        if name in ('consumer-full','consumer-no-time') and not work['budget_holds']:
-            raise RuntimeError('Expected a budget stop before Strict')
+        if name in ('consumer-full','consumer-no-time') and work['budget_holds']!=1:
+            raise RuntimeError('Expected exactly one budget stop before Strict')
         if not (repair['fp16_bitwise_equal'] and repair['fp16_words']==n*4*24*4096 and
                 repair['fp32_logits_bitwise_equal'] and repair['probe_logits']==49152):
             raise RuntimeError('Strict read differs from Full R4')
@@ -330,7 +330,7 @@ def main():
                '--dataset-file','prompts/kv_invalidation.jsonl','--max-examples','1',
                '--accuracy-kind','repaired_prefix','--tool-window-ms','1000']
         cases=[('consumer-'+key.replace('_','-'),'accuracy',fixed+consumer(key))
-               for key in ('full','selected','window','no_time')]
+               for key in ('full','selected','partial','window','no_time')]
         dynamic=['--experiment','custom','--config','configs/token_adaptive.json','--token-exit-config']
         joint=dynamic+['experiments/token_exit/joint_chunk.json']+consumer('window')
         cases.extend([

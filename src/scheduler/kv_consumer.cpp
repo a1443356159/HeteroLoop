@@ -14,7 +14,7 @@ void KvRecoveryBudget::Settle(double predicted,double actual){
     service_ms=std::max(0.0,service_ms-std::max(0.0,actual-predicted));
 }
 void KvConsumerPolicy::Validate() const {
-    if(!recent||recent>kContextLimit||budget.rounds>kContextLimit*kRounds||
+    if(!recent||recent>kContextLimit||!max_target_depth||max_target_depth>kRounds||budget.rounds>kContextLimit*kRounds||
        !std::isfinite(budget.service_ms)||budget.service_ms<0||budget.service_ms>1000000||
        !std::isfinite(max_wait_ms)||max_wait_ms<0||max_wait_ms>1000000)
         throw std::invalid_argument("invalid KV consumer limits");
@@ -27,7 +27,8 @@ Json KvConsumerPolicy::ToJson() const {
     Json::Array lookback;
     for(auto n:dependencies.lookback)lookback.emplace_back(int(n));
     return Json::Object{{"schema_version",1},{"dependency",dependencies.name()},{"lookback",std::move(lookback)},
-        {"recent",int(recent)},{"tool_wait_only",tool_wait_only},{"max_optional_rounds",int(budget.rounds)},
+        {"recent",int(recent)},{"max_target_depth",int(max_target_depth)},
+        {"tool_wait_only",tool_wait_only},{"max_optional_rounds",int(budget.rounds)},
         {"max_optional_ms",budget.service_ms},{"max_wait_ms",max_wait_ms}};
 }
 KvConsumerPolicy KvConsumerPolicy::Parse(const Json & j){
@@ -47,7 +48,8 @@ KvConsumerPolicy KvConsumerPolicy::Parse(const Json & j){
     else if(dep=="selected")p.dependencies.mode=KvDependencyMode::Selected;
     else if(dep!="full")throw std::invalid_argument("invalid dependency policy");
     for(unsigned q=0;q<kRounds;++q)p.dependencies.lookback[q]=integer(w[q]);
-    p.recent=integer(j.at("recent"));p.tool_wait_only=j.at("tool_wait_only").boolean();
+    p.recent=integer(j.at("recent"));p.max_target_depth=integer(j.at("max_target_depth"));
+    p.tool_wait_only=j.at("tool_wait_only").boolean();
     p.budget={integer(j.at("max_optional_rounds")),j.at("max_optional_ms").number()};
     p.max_wait_ms=j.at("max_wait_ms").number();
     p.Validate();return p;

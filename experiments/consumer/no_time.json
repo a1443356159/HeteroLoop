@@ -3,6 +3,7 @@
   "dependency": "window",
   "lookback": [0, 0, 2, 1],
   "recent": 1,
+  "max_target_depth": 4,
   "tool_wait_only": true,
   "max_optional_rounds": 5,
   "max_optional_ms": 0,

@@ -15,7 +15,7 @@ struct KvRecoveryBudget {
 };
 struct KvConsumerPolicy {
     KvDependencies dependencies;
-    unsigned recent=1;
+    unsigned recent=1,max_target_depth=kRounds;
     bool tool_wait_only=true;
     KvRecoveryBudget budget{32,100};
     double max_wait_ms=10;

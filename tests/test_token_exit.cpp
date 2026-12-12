@@ -527,7 +527,7 @@ KvConsumerPolicy consumer_policy(const std::string & name){
     return KvConsumerPolicy::Parse(Json::ReadFile(std::string(HL_SOURCE_DIR)+"/experiments/consumer/"+name+".json"));
 }
 void consumer_config(){
-    for(const auto * name:{"full","selected","window","no_time"}){
+    for(const auto * name:{"full","selected","window","no_time","partial"}){
         const auto policy=consumer_policy(name);
         CHECK(KvConsumerPolicy::Parse(policy.ToJson()).ToJson().Dump()==policy.ToJson().Dump());
     }
@@ -541,7 +541,7 @@ void consumer_config(){
     auto bad=args;bad.insert(bad.end(),{"--barrier-mode-override","best_available"});
     Throws([&]{ParseCli(bad,CliTarget::Cuda);});
     auto j=consumer_policy("window").ToJson().object();
-    for(const auto * key:{"recent","max_optional_rounds","max_wait_ms","max_optional_ms","lookback","dependency"}){
+    for(const auto * key:{"recent","max_target_depth","max_optional_rounds","max_wait_ms","max_optional_ms","lookback","dependency"}){
         auto invalid=j;invalid[key]=-1;Throws([&]{KvConsumerPolicy::Parse(invalid);});
     }
     j["dependency"]="selected";Throws([&]{KvConsumerPolicy::Parse(j);});
@@ -596,6 +596,7 @@ void consumer_async(){
         CHECK(w.optional_reserved==(test==0?4u:test==1?5u:0u));
         CHECK(w.background_primary+w.background_secondary==w.optional_reserved);
         if(test!=1)CHECK(w.budget_holds);
+        if(test==0||test==2)CHECK(w.budget_holds==1);
         if(test==1)CHECK(w.background_primary==5&&rt.snapshot().exact_prefix[3]==0);
         const auto remaining=rt.remaining_budget().rounds;
         e.stage=AgentStage::RESULT_REASONING;e.kind=AgentEventKind::ToolReturned;e.revision=3;e.monotonic_us=200000;

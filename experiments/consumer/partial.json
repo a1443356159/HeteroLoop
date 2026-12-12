@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "dependency": "selected",
+  "lookback": [0, 0, 0, 0],
+  "recent": 1,
+  "max_target_depth": 3,
+  "tool_wait_only": true,
+  "max_optional_rounds": 2,
+  "max_optional_ms": 2000,
+  "max_wait_ms": 20
+}
