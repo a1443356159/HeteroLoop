@@ -110,14 +110,18 @@ EventDisposition HeteroLoopRuntime::SubmitAgentEvent(const AgentEvent & e) {
 StagedResult HeteroLoopRuntime::ProbeReference(int32_t token) {
     CheckCoordinator();PollCompletion();StagedResult unavailable;
     unavailable.reference_domain=kv_->reference_domain();unavailable.status=BackendStatus::UNAVAILABLE;
-    if(profile_.layout().segmented())return unavailable;
     if(cancelled_||config_.flags.profile_only||!device_admission_open_||memory_->urgent()||coordinator_.qos.tier()==QoS::URGENT)return unavailable;
     const auto s=kv_->AcquireSnapshot();if(s.length>=config_.capacity)return unavailable;
-    ReadContract read;read.end=s.length;read.round=4;read.prefix_epoch=s.prefix_epoch;
+    ReadContract read;read.end=s.length;read.round=max_depth();read.prefix_epoch=s.prefix_epoch;
     GraphRequest request;request.id=++next_job_;request.begin=s.length;request.end=s.length+1;
-    request.tokens={token};request.device_generation=htp_->generation();ConfigureGraph(request,config_.policy);
+    request.r_end=max_depth();request.tokens={token};request.device_generation=htp_->generation();ConfigureGraph(request,config_.policy);
     auto strict_policy=config_.policy;strict_policy.barrier_mode_override="strict";
-    auto view=kv_->AcquireRead(std::move(request),read,strict_policy);
+    KvReadView view;
+    if(s.layout.segmented()){
+        if(s.full_output_prefix!=s.length)return unavailable;
+        view.request=kv_->PrepareModule(std::move(request),ModuleTask::Decode);
+        if(view.request&&view.request->snapshot.commit_seq!=s.commit_seq){kv_->Cancel(*view.request);return unavailable;}
+    }else view=kv_->AcquireRead(std::move(request),read,strict_policy);
     if(!view.request)return unavailable;
     struct Cancel {KvManager & kv;GraphRequest request;~Cancel(){kv.Cancel(request);}} cancel{*kv_,*view.request};
     auto result=htp_->Submit(std::move(*view.request)).get();
