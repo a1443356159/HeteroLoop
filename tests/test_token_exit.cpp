@@ -159,6 +159,7 @@ void partial_prefill(){
 void partial_limits(){
     for(unsigned mode=0;mode<6;++mode){
         auto c=causal_config();auto hp=std::make_shared<MockProbe>();
+        c.policy.hetero_repair=false; // ObserveResources ticks the optional queue. Isolate Strict.
         if(mode==0)c.policy.span_coalescing=false;
         if(mode==1)c.policy.max_span_len=3;
         if(mode==4)c.hidden_pool_bytes=3*8192;
@@ -189,7 +190,13 @@ void partial_limits(){
     }
 }
 void partial_ticket(){
-    Rig r;for(int i=0;i<3;++i)r.seed(10+i,2);
+    Rig r;
+    for(unsigned i=0;i<3;++i){
+        GraphRequest row;row.begin=i;row.end=i+1;row.tokens={int32_t(10+i)};row.r_end=2;
+        row.device_generation=r.owner.generation();
+        auto x=r.owner.Submit(r.kv.Prepare(row)).get();
+        CHECK(r.owner.Commit(x).get()==CommitStatus::Committed);
+    }
     const auto s=r.kv.AcquireSnapshot();
     GraphRequest g;g.begin=0;g.end=3;g.r_begin=2;g.r_end=4;g.device_generation=r.owner.generation();
     g.partial_prefill=g.recovery=g.skip_tok_embd=g.skip_lm_head=true;
