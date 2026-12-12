@@ -36,7 +36,10 @@ StepOutput InferenceSession::Finish(const StepKey & key,int32_t input,StagedResu
     if(!receipt||receipt->status!=CommitStatus::Committed)throw std::logic_error("missing KV commit receipt");
     committed_.emplace(key,Receipt{input,sampled,receipt->commit_seq,x.request.r_end,x.features,x.reference_domain});
     x.request.snapshot_slices.reset();x.request.snapshot_reservation.reset();x.request.kv_transaction.reset();
-    x.request.modules.reset();
+    if(x.request.modules){
+        x.host_reservation=x.request.modules->charge;
+        x.request.modules.reset();
+    }
     return {StepStatus::Produced,sampled,receipt->commit_seq,std::move(x)};
 }
 StepOutput InferenceSession::AdvanceModules(const StepKey & key,int32_t input,unsigned first,TokenExitPolicy guard,

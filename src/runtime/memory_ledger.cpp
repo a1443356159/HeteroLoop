@@ -85,6 +85,6 @@ uint64_t PhysicalMemoryLedger::headroom() const {
 bool PhysicalMemoryLedger::urgent() const { std::lock_guard<std::mutex> lock(mutex_); return !Fits(reserved_); }
 uint64_t PhysicalMemoryLedger::KVBytes(unsigned l,unsigned h,unsigned k,unsigned v) {
     if (!l || l > kContextLimit || !h || h > 128 || !k || k > 1024 || !v || v > 1024) throw std::invalid_argument("model KV geometry");
-    return uint64_t(l)*4*24*h*(k+v)*2;
+    return uint64_t(l)*ModelLayout{}.planes()*h*(k+v)*sizeof(uint16_t);
 }
 } // namespace heteroloop

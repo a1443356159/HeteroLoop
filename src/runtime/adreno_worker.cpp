@@ -106,6 +106,7 @@ void AdrenoWorker::Run() {
         FinishLeases(w);
         last_completion=std::chrono::steady_clock::now();
         {std::lock_guard<std::mutex> lock(mutex_);cancelled_.erase(w.request.id);active_.reset();}
+        w.request.modules.reset();
         w.completion->set_value(std::move(c));
     }
     try{backend_->Shutdown();}catch(...){/* shutdown cannot unwind the worker */}

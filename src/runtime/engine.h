@@ -12,6 +12,7 @@ struct RecoveryWork {
     uint64_t foreground=0,committed_foreground=0,catchup=0,background_primary=0,background_secondary=0;
     uint64_t replay=0,discarded_repair=0,paused=0,resumed=0;
     uint64_t evicted_checkpoints=0,stale_checkpoints=0;
+    uint64_t prelude_calls=0,coda_calls=0,head_calls=0;
 };
 struct RuntimeConfig {
     unsigned capacity=2048,words_per_layer=4; // Device adapter sets 4096; host uses reduced deterministic planes.
@@ -57,7 +58,7 @@ public:
     bool ResetBackend();
     Snapshot snapshot() const {return kv_->AcquireSnapshot();}
     uint64_t reserved_bytes() const {return memory_->reserved();}
-    unsigned pending_debt() const {return coordinator_.debt.pending_rounds();}
+    unsigned pending_debt() const;
     unsigned recovery_depth() const;
     unsigned max_depth() const {return profile_.layout().loops;}
     // For tool drivers. nullopt preserves legacy timing, zero means unknown.

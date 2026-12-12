@@ -121,6 +121,7 @@ void continuation(){
     auto s=r.rt.snapshot();CHECK(s.exact_prefix[2]==2&&s.full_output_prefix==0&&s.modules[0].output_depth==1);
     const auto w=r.rt.FinishMeasurements();
     CHECK(w.paused==2&&w.resumed==2&&w.catchup==2&&r.rt.committed_steps()==2);
+    CHECK(w.prelude_calls==2&&w.head_calls==2&&w.coda_calls==2);
     CHECK(r.rt.ProbeReference(10).status==BackendStatus::UNAVAILABLE);
     r.strict();CHECK(r.rt.snapshot().full_output_prefix==2&&r.primary->head==2);
     CHECK(r.rt.committed_steps()==2);
@@ -139,6 +140,7 @@ void equivalent(bool shared){
     CHECK(r.rt.EnsureTargets({{0,4}},s.prefix_epoch));
     s=r.rt.snapshot();CHECK(s.modules[0].ready==4&&s.modules[0].output==first_output&&s.full_output_prefix==0);
     CHECK(s.modules[1].ready==(shared?0u:2u)&&bool(s.modules[1].output)==!shared);
+    CHECK(r.rt.pending_debt()==(shared?8u:5u));
     CHECK(r.rt.EnsureTargets({{2,4}},s.prefix_epoch));
     s=r.rt.snapshot();CHECK(s.exact_prefix[3]==3&&s.full_output_prefix==0);
     CHECK(r.rt.ProbeReference(11).status==BackendStatus::UNAVAILABLE);
@@ -167,6 +169,7 @@ void transactions(){
     auto issue=[&]{auto t=kv.PrepareModule(r,ModuleTask::Decode);CHECK(t);return owner.Submit(*t).get();};
     auto first=issue(),conflict=issue(),bad=issue();
     bad.output_kv.pop_back();CHECK(owner.Commit(bad).get()==CommitStatus::Invalid&&kv.AcquireSnapshot().length==0);
+    auto lost=issue();lost.hidden.clear();CHECK(owner.Commit(lost).get()==CommitStatus::Invalid);
     CHECK(owner.Commit(first).get()==CommitStatus::Committed&&owner.Commit(conflict).get()==CommitStatus::Conflict);
     r.tokens.clear();r.r_end=2;
     auto cp=ModuleResume{{0,1,999,1},first.hidden};

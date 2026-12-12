@@ -70,6 +70,15 @@ HeteroLoopRuntime::~HeteroLoopRuntime() {
     for(auto l:resident_)memory_->Release(l,true);
 }
 void HeteroLoopRuntime::CheckCoordinator() const {if(std::this_thread::get_id()!=coordinator_thread_)throw std::logic_error("coordinator writer thread");}
+unsigned HeteroLoopRuntime::pending_debt() const {
+    CheckCoordinator();
+    if(!profile_.layout().segmented())return coordinator_.debt.pending_rounds();
+    // Overwriting shared KV can reopen positions that originally exited at
+    // full depth, including positions with no entry in the original debt queue.
+    const auto s=kv_->AcquireSnapshot();unsigned n=0;
+    for(unsigned i=0;i<s.length;++i)n+=s.layout.loops-s.modules[i].ready;
+    return n;
+}
 Features HeteroLoopRuntime::LatestFeatures() const {
     CheckCoordinator();const auto s=kv_->AcquireSnapshot();
     if(latest_features_&&features_epoch_==s.prefix_epoch&&latest_features_->observed_position<s.length)return *latest_features_;
@@ -134,6 +143,7 @@ ChunkEstimate HeteroLoopRuntime::EstimateChunk(const Snapshot & s,const RouterIn
     if(config_.forecast_chunk){
         ChunkSignals signals;
         signals.position=s.length;signals.stage=input.stage;signals.exact_prefix=s.exact_prefix;
+        signals.layout=s.layout;signals.full_output_prefix=s.layout.segmented()?s.full_output_prefix:s.exact_prefix[max_depth()-1];
         signals.qos=ctx.resources.qos;signals.evidence_known=ctx.resources.probe_known;
         signals.rho_htp=std::isfinite(rho_htp_)&&rho_htp_>0?rho_htp_:1;
         if(latest_features_&&features_epoch_==s.prefix_epoch&&latest_features_->observed_position<s.length)
@@ -183,7 +193,7 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
     if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
     if(config_.flags.profile_only)return {StepStatus::Blocked,0,0,{}};
     if(!device_admission_open_||memory_->urgent()||coordinator_.qos.tier()==QoS::URGENT)return {StepStatus::Blocked,0,0,{}};
-    auto s=kv_->AcquireSnapshot();input.position=s.length;input.stage=coordinator_.agent.stage();input.qos=coordinator_.qos.tier();input.pending_debt=coordinator_.debt.pending_rounds();
+    auto s=kv_->AcquireSnapshot();input.position=s.length;input.stage=coordinator_.agent.stage();input.qos=coordinator_.qos.tier();input.pending_debt=pending_debt();
     if(!input.features.valid)input.features=LatestFeatures();
     if(!config_.token_exit.joint_scheduling)
         future_deep_=input.future_demand_probability>=config_.policy.future_demand_threshold;
@@ -221,6 +231,11 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
         if(d.reason!="history_not_ready_or_changed"){
             started=true;
             work_.foreground+=result.request.r_end-result.request.r_begin;
+            if(result.request.modules){
+                work_.prelude_calls+=result.request.r_begin==0;
+                work_.coda_calls+=!result.output_kv.empty();
+                work_.head_calls+=!result.logits.empty();
+            }
             if(suspended){++work_.resumed;suspended=false;}
         }
         if(!config_.telemetry)return;
@@ -536,6 +551,10 @@ void HeteroLoopRuntime::ObserveResources(const ResourceSample & sample) {
 }
 void HeteroLoopRuntime::RecordRepair(const GraphRequest & r,bool secondary,bool synchronous,bool committed){
     const unsigned rounds=(r.end-r.begin)*(r.r_end-r.r_begin);
+    if(r.modules){
+        work_.prelude_calls+=r.r_begin==0;
+        work_.coda_calls+=r.modules->task==ModuleTask::FullRepair;
+    }
     if(synchronous)work_.catchup+=rounds;
     else if(secondary)work_.background_secondary+=rounds;
     else work_.background_primary+=rounds;
@@ -547,6 +566,13 @@ RecoveryWork HeteroLoopRuntime::FinishMeasurements(){
     PollCompletion(true);
     const auto stats=kv_->Stats();
     const auto & w=work_;
+    if(config_.telemetry&&profile_.layout().segmented()){
+        const auto s=kv_->AcquireSnapshot();
+        config_.telemetry->Emit("module_work",now_,{{"session",session_id_},
+            {"prelude_calls",double(w.prelude_calls)},{"coda_calls",double(w.coda_calls)},{"head_calls",double(w.head_calls)},
+            {"pending_core_rounds",int(pending_debt())},{"core_prefix",int(s.exact_prefix[max_depth()-1])},
+            {"full_output_prefix",int(s.full_output_prefix)},{"pending_outputs",int(s.length-s.full_output_prefix)}});
+    }
     if(config_.telemetry)config_.telemetry->Emit("kv_work",now_,{
         {"session",session_id_},{"token_confidence",config_.token_exit.enabled},
         {"foreground_rounds",double(w.foreground)},{"committed_foreground_rounds",double(w.committed_foreground)},
@@ -584,7 +610,10 @@ void HeteroLoopRuntime::PollCompletion(bool wait) {
             if(!h.job){
                 h.boundary.begin=h.begin;h.boundary.end=h.end;
                 h.boundary.r_end=result.request.r_end;h.boundary.kv_transaction=result.request.kv_transaction;
-                h.hidden=std::move(result.hidden);
+                // Segmented publication validates both FP32 states. Keep the
+                // result intact until the owner's commit has completed.
+                if(result.request.modules)h.hidden=result.hidden;
+                else h.hidden=std::move(result.hidden);
             }
             h.committed=htp_->Commit(std::move(result));
         }

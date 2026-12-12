@@ -52,8 +52,12 @@ std::future<CommitStatus> HtpOwner::Commit(StagedResult r) {
     if(std::this_thread::get_id()==thread_id()) throw std::logic_error("recursive HTP completion");
     space_.wait(lock,[this]{return completions_.empty() || stopping_;});
     if(stopping_) {p->set_value(CommitStatus::Cancelled);return f;}
-    completions_.push_back({[this,p,r=std::move(r)]{
-        try {p->set_value(store_.Commit(r,generation()));} catch(...) {p->set_exception(std::current_exception());}
+    completions_.push_back({[this,p,r=std::move(r)]() mutable {
+        try {
+            const auto status=store_.Commit(r,generation());
+            r.request.modules.reset();
+            p->set_value(status);
+        } catch(...) {p->set_exception(std::current_exception());}
     }}); cv_.notify_one(); return f;
 }
 std::future<bool> HtpOwner::Control(std::function<void(KvManager &)> fn) {

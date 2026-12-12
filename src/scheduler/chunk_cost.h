@@ -9,12 +9,14 @@ struct ChunkSignals {
     AgentStage stage=AgentStage::PLANNING;
     Features previous;
     std::array<unsigned,kRounds> exact_prefix{};
+    ModelLayout layout;
+    unsigned full_output_prefix=0;
     QoS qos=QoS::GREEN;
     bool evidence_known=false;
     double rho_htp=1;
 };
 struct ChunkForecast {
-    double future_demand_probability=1; // probability of a subsequent native R4 read
+    double future_demand_probability=1; // probability of a subsequent native full-depth read
     double predicted_tool_window_ms=0;
     std::optional<std::array<double,kRounds>> exit_risk;
     void Validate() const;
