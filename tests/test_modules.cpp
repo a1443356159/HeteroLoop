@@ -182,6 +182,15 @@ void transactions(){
     r.begin=1;r.end=2;r.tokens={5};
     auto cancelled=issue();CHECK(kv.Cancel(cancelled.request));
     CHECK(owner.Commit(cancelled).get()==CommitStatus::Cancelled);
+    // A coda rewrite of the history between rounds revokes a staged token.
+    auto guard=config().token_exit;r.r_end=1;
+    auto paused=kv.PrepareModule(r,ModuleTask::Decode,guard);CHECK(paused);
+    auto partial=owner.Submit(*paused).get();CHECK(partial.output_kv.empty()&&partial.logits.empty());
+    GraphRequest fixed;fixed.r_end=2;fixed.device_generation=r.device_generation;
+    auto rebuild=kv.PrepareModule(fixed,ModuleTask::FullRepair);CHECK(rebuild);
+    CHECK(owner.Commit(owner.Submit(*rebuild).get()).get()==CommitStatus::Committed);
+    r.r_end=2;CHECK(!kv.PrepareModule(r,ModuleTask::Decode,guard,&partial));
+    CHECK(kv.Cancel(partial.request)&&kv.Stats().pending==0&&kv.AcquireSnapshot().length==1);
 }
 void async_lane(bool secondary){
     auto c=config();c.policy.affinity_mode=secondary?"gpu_only":"htp_only";
@@ -204,6 +213,16 @@ void guard(){
     x.forecast.predicted_tool_window_ms=10;
     auto cost=coordinator.EstimateChunk(s,x);
     CHECK(cost.costs[0].decode_ms==2&&cost.costs[0].future_ms==1.5&&cost.costs[1].decode_ms==3);
+    s.length=1;s.slots.resize(1);s.modules={{1,1,1,2,1}};s.exact_prefix={1,1,0,0};
+    x.resume_depth={0};
+    cost=coordinator.EstimateChunk(s,x);
+    CHECK(cost.costs[1].mandatory_ms==3&&cost.costs[0].future_ms==4.5);
+    x.resume_depth={2};
+    CHECK(coordinator.EstimateChunk(s,x).costs[1].mandatory_ms==0.5);
+    const auto shared=profile(2,true);s.layout=shared.layout();s.modules[0].ready=1;
+    s.exact_prefix={1,0,0,0};x.resume_depth={1};
+    cost=Coordinator(shared,c.policy,true).EstimateChunk(s,x);
+    CHECK(cost.costs[0].future_rounds==3&&cost.costs[0].replay_rounds==1);
     Rig r(p,c);r.start();r.step(4,1);r.step(5,2);
     ResourceSample sample;sample.low_memory=true;sample.now_ms=1;r.rt.ObserveResources(sample);
     CHECK(r.rt.AdvanceStep(4,{}).status==StepStatus::Blocked&&r.rt.checkpoint_count()==0);

@@ -43,6 +43,7 @@ std::optional<GraphRequest> KvManager::PrepareModule(GraphRequest r,ModuleTask t
     for(unsigned p=0;p<pos;++p)if(!state_.modules[p].input||(decode&&!state_.modules[p].output))return {};
 
     auto m=std::make_shared<ModuleInputs>();m->task=task;m->width=planes_.width();m->guard=guard;
+    r.token_continuation=false;
     if(previous){
         const auto & old=previous->request;
         if(!old.modules||old.modules->task!=ModuleTask::Decode||old.begin!=pos||old.r_end+1!=d||
@@ -75,7 +76,8 @@ std::optional<GraphRequest> KvManager::PrepareModule(GraphRequest r,ModuleTask t
     r.snapshot=state_;r.read_set.clear();r.target_set.clear();
     const auto fixed=(r.r_begin?0:layout_.prelude)+(task==ModuleTask::CoreRepair?0:layout_.coda);
     const auto layers=uint64_t(pos)*(fixed+(layout_.last()?unsigned(d>r.r_begin):d-r.r_begin)*layout_.core);
-    const auto staged=fixed+layout_.core*(decode?d:d-r.r_begin);
+    const auto staged=fixed+layout_.core*(decode?d:d-r.r_begin)+
+        (previous?2*layout_.prelude+r.r_begin*layout_.core:0);
     if(capture_ledger_){
         static std::atomic<uint64_t> serial{0};
         auto ledger=capture_ledger_;

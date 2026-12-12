@@ -28,13 +28,16 @@ ChunkEstimate Coordinator::EstimateChunk(const Snapshot & s,const ChunkContext &
     const unsigned length=s.length+1;
     const double round=profile_.HtpRound(length)*result.inflation;
     const auto & layout=profile_.layout();const auto max=layout.loops;
-    if(!(s.layout==layout)||(layout.segmented()&&(s.modules.size()<s.length||s.full_output_prefix>s.length)))
+    if(!(s.layout==layout)||std::any_of(s.exact_prefix.begin(),s.exact_prefix.end(),[&](unsigned n){return n>s.length;})||
+       (layout.segmented()&&(s.modules.size()<s.length||s.full_output_prefix>s.exact_prefix[max-1])))
         throw std::invalid_argument("chunk layout mismatch");
     const auto prelude=profile_.FixedBlock(length,false)*result.inflation;
     const auto coda=profile_.FixedBlock(length,true)*result.inflation;
     const unsigned limit=policy_.span_coalescing&&!layout.segmented()?policy_.max_span_len:1;
     const auto closure=s.length?KvRecoveryPlanner::Plan(s,{{s.length-1,max}},limit):KvRecoveryPlan{};
     result.closure_rounds=closure.closure_missing;
+    const bool missing_output=layout.segmented()&&std::any_of(s.modules.begin(),s.modules.begin()+s.length,
+        [](const ModuleVersion & v){return !v.output;});
 
     const char * unavailable=nullptr;
     if(!policy_.debt_aware_router)unavailable="debt_disabled";
@@ -56,13 +59,22 @@ ChunkEstimate Coordinator::EstimateChunk(const Snapshot & s,const ChunkContext &
 
         // Split the native closure at the candidate's required historical
         // depth. A missing checkpoint replays from zero, including ready KV.
-        const auto required=(x.full_history_on_gap&&s.exact_prefix[d-1]<s.length)?max:
+        const auto required=(missing_output||(x.full_history_on_gap&&s.exact_prefix[d-1]<s.length))?max:
             layout.last()&&d<max?1u:d;
         // A strict read also needs its own coda history. Core-only jobs cannot
         // earn overlap credit for that work, even at the maximum loop count.
         const auto history_coda=(s.length-s.full_output_prefix)*coda;
         if(required==max)cost.mandatory_ms+=history_coda;
-        else cost.future_ms+=history_coda+coda;
+        else cost.future_ms+=history_coda;
+        if(d<max)cost.future_ms+=coda;
+        // A full core without its terminal hidden state needs replay for
+        // coda reconstruction. It is absent from the missing-core closure.
+        if(layout.segmented())for(unsigned p=s.full_output_prefix;p<s.exact_prefix[max-1];++p){
+            if(x.resume_depth[p]==max)continue;
+            cost.replay_rounds+=max;
+            if(required==max){cost.mandatory_rounds+=max;cost.mandatory_ms+=prelude;}
+            else{cost.future_rounds+=max;cost.future_ms+=prelude;}
+        }
         unsigned replay_inputs=0;
         auto free=x.free_checkpoints;
         std::vector<RecoveryJob> future;
@@ -94,7 +106,10 @@ ChunkEstimate Coordinator::EstimateChunk(const Snapshot & s,const ChunkContext &
             }
             append(p,ready,resume);
         }
-        append(s.length,d,free?d:0);
+        // Upgrading any earlier shared slot also invalidates the new token's
+        // checkpoint, even if the pool had room when this token was decoded.
+        const bool overwritten=layout.last()&&required<max&&s.exact_prefix[max-1]<s.length;
+        append(s.length,d,free&&!overwritten?d:0);
         cost.mandatory_ms+=cost.mandatory_rounds*round;
 
         // Unscheduled work uses the synchronous native catch-up cost. Replace

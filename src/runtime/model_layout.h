@@ -25,7 +25,7 @@ struct ModelLayout {
     }
     unsigned first_key(unsigned physical_layer,unsigned position) const {
         if(physical_layer>=prelude+core+coda)throw std::out_of_range("attention layer");
-        if(!window||(physical_layer+1)%full_every==0||position<window)return 0;
+        if(!window||!full_every||(physical_layer+1)%full_every==0||position<window)return 0;
         return position-window+1;
     }
     bool operator==(const ModelLayout & b) const {
