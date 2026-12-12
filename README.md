@@ -32,6 +32,8 @@ The [resource scheduling review](docs/RESOURCE_SCHEDULER_REVIEW.md) covers frame
 
 ## CUDA accuracy experiments
 
+[Consumer scheduling and recovery budgets](docs/KV_CONSUMER_RUNTIME.md) connects Agent turns, guarded chunks and resource admission through one optional policy. Use `--suite consumer` for the RTX 4090 functional checks or pass `--consumer-config` to a custom live run.
+
 [Consumer-driven KV recovery](docs/KV_DEPENDENCY_RECOVERY.md) supports full dependencies, explicit target positions and different lookback windows per loop. The default remains strict. See the live `AdvanceStep`, `EnsureTargets` and `QueueTargets` contracts and the CUDA `--suite recovery` integration check.
 
 [Single-GPU cross-loop batching](docs/CUDA_LOOP_BATCHING.md) pairs the current R1/R2 decode with the previous position's R3/R4 KV recovery in one CUDA graph. The opt-in `--suite loop` compares six schedules, includes the final drain and checks KV against Full R4 on the same token history. Fixed R2 predictions can differ from Full R4.
@@ -80,7 +82,7 @@ Replay summaries are **host simulations**, not new measurements of device speed,
 
 ## Configured ablations
 
-[The audit](docs/DESIGN_ABLATION_AUDIT.md) maps every design/paper mechanism to its implementation, parameters, tests and remaining device gates. The single typed schema is [policy_fields.inc](src/runtime/policy_fields.inc). All 62 fields accept JSON keys and equivalent hyphenated CLI flags; `--help` prints every field and V1 default.
+[The audit](docs/DESIGN_ABLATION_AUDIT.md) maps design mechanisms to their implementation, parameters, tests and remaining device gates. The typed [policy schema](src/runtime/policy_fields.inc) accepts JSON keys and equivalent hyphenated CLI flags for all 63 fields. `--help` prints every field and V1 default. The optional [consumer presets](experiments/consumer) use a separate versioned schema.
 
 ```powershell
 # Adaptive V1 defaults; CLI overrides JSON regardless of argument order.
