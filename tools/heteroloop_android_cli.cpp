@@ -308,7 +308,8 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
         out.Emit("invalidation_summary",MonotonicMs(),{{"examples",int(dataset.size())},{"task_accuracy_claimed",false}});
         return;
     }
-    const bool repaired=c.accuracy_kind=="repaired_prefix";
+    const bool progressive=c.accuracy_kind=="progressive_prefix";
+    const bool repaired=c.accuracy_kind=="repaired_prefix"||progressive;
     const auto candidate=c.Effective(c.ablation);auto reference=candidate;
     reference.htp_full=true;reference.fixed_output_depth=4;reference.adaptive_depth=false;reference.hetero_repair=false;
     reference.token_safety_guard=false;reference.profile_only=false;reference.Validate();
@@ -351,7 +352,27 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
                     if(runtime.SubmitAgentEvent(event)!=EventDisposition::Accepted)throw std::runtime_error("accuracy tool event rejected");};
                 stage(AgentStage::TOOL_WAIT,AgentEventKind::ToolIssued);
                 const auto deadline=MonotonicMs()+(c.tool_window_ms<0?400:c.tool_window_ms);
-                while(MonotonicMs()<deadline){observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);std::this_thread::sleep_for(std::chrono::milliseconds(2));}
+                if(progressive&&!baseline){
+                    const auto initial=runtime.snapshot();
+                    if(!initial.length||initial.exact_prefix[1]!=initial.length||initial.exact_prefix[2]!=0)
+                        throw std::runtime_error("expected native R2-only prefix");
+                    for(unsigned q:{3u,4u}){
+                        observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);
+                        if(!runtime.QueueTargets({{initial.length-1,q}},initial.prefix_epoch))
+                            throw std::runtime_error("progressive target rejected");
+                        while(runtime.snapshot().exact_prefix[q-1]!=initial.length&&MonotonicMs()<deadline){
+                            observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);
+                            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                        }
+                        const auto current=runtime.snapshot();
+                        if(current.exact_prefix[q-1]!=initial.length||(q==3&&current.exact_prefix[3]!=0))
+                            throw std::runtime_error("progressive prefix missed window or overfilled");
+                        out.Emit("progressive_prefix",MonotonicMs(),{{"id",row.id},{"depth",int(q)},
+                            {"strict_r3",int(current.exact_prefix[2])},{"strict_r4",int(current.exact_prefix[3])}});
+                    }
+                }else if(!progressive){
+                    while(MonotonicMs()<deadline){observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);std::this_thread::sleep_for(std::chrono::milliseconds(2));}
+                }
                 stage(AgentStage::RESULT_REASONING,AgentEventKind::ToolReturned);
                 ReadContract read;read.end=runtime.snapshot().length;read.round=4;read.prefix_epoch=runtime.snapshot().prefix_epoch;
                 if(runtime.EnsureRead(read,policy.strict_escalation_ms).action!=BarrierAction::Pass)throw std::runtime_error("accuracy repaired-prefix Strict failed");

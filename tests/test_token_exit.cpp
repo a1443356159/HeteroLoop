@@ -172,6 +172,34 @@ void sparse_targets(){
     r.round=4;CHECK(rt.EnsureRead(r,120).action==BarrierAction::Pass&&rt.pending_debt()==0);
     CHECK(rt.FinishMeasurements().catchup==10&&rt.FinishMeasurements().replay==0);
 }
+void async_targets(){
+    for(bool secondary:{false,true}){
+        auto c=causal_config();c.policy.affinity_mode=secondary?"gpu_only":"htp_only";
+        auto hp=std::make_shared<MockProbe>(),gp=std::make_shared<MockProbe>();
+        HeteroLoopRuntime rt(profile(),backend(false,hp),backend(true,gp),c);
+        CHECK(rt.SubmitAgentEvent({"async","",1,1,0,AgentStage::TOOL_CALL,AgentEventKind::StartRequest})==EventDisposition::Accepted);
+        for(int i=0;i<4;++i)CHECK(rt.AdvanceStep(10+i,{}).result.request.r_end==2);
+        CHECK(!rt.QueueTargets({{3,3}},2));
+        auto drain=[&](unsigned round){
+            for(unsigned i=0;i<16;++i){
+                rt.Tick(100*round+i,true);
+                rt.FinishMeasurements();
+                if(rt.snapshot().exact_prefix[round-1]==4)return;
+            }
+            throw std::runtime_error("async target stalled");
+        };
+        ReadContract read;read.end=4;read.round=3;
+        CHECK(rt.EnsureRead(read,0).action==BarrierAction::Blocked);
+        drain(3);
+        CHECK(rt.snapshot().exact_prefix[3]==0&&rt.pending_debt()==4);
+        CHECK(rt.EnsureRead(read,0).action==BarrierAction::Pass);
+        CHECK(rt.QueueTargets({{3,4}},1));drain(4);
+        const auto w=rt.FinishMeasurements();
+        CHECK(w.replay==0&&w.catchup==0&&rt.pending_debt()==0);
+        CHECK(w.background_secondary==(secondary?8u:0u)&&w.background_primary==(secondary?0u:8u));
+        CHECK(rt.committed_steps()==4);
+    }
+}
 void lost_boundary(){
     auto c=causal_config();c.hidden_pool_bytes=8192;
     auto hp=std::make_shared<MockProbe>();
@@ -216,6 +244,6 @@ void round_ancestry(){
 int main(int argc,char ** argv){try{if(argc!=2)throw std::invalid_argument("test name");const std::string s=argv[1];
     if(s=="signals")signals();else if(s=="staged")staged();else if(s=="equivalence")full_equivalence();else if(s=="conflicts")conflicts();
     else if(s=="cancellation")cancellation();else if(s=="contracts")contracts();else if(s=="mixed_rebuild")mixed_rebuild();else if(s=="runtime"){runtime();result_residency();}
-    else if(s=="demand_resume")demand_resume();else if(s=="sparse_targets")sparse_targets();else if(s=="lost_boundary")lost_boundary();
+    else if(s=="demand_resume")demand_resume();else if(s=="sparse_targets")sparse_targets();else if(s=="async_targets")async_targets();else if(s=="lost_boundary")lost_boundary();
     else if(s=="suspended_conflict")suspended_conflict();else if(s=="round_ancestry")round_ancestry();else throw std::invalid_argument("test name");
     std::cout<<s<<": PASS\n";return 0;}catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}}

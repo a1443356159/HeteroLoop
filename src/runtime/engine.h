@@ -36,6 +36,9 @@ public:
     BarrierDecision EnsureRead(const ReadContract &,double blocked_ms,double hard_deadline_ms=1000);
     // Resolve explicit, possibly sparse, native targets and their causal closure.
     bool EnsureTargets(const std::vector<KvTarget> &,uint64_t prefix_epoch);
+    // Replace the unsent native target set. Tick replans after each fenced
+    // batch. Acceptance only queues the work, EnsureRead still gates readers.
+    bool QueueTargets(std::vector<KvTarget>,uint64_t prefix_epoch);
     RecoveryWork FinishMeasurements();
     void ObserveResources(const ResourceSample &);
     // Collector admission gate: closing stops new foreground/repair work;
@@ -55,12 +58,19 @@ public:
 private:
     struct Checkpoint {HiddenLease lease;unsigned depth;size_t words;uint64_t version,epoch;};
     struct Pending {uint64_t job;unsigned end;MemoryLease memory;std::future<GpuCompletion> future;};
-    struct HtpPending {uint64_t job;unsigned begin,end;std::future<StagedResult> staged;std::optional<std::future<CommitStatus>> committed;unsigned executed_rounds=0;};
+    struct HtpPending {
+        uint64_t job;unsigned begin,end;std::future<StagedResult> staged;
+        std::optional<std::future<CommitStatus>> committed;
+        unsigned executed_rounds=0;
+        GraphRequest boundary;
+        std::vector<float> hidden;
+    };
     void CheckCoordinator() const;
     static RuntimeConfig Normalize(RuntimeConfig);
     void PollCompletion(bool wait=false);
     void ReconcileDebt();
     bool Repair(unsigned position,unsigned target);
+    bool Promote(const GraphRequest &,const std::vector<float> &);
     void RecordRepair(const GraphRequest &,bool secondary,bool synchronous,bool committed);
     GraphRequest RecoveryRequest(unsigned begin,unsigned end);
     GraphRequest RepairRequest(unsigned begin,unsigned end,unsigned target=kRounds);
@@ -77,6 +87,7 @@ private:
     RecoveryWork work_;
     std::map<unsigned,Checkpoint> checkpoints_;
     std::vector<int32_t> tokens_;
+    std::vector<KvTarget> queued_targets_;
     std::optional<Pending> pending_;
     std::optional<HtpPending> htp_pending_;
     std::optional<Features> latest_features_;

@@ -105,7 +105,9 @@ def main():
             ('e1-secondary-context-boundary','e1_equiv',['--prompt-file','prompts/agent_tool_32.txt','--ablation','B0','--config','configs/demo_b0.json','--e1-recovery-lane','secondary']),
             ('token-repaired-prefix','accuracy',['--experiment','custom','--config','configs/token_adaptive.json','--token-exit-config','experiments/token_exit/experimental_logits.json','--dataset-file','prompts/accuracy_smoke.jsonl','--max-examples','3','--accuracy-kind','repaired_prefix','--tool-window-ms','400'])]
     if args.suite=='kv':
-        cases=[]
+        cases=[('kv-progressive','accuracy',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json',
+                '--timing-policy','on_demand','--max-gpu-batch','1','--dataset-file','prompts/accuracy_smoke.jsonl',
+                '--max-examples','3','--accuracy-kind','progressive_prefix','--tool-window-ms','2000'])]
         for repair in ('restart_full','continue_full','incremental'):
             config='experimental_logits' if repair=='incremental' else repair
             base=['--experiment','custom','--config','configs/token_adaptive.json','--token-exit-config',
@@ -170,7 +172,16 @@ def main():
                 if name=='e1-secondary-context-boundary':
                     positions={r['position'] for r in rows if r['event']=='e1_layer'}
                     if not positions or max(positions)<32:raise RuntimeError('Did not cross the 32-token graph bucket')
-                if name=='token-repaired-prefix':
+                if name=='kv-progressive':
+                    stages=[r for r in rows if r['event']=='progressive_prefix']
+                    if [r['depth'] for r in stages]!=[3,4]*3:raise RuntimeError('Missing R3/R4 boundaries')
+                    batches=[r for r in rows if r['event']=='recovery_complete']
+                    if not batches or not all(r.get('explicit_targets') and r['lane']=='secondary' and r['native_exact'] for r in batches):
+                        raise RuntimeError('Missing native async recovery')
+                    work=[r for r in rows if r['event']=='kv_work' and r['background_secondary_rounds']]
+                    if len(work)!=3 or any(r['fixed_replay_rounds'] or r['catchup_rounds'] or r['background_secondary_rounds']!=r['committed_foreground_rounds'] for r in work):
+                        raise RuntimeError('Expected R2->R3->R4 without extra replay')
+                if name in ('token-repaired-prefix','kv-progressive'):
                     repair=[r for r in rows if r['event']=='accuracy_repair_kv']
                     if len(repair)!=3 or not all(r['fp16_bitwise_equal'] for r in repair):raise RuntimeError('Dynamic prefix repair differs from native KV')
                     summary=next(r for r in rows if r['event']=='accuracy_summary')
