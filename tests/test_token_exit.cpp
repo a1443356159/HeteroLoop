@@ -598,7 +598,7 @@ void lookahead_edge(){
             x.preview_q[63]=x.preview_q[191]=10;
             if(r.begin==1)x.preview_k=x.preview_q;
         };
-        HeteroLoopRuntime rt(profile(),std::make_unique<MockHTPBackend>(profile(),hp),
+        HeteroLoopRuntime rt(profile(),std::make_unique<MockBackend>(profile(),false,hp,4,ReferenceDomain::HEXAGON),
             std::make_unique<MockBackend>(profile(),true,gp,4,ReferenceDomain::HEXAGON,option!=1),cfg);
         CHECK(rt.SubmitAgentEvent({"read","",1,1,0,AgentStage::TOOL_CALL,AgentEventKind::StartRequest})==EventDisposition::Accepted);
         for(int i=0;i<2;++i){
