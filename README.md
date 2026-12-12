@@ -32,6 +32,8 @@ The [resource scheduling review](docs/RESOURCE_SCHEDULER_REVIEW.md) covers frame
 
 ## CUDA accuracy experiments
 
+The [CUDA throughput comparison](docs/CUDA_THROUGHPUT.md) measures the standard llama.cpp context and HeteroLoop on matched Ouro inputs, with a separate two-slot continuous batching test. See the [timing and correctness record](docs/CUDA_THROUGHPUT_CHECKS.json). The Agent driver accepts `--prefill-batch 128` on CUDA.
+
 Run experiments only on the authorized cloud RTX 4090 or an admitted phone. Use Windows for source changes, synchronization and results management.
 
 [Historical KV recovery and invalidation](docs/KV_RECOVERY_DESIGN.md) covers exact prefix targets, safe continuation after a missing-history barrier and the isolated CUDA stale-suffix experiment. The [verification report](docs/KV_RECOVERY_REPORT.md) separates changes to KV, prediction error and measured computation.

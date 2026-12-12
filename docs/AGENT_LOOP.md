@@ -77,4 +77,4 @@ Android 和 CUDA 共用 [设备 CLI](../tools/heteroloop_android_cli.cpp)。驱�
 
 ## 验证范围
 
-当前 Prefill 仍按位置逐次运行，便于保持冷、热路径的图形状和数值契约一致。尚需单独验证批量 Prefill、跨请求共享、多会话调度以及同模型下的原生优化基线。这里的 Full R4 是项目内启用共同优化的对照。单个算术任务不足以证明 SOTA、质量相当、异构加速或工具等待收益。
+上面的历史记录使用逐位置 Prefill。后续已接入[批量 Prefill 和 llama.cpp 原生吞吐对照](CUDA_THROUGHPUT.md)。CUDA Agent 可传入 `--prefill-batch 128`，Android 可选 1、2 或 4，默认均为 1。原生双序列试验独立运行，多会话自适应补齐与跨请求共享仍待实现。单个算术任务不足以证明 SOTA、质量相当、异构加速或工具等待收益。
