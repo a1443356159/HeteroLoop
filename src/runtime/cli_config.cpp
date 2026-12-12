@@ -137,7 +137,8 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
     }
     if(c.experiment!="ablation"&&c.experiment!="custom")throw std::invalid_argument("experiment must be ablation or custom");
     if(c.e1_recovery_lane!="primary"&&c.e1_recovery_lane!="secondary")throw std::invalid_argument("E1 recovery lane must be primary or secondary");
-    if(c.accuracy_kind!="completion"&&c.accuracy_kind!="repaired_prefix"&&c.accuracy_kind!="kv_invalidation"&&c.accuracy_kind!="progressive_prefix")
+    if(c.accuracy_kind!="completion"&&c.accuracy_kind!="repaired_prefix"&&c.accuracy_kind!="kv_invalidation"&&
+       c.accuracy_kind!="progressive_prefix"&&c.accuracy_kind!="recovery_contract")
         throw std::invalid_argument("invalid accuracy-kind");
     if(c.baseline_order!="reference_first"&&c.baseline_order!="runtime_first")throw std::invalid_argument("invalid baseline order");
     if(c.experiment=="custom"&&(c.ablation_explicit||c.matrix||c.mode==DeviceMode::Matrix))throw std::invalid_argument("custom experiment cannot carry an ablation label or matrix");
@@ -147,11 +148,11 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
     if(c.matrix||(target!=CliTarget::Replay&&c.mode==DeviceMode::Matrix))for(const auto * k:{"adaptive_depth","demand_admission","resource_admission","hetero_repair","htp_full","profile_only"})
         if(c.file_values.count(k)||c.overrides.count(k))throw std::invalid_argument("matrix freezes B0..B5 feature flags; use single-arm overrides");
     (void)c.Effective(c.ablation);
-    if(c.accuracy_kind=="progressive_prefix"){
+    if(c.accuracy_kind=="progressive_prefix"||c.accuracy_kind=="recovery_contract"){
         const auto policy=c.Effective(c.ablation);
         if(c.mode!=DeviceMode::Accuracy||c.experiment!="custom"||!c.token_exit_file.empty()||
            policy.fixed_output_depth!=2||!policy.hetero_repair||policy.timing_policy!="on_demand")
-            throw std::invalid_argument("progressive_prefix requires custom R2 on_demand with background recovery");
+            throw std::invalid_argument("prefix validation requires custom R2 on_demand with background recovery");
     }
     if(c.accuracy_kind=="kv_invalidation"){
         const auto depth=c.Effective(c.ablation).fixed_output_depth;
@@ -202,7 +203,7 @@ std::string CliHelp(CliTarget t) {
     std::ostringstream o;
     o<<(t==CliTarget::Replay?"heteroloop_replay [--matrix] [--trace A|B|C] [--load Idle|Steady-FG|Burst-FG]":"heteroloop_android_cli --model GGUF --prompt-file FILE --mode unit|e1_equiv|e4_qos|e52_toolwait|e6_matrix|weight_audit|generate|baseline|accuracy [--max-new-tokens 32] [--tool-result-file FILE] [--foreground-socket PATH] [--capacity 2048] [--cl-cache .cl_cache] [--probe-timeout-ms 1000]");
     o<<" [--experiment ablation|custom] [--profile FILE] [--config FILE] [--ablation B0..B5] [--output JSONL] [--tool-window-ms N] [--warmup-tokens 2] [--measure-tokens 8] [--baseline-order reference_first|runtime_first]\nPrecedence: defaults < B arm < JSON files < CLI; B-arm feature flags and deployment safety bounds cannot be overridden. B0 requires R4; matrix fixes B1..B5 at R2. Custom mode has no B label.\n";
-    if(t!=CliTarget::Replay)o<<"  accuracy: --dataset-file JSONL [--max-examples 128] [--accuracy-kind completion|repaired_prefix|progressive_prefix]\n  token adaptive execution: --experiment custom --token-exit-config FILE (optional guarded chunks)\n  generate: --tool-result-file FILE [--tool-call-tokens N]\n  e1_equiv: --e1-recovery-lane primary|secondary\n";
+    if(t!=CliTarget::Replay)o<<"  accuracy: --dataset-file JSONL [--max-examples 128] [--accuracy-kind completion|repaired_prefix|progressive_prefix|recovery_contract]\n  token adaptive execution: --experiment custom --token-exit-config FILE (optional guarded chunks)\n  generate: --tool-result-file FILE [--tool-call-tokens N]\n  e1_equiv: --e1-recovery-lane primary|secondary\n";
     if(t!=CliTarget::Replay)o<<"  --mode agent --prompt-file TURNS.json [--prefix-reuse 1|0] [--tool-cache 1|0] [--max-new-tokens N per action] [--prefill-batch N]\n";
     if(t==CliTarget::Cuda)o<<"  --mode throughput --throughput-path native|runtime|staged|joint|serial|continuous|loop-suite --capacity 512 --prefill-batch N\n";
     if(t==CliTarget::Android)o<<"  --htp-baseline FILE (uncontended graph references matched to demo_build.json)\n";

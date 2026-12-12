@@ -476,10 +476,11 @@ void selective_async(){
     for(bool secondary:{false,true}){
         auto c=causal_config();c.policy.affinity_mode=secondary?"gpu_only":"htp_only";
         HeteroLoopRuntime rt(profile(),backend(false,std::make_shared<MockProbe>()),backend(true,std::make_shared<MockProbe>()),c);
+        CHECK(rt.SubmitAgentEvent({"selective","",1,1,0,AgentStage::TOOL_CALL,AgentEventKind::StartRequest})==EventDisposition::Accepted);
         for(int i=0;i<7;++i)CHECK(rt.AdvanceStep(10+i,{}).result.request.r_end==2);
         const auto policy=KvDependencies::Window({0,0,2,1});
         CHECK(rt.QueueTargets({{6,4}},1,policy));
-        for(unsigned i=0;i<16;++i){rt.FinishMeasurements();rt.Tick(100+i,true);}
+        for(unsigned i=0;i<8;++i){rt.FinishMeasurements();rt.Tick(100+20*i,true);}
         const auto w=rt.FinishMeasurements();
         CHECK(w.truncated_rounds==5&&w.approximate_targets==3&&rt.pending_debt()==14);
         CHECK((secondary?w.background_secondary:w.background_primary)==5);

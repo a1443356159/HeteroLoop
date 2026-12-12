@@ -206,7 +206,7 @@ def main():
     global GPU
     import fcntl
     parser=argparse.ArgumentParser();parser.add_argument('--label',required=True);parser.add_argument('--build-label',required=True)
-    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop'],default='accuracy')
+    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery'],default='accuracy')
     parser.add_argument('--gpu-uuid',default=GPU)
     args=parser.parse_args()
     if not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',args.gpu_uuid):raise ValueError('Explicit GPU UUID required')
@@ -238,6 +238,10 @@ def main():
         ('baseline-runtime-first','baseline',['--ablation','B0','--config','configs/demo_b0.json','--warmup-tokens','2','--measure-tokens','8','--baseline-order','runtime_first']),
         ('generate-r4','generate',['--ablation','B0','--config','configs/demo_b0.json','--max-new-tokens','8']),
         ('generate-token-confidence','generate',['--experiment','custom','--config','configs/token_adaptive.json','--token-exit-config','experiments/token_exit/experimental_logits.json','--max-new-tokens','8'])]
+    if args.suite=='recovery':
+        cases=[('recovery-contract','accuracy',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json',
+                '--timing-policy','on_demand','--max-gpu-batch','1','--dataset-file','prompts/kv_invalidation.jsonl',
+                '--max-examples','1','--accuracy-kind','recovery_contract','--tool-window-ms','3000'])]
     if args.suite=='loop':
         cases=[('loop-suite','throughput',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json',
                 '--timing-policy','on_demand','--prompt-file','prompts/throughput.txt',
@@ -403,6 +407,25 @@ def main():
                 if name=='e1-secondary-context-boundary':
                     positions={r['position'] for r in rows if r['event']=='e1_layer'}
                     if not positions or max(positions)<32:raise RuntimeError('Did not cross the 32-token graph bucket')
+                if name=='recovery-contract':
+                    probes=[r for r in rows if r['event']=='recovery_contract']
+                    if [(r['dependency'],r['computed_r3'],r['computed_r4']) for r in probes]!=[('selected',1,1),('window',3,2)]:
+                        raise RuntimeError('Incorrect truncated recovery footprint')
+                    if any(not r['retained_lower_rounds'] or not r['strict_rejected'] or r['preview_published'] or
+                           r['preview_values']!=49152 for r in probes):
+                        raise RuntimeError('Mixed history bypassed isolation')
+                    repair,=[r for r in rows if r['event']=='accuracy_repair_kv']
+                    if (not repair['strict_bitwise_contract_checked'] or not repair['fp16_bitwise_equal'] or
+                        repair['fp16_words']!=probes[0]['history']*4*24*4096):
+                        raise RuntimeError('Incomplete Strict verification')
+                    work=[r for r in rows if r['event']=='kv_work' and r['truncated_rounds']]
+                    if not work or work[-1]['truncated_rounds']!=7 or work[-1]['approximate_targets']!=4:
+                        raise RuntimeError('Incorrect repair round count')
+                    batches=[r for r in rows if r['event']=='recovery_complete' and r.get('dependency')=='window']
+                    if len(batches)!=3 or any(x['native_exact'] or x['lane']!='secondary' for x in batches):
+                        raise RuntimeError('Missing asynchronous window recovery')
+                    record['probes']=probes
+                    record['events_sha256']=digest(run/'events.jsonl')
                 if name=='kv-progressive':
                     stages=[r for r in rows if r['event']=='progressive_prefix']
                     if [r['depth'] for r in stages]!=[3,4]*3:raise RuntimeError('Missing R3/R4 boundaries')

@@ -327,6 +327,56 @@ EquivalenceData equivalence_pass(const CliConfig & c,const std::vector<llama_tok
     }
     return values;
 }
+// Exercise the same sync/async requests an embedding application can issue.
+// No approximate token is ever committed, scored or sent to a tool.
+void check_recovery_contract(HeteroLoopRuntime & rt,int32_t token,const std::string & id,
+                             const std::function<void()> & observe,double deadline,TelemetryEmitter & out){
+    const auto initial=rt.snapshot();
+    const unsigned n=initial.length;
+    if(n<5||initial.exact_prefix[1]!=n||initial.exact_prefix[2]!=0)
+        throw std::invalid_argument("recovery_contract needs at least five shallow history tokens");
+    const auto epoch=initial.prefix_epoch;
+    const std::vector<KvTarget> target={{n-1,4}};
+    const auto selected=KvDependencies::Selected();
+    const auto window=KvDependencies::Window({0,0,2,1});
+    if(!rt.EnsureTargets(target,epoch,selected))throw std::runtime_error("selected target not recovered");
+    auto inspect=[&](KvDependencies dep,unsigned r3,unsigned r4){
+        if(!rt.PrepareFallbacks(n,4,epoch))throw std::runtime_error("missing fallback source");
+        const auto s=rt.snapshot();
+        if(s.length!=n||s.exact_prefix!=initial.exact_prefix||rt.committed_steps()!=n)
+            throw std::runtime_error("truncated publication changed exact frontier");
+        for(unsigned p=0;p<n;++p){
+            for(unsigned q=0;q<2;++q)if(s.slots[p][q].version!=initial.slots[p][q].version)
+                throw std::runtime_error("lost exact lower round");
+            for(unsigned q:{2u,3u}){
+                const auto & v=s.slots[p][q];
+                const bool required=p>=n-(q==2?r3:r4);
+                if(!v.valid||v.computed!=required||v.exact_dependency||v.epoch!=epoch||
+                   v.oldest_approx>=n||!v.max_round_gap)throw std::runtime_error("invalid mixed KV provenance");
+            }
+        }
+        if(rt.ProbeReference(token).status!=BackendStatus::UNAVAILABLE)
+            throw std::runtime_error("Strict accepted mixed KV");
+        auto preview=rt.PreviewMixed(token,epoch);
+        if(preview.status!=BackendStatus::OK||preview.logits.empty()||preview.exact_dependency||
+           !std::all_of(preview.logits.begin(),preview.logits.end(),[](float f){return std::isfinite(f);})||
+           rt.snapshot().commit_seq!=s.commit_seq||rt.committed_steps()!=n)
+            throw std::runtime_error("mixed preview failed or published");
+        out.Emit("recovery_contract",MonotonicMs(),{{"id",id},{"dependency",dep.name()},
+            {"history",int(n)},{"computed_r3",int(r3)},{"computed_r4",int(r4)},{"strict_rejected",true},
+            {"preview_values",int(preview.logits.size())},{"preview_published",false},{"retained_lower_rounds",true}});
+        return s.slots[n-1][3].version;
+    };
+    const auto old=inspect(selected,1,1);
+    if(!rt.QueueTargets(target,epoch,window))throw std::runtime_error("window target rejected");
+    while(MonotonicMs()<deadline){
+        observe();
+        if(KvRecoveryPlanner::Plan(rt.snapshot(),target,1,window).spans.empty())break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    rt.FinishMeasurements();
+    if(inspect(window,3,2)<=old)throw std::runtime_error("later target was not rebuilt");
+}
 void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter & out) {
     if(c.accuracy_kind=="kv_invalidation"){
         const auto policy=c.Effective(c.ablation);
@@ -344,7 +394,8 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
         return;
     }
     const bool progressive=c.accuracy_kind=="progressive_prefix";
-    const bool repaired=c.accuracy_kind=="repaired_prefix"||progressive;
+    const bool contract=c.accuracy_kind=="recovery_contract";
+    const bool repaired=c.accuracy_kind=="repaired_prefix"||progressive||contract;
     const auto candidate=c.Effective(c.ablation);auto reference=candidate;
     reference.htp_full=true;reference.fixed_output_depth=4;reference.adaptive_depth=false;reference.hetero_repair=false;
     reference.token_safety_guard=false;reference.profile_only=false;reference.Validate();
@@ -393,7 +444,11 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
                     if(runtime.SubmitAgentEvent(event)!=EventDisposition::Accepted)throw std::runtime_error("accuracy tool event rejected");};
                 stage(AgentStage::TOOL_WAIT,AgentEventKind::ToolIssued);
                 const auto deadline=MonotonicMs()+(c.tool_window_ms<0?400:c.tool_window_ms);
-                if(progressive&&!baseline){
+                if(contract&&!baseline){
+                    check_recovery_contract(runtime,prompt.back(),row.id,[&]{
+                        observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);
+                    },deadline,out);
+                }else if(progressive&&!baseline){
                     const auto initial=runtime.snapshot();
                     if(!initial.length||initial.exact_prefix[1]!=initial.length||initial.exact_prefix[2]!=0)
                         throw std::runtime_error("expected native R2-only prefix");
@@ -411,7 +466,7 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
                         out.Emit("progressive_prefix",MonotonicMs(),{{"id",row.id},{"depth",int(q)},
                             {"strict_r3",int(current.exact_prefix[2])},{"strict_r4",int(current.exact_prefix[3])}});
                     }
-                }else if(!progressive){
+                }else if(!progressive&&!contract){
                     while(MonotonicMs()<deadline){observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);std::this_thread::sleep_for(std::chrono::milliseconds(2));}
                 }
                 stage(AgentStage::RESULT_REASONING,AgentEventKind::ToolReturned);
@@ -432,7 +487,12 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
                             if(!std::isfinite(av)||!std::isfinite(bv))throw std::runtime_error("non-finite repaired KV");
                             const auto d=std::abs(av-bv);max_abs=std::max(max_abs,d);squared+=d*d;++words;mismatches+=a.data[j]!=b.data[j];}
                     }
+                    if(contract&&(words!=uint64_t(read.end)*4*24*4096||mismatches||
+                       reference_logits.at(0).size()!=last.result.logits.size()||
+                       std::memcmp(reference_logits.at(0).data(),last.result.logits.data(),last.result.logits.size()*sizeof(float))))
+                        throw std::runtime_error("Strict upgrade differs from Full R4 KV or probe logits");
                     out.Emit("accuracy_repair_kv",MonotonicMs(),{{"id",row.id},{"prefix_tokens",int(read.end)},
+                        {"strict_bitwise_contract_checked",contract},
                         {"fp16_words",double(words)},{"mismatched_words",double(mismatches)},{"fp16_bitwise_equal",mismatches==0},
                         {"kv_max_abs",max_abs},{"kv_rmse",words?std::sqrt(squared/words):0},{"probe_only",true}});
                 }
