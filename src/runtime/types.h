@@ -87,6 +87,7 @@ struct GraphRequest {
         return snapshot_rows?snapshot_rows->size():(snapshot_slices?snapshot_slices->size():0);
     }
     const KVSlice & SnapshotAt(size_t i) const {
+        if(i>=SnapshotSize()||(snapshot_rows&&!snapshot_rows->at(i)))throw std::out_of_range("device-resident KV row");
         return snapshot_rows?*snapshot_rows->at(i):snapshot_slices->at(i);
     }
     std::shared_ptr<void> snapshot_reservation;

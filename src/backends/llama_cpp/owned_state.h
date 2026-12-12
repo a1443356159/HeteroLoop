@@ -29,14 +29,18 @@ struct OwnedLlamaState {
         if(incremental)residency.Begin(r);
         if(r.read_set.empty())return true;
         if(incremental&&!r.SnapshotSize()){
-            for(const auto & s:r.read_set)if(s.position>=r.begin||!residency.Hit(s))return false;
+            for(const auto & s:r.read_set)if(!residency.Hit(s))return false;
             return true;
         }
         if(r.SnapshotSize()!=r.read_set.size())return false;
         // Validate the complete transaction before touching private backend planes.
         for(size_t i=0;i<r.read_set.size();++i){
-            const auto & s=r.SnapshotAt(i);
             const auto & stamp=r.read_set[i];
+            if(r.snapshot_rows&&!r.snapshot_rows->at(i)){
+                if(!incremental||!residency.Hit(stamp))return false;
+                continue;
+            }
+            const auto & s=r.SnapshotAt(i);
             if(s.position>=options.capacity||s.position>=r.snapshot.slots.size()||s.round<1||s.round>4||
                s.data.size()!=24*4096||s.position!=stamp.position||s.round!=stamp.round||
                r.snapshot.slots[s.position][s.round-1].version!=stamp.version)return false;

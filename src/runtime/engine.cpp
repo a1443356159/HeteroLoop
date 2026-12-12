@@ -414,11 +414,11 @@ GraphRequest HeteroLoopRuntime::RepairRequest(unsigned begin,unsigned end,unsign
     }
     r.r_end=target;ConfigureGraph(r,config_.policy);return r;
 }
-GraphRequest HeteroLoopRuntime::PrepareRequest(GraphRequest r) {
+GraphRequest HeteroLoopRuntime::PrepareRequest(GraphRequest r,bool primary) {
     if(!r.recovery)return kv_->Prepare(std::move(r));
     std::vector<KvResumeBoundary> boundaries;
     for(unsigned p=r.begin;p<r.end;++p){const auto & c=checkpoints_.at(p);boundaries.push_back({p,c.depth,c.version,c.epoch});}
-    return kv_->PrepareRecovery(std::move(r),boundaries);
+    return kv_->PrepareRecovery(std::move(r),boundaries,primary);
 }
 std::optional<GraphRequest> HeteroLoopRuntime::PrepareModuleRepair(unsigned p,unsigned target,bool full,bool secondary){
     GraphRequest r;r.id=secondary?SecondaryId(0):++next_job_;r.begin=p;r.end=p+1;r.r_end=target;
@@ -470,7 +470,7 @@ bool HeteroLoopRuntime::Repair(unsigned p,unsigned target) {
     if(memory_->headroom()<snapshot+staged)return false;
     auto memory=memory_->Reserve("repair.sync",staged);if(!memory)return false;
     struct Release {PhysicalMemoryLedger & ledger;MemoryLease lease;~Release(){ledger.Release(lease,true);}} release{*memory_,*memory};
-    auto result=htp_->Submit(PrepareRequest(std::move(r))).get();
+    auto result=htp_->Submit(PrepareRequest(std::move(r),true)).get();
     const bool committed=htp_->Commit(result).get()==CommitStatus::Committed;
     if(result.status==BackendStatus::OK)RecordRepair(result.request,false,true,committed);
     if(!committed||!Promote(result.request,result.hidden))return false;
@@ -912,7 +912,7 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
     if(!memory)return;
     if(plan.action==Affinity::HTP_REPAIR){
         try{
-            request=PrepareRequest(std::move(request));
+            request=PrepareRequest(std::move(request),true);
             memory_->Fence(*memory);
             htp_pending_=HtpPending{job->id,job->begin,end,htp_->Submit(std::move(request),gate.revoked),{},0,{},{},explicit_request,*memory};
             gate_=gate;

@@ -60,7 +60,7 @@ public:
     // rounds once. A changed dependency blocks extension and requires replay.
     KvReadView ContinueToken(GraphRequest,const StagedResult &,const ReadContract &,const PolicyConfig &,uint64_t generation,bool prefer_resident=false);
     GraphRequest Prepare(GraphRequest);
-    GraphRequest PrepareRecovery(GraphRequest,const std::vector<KvResumeBoundary> &);
+    GraphRequest PrepareRecovery(GraphRequest,const std::vector<KvResumeBoundary> &,bool prefer_resident=false);
     CommitStatus Commit(const StagedResult &,uint64_t device_generation);
     // The original terminal outcome, including this transaction's exact commit
     // sequence; published_seq() may already include a later asynchronous commit.
@@ -87,14 +87,14 @@ public:
     CommitStatus CommitRecovery(const StagedResult & r,uint64_t generation) { return Commit(r,generation); }
 private:
     friend class HtpOwner;
-    bool ResolvePrimary(GraphRequest &,bool resident);
+    bool ResolvePrimary(GraphRequest &,const std::vector<uint8_t> & resident);
     GraphRequest PrepareLocked(GraphRequest,bool token_extension=false,bool prefer_resident=false);
     GraphRequest IssueLocked(GraphRequest);
     CommitStatus CommitModule(const StagedResult &);
     CommitStatus ValidatePreparedLocked(const StagedResult &,uint64_t) const;
     void CheckWriter() const;
     void RecomputeFrontiers();
-    void CaptureRows(GraphRequest &);
+    void CaptureRows(GraphRequest &,const std::vector<uint8_t> & resident={});
     void PruneTransactions();
     bool CancelLocked(const std::shared_ptr<KvTransaction> &);
     CommitStatus CommitPayload(const StagedResult &,uint64_t generation,bool publish=true);

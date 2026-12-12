@@ -11,7 +11,7 @@ struct LlamaDeviceBindings {
     std::array<llama_hl_plane,96> planes{};
     // Freeze/import authoritative prefix into this worker's private contiguous planes.
     std::function<bool(const GraphRequest &)> import_snapshot;
-    std::function<bool(const GraphRequest &)> resident;
+    std::function<std::vector<uint8_t>(const GraphRequest &)> resident;
     std::function<std::shared_ptr<uint16_t>(size_t)> transfer_storage;
     bool graph_cache_enabled=true,verified_dmabuf=false,gpu_worker=false;
     size_t workspace_limit_bytes=0;

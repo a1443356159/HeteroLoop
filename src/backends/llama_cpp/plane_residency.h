@@ -24,22 +24,25 @@ class PlaneResidency {
         pending_.reset();
     }
 public:
-    bool Covers(const GraphRequest & r){
+    std::vector<uint8_t> ResidentRows(const GraphRequest & r){
         Reconcile(r);
-        for(const auto & s:r.read_set)if(s.position>=r.begin||!Hit(s))return false;
-        return true;
+        std::vector<uint8_t> mask;mask.reserve(r.read_set.size());
+        for(const auto & s:r.read_set)mask.push_back((s.position<r.begin||s.round<=r.r_begin)&&Hit(s));
+        return mask;
     }
     void Begin(const GraphRequest & r){
         Reconcile(r);
         pending_=r.kv_transaction;begin_=r.begin;end_=r.end;first_=r.r_begin;last_=r.r_end;
-        for(unsigned p=r.begin;p<r.end&&p<versions_.size();++p)versions_[p]={};
+        // Resuming from R3 writes R4 only. Its published R1..R3 remain usable.
+        for(unsigned p=r.begin;p<r.end&&p<versions_.size();++p)
+            for(unsigned q=r.r_begin;q<r.r_end;++q)versions_[p][q]=0;
     }
     bool Hit(const ReadStamp & s) const {
         return owner_&&s.version&&s.position<versions_.size()&&s.round&&s.round<=kRounds&&versions_[s.position][s.round-1]==s.version;
     }
     void Forget(const ReadStamp & s){versions_.at(s.position).at(s.round-1)=0;}
     void Fenced(const GraphRequest & r){
-        for(const auto & s:r.read_set)if(s.position<r.begin)versions_.at(s.position).at(s.round-1)=s.version;
+        for(const auto & s:r.read_set)if(s.position<r.begin||s.round<=r.r_begin)versions_.at(s.position).at(s.round-1)=s.version;
     }
 };
 }

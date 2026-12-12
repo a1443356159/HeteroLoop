@@ -9,7 +9,7 @@ struct LlamaCppHooks {
     std::function<StagedResult(const GraphRequest &)> run;
     std::function<bool(uint64_t)> reset;
     std::function<void()> release_workspace,shutdown;
-    std::function<bool(const GraphRequest &)> resident;
+    std::function<std::vector<uint8_t>(const GraphRequest &)> resident;
 };
 class LlamaCppAdapter final : public ExecutionBackend {
 public:
@@ -17,8 +17,8 @@ public:
 protected:
     void BindOwner(std::thread::id) override;
     StagedResult Execute(const GraphRequest &) override;
-    bool HasResidentPrefix(const GraphRequest & r) override {
-        AssertOwner();return !gpu_&&hooks_.resident&&hooks_.resident(r);
+    std::vector<uint8_t> ResidentRows(const GraphRequest & r) override {
+        AssertOwner();return !gpu_&&hooks_.resident?hooks_.resident(r):std::vector<uint8_t>{};
     }
     bool Reset(uint64_t) override;
     void ReleaseWorkspace() override;

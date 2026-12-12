@@ -148,7 +148,7 @@ GraphRequest KvManager::PrepareLocked(GraphRequest r,bool token_extension,bool p
     }
     return IssueLocked(std::move(r));
 }
-bool KvManager::ResolvePrimary(GraphRequest & r,bool resident){
+bool KvManager::ResolvePrimary(GraphRequest & r,const std::vector<uint8_t> & resident){
     std::lock_guard<std::mutex> lock(mutex_);CheckWriter();
     const auto & t=r.kv_transaction;
     if(!t||t->owner!=identity_)return false;
@@ -158,15 +158,16 @@ bool KvManager::ResolvePrimary(GraphRequest & r,bool resident){
     if(stats_.closed||!t->prepared||t->state!=KvTransactionState::Prepared||
        !SameRequest(r,*t->prepared)||state_.prefix_epoch!=r.snapshot.prefix_epoch)return false;
     for(const auto & s:r.read_set)if(state_.slots[s.position][s.round-1].version!=s.version)return false;
-    if(resident)++stats_.resident_reads;
+    if(!resident.empty()&&resident.size()!=r.read_set.size())return false;
+    if(!resident.empty()&&std::all_of(resident.begin(),resident.end(),[](auto v){return v==1;}))++stats_.resident_reads;
     else{
         ++stats_.resident_misses;
-        CaptureRows(r);t->rows=r.snapshot_rows;
+        CaptureRows(r,resident);t->rows=r.snapshot_rows;
     }
     t->awaiting_prefix=false;
     return true;
 }
-void KvManager::CaptureRows(GraphRequest & r){
+void KvManager::CaptureRows(GraphRequest & r,const std::vector<uint8_t> & resident){
     // One charge per physical row. Cache eviction drops only the manager's
     // reference. Worker and result copies pin the old version until drained.
     struct Charge {
@@ -180,6 +181,7 @@ void KvManager::CaptureRows(GraphRequest & r){
     auto rows=std::make_shared<GraphRequest::FrozenRows>();
     rows->reserve(r.read_set.size());
     for(const auto & s:r.read_set){
+        if(!resident.empty()&&resident.at(rows->size())){rows->push_back({});continue;}
         auto & entry=cached_rows_.at(s.position).at(s.round-1);
         if(entry.slice&&entry.version==s.version){
             ++stats_.snapshot_rows_reused;
@@ -219,7 +221,7 @@ GraphRequest KvManager::Prepare(GraphRequest r) {
     if(r.recovery)throw std::invalid_argument("use PrepareRecovery with checkpoint versions");
     std::lock_guard<std::mutex> lock(mutex_);return PrepareLocked(std::move(r));
 }
-GraphRequest KvManager::PrepareRecovery(GraphRequest r,const std::vector<KvResumeBoundary> & boundaries) {
+GraphRequest KvManager::PrepareRecovery(GraphRequest r,const std::vector<KvResumeBoundary> & boundaries,bool prefer_resident) {
     validate_graph(r,true);
     std::lock_guard<std::mutex> lock(mutex_);
     if(!r.recovery||r.begin>=r.end||r.end>state_.length||boundaries.size()!=r.end-r.begin)
@@ -232,7 +234,7 @@ GraphRequest KvManager::PrepareRecovery(GraphRequest r,const std::vector<KvResum
         if(!s.valid||!s.computed||s.epoch!=b.prefix_epoch||s.version!=b.version)
             throw std::runtime_error("STALE_CHECKPOINT: KV version");
     }
-    return PrepareLocked(std::move(r));
+    return PrepareLocked(std::move(r),false,prefer_resident);
 }
 BarrierDecision KvManager::CheckRead(const ReadContract & c,const PolicyConfig & p,double blocked,double hard) const {
     std::lock_guard<std::mutex> lock(mutex_);

@@ -14,7 +14,7 @@ struct DrainOnFailure {
 LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory) {
     auto binding=std::make_shared<LlamaDeviceBindings>();
     LlamaCppHooks h;h.initialize=[binding,factory]{*binding=factory();if(!llama_hl_bind_owner(binding->backend)){if(binding->shutdown)binding->shutdown();throw std::runtime_error("llama backend ownership");}};
-    h.resident=[binding](const GraphRequest & r){return binding->resident&&binding->resident(r);};
+    h.resident=[binding](const GraphRequest & r){return binding->resident?binding->resident(r):std::vector<uint8_t>{};};
     h.run=[binding](const GraphRequest & r){
         // An import/graph/writeback failure can occur after queuing device work.
         // Drain it before the worker releases its snapshot and checkpoint leases.

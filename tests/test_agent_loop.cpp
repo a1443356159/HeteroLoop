@@ -1,5 +1,6 @@
 #include "agent/agent_loop.h"
 #include "backends/llama_cpp/plane_residency.h"
+#include "backends/llama_cpp/adapter.h"
 #include "backends/mock/mock_backend.h"
 #include "runtime/cli_config.h"
 #include <chrono>
@@ -191,6 +192,9 @@ void mirror(){
     m.Fenced(r);++r.device_generation;m.Begin(r);CHECK(!m.Hit(r.read_set[0]));
     m.Fenced(r);++r.snapshot.prefix_epoch;m.Begin(r);CHECK(!m.Hit(r.read_set[0]));
     m.Fenced(r);r.snapshot.owner=std::make_shared<const int>(1);m.Begin(r);CHECK(!m.Hit(r.read_set[0]));
+    r.begin=2;m.Fenced(r);r.begin=1;r.r_begin=2;r.read_set.push_back({1,3,13});
+    CHECK(m.ResidentRows(r)==std::vector<uint8_t>({1,1,0}));m.Begin(r);
+    CHECK(m.Hit({1,2,11})&&!m.Hit({1,3,13}));
 }
 void rows(){
     auto ledger=std::make_shared<PhysicalMemoryLedger>();
@@ -285,6 +289,27 @@ void resident(){
     CHECK(owner.Submit(pending).get().status==BackendStatus::STALE_GENERATION);
     CHECK(kv.Cancel(pending)&&probe->order.size()==2);
 }
+void partial(){
+    auto ledger=std::make_shared<PhysicalMemoryLedger>();
+    KvManager kv(8,4,ledger,64,ReferenceDomain::CUDA,{},true);
+    LlamaCppHooks h;h.reset=[](uint64_t){return true;};
+    h.resident=[](const GraphRequest &){return std::vector<uint8_t>{1,0,1,1};};
+    h.run=[](const GraphRequest & q){
+        StagedResult x;x.request=q;x.staging_visible=true;
+        for(const auto & s:q.target_set)x.slices.push_back({s.position,s.round,std::vector<uint16_t>(96,uint16_t(s.round))});
+        return x;
+    };
+    HtpOwner owner(std::make_unique<LlamaCppAdapter>(h,false,ReferenceDomain::CUDA),kv);
+    GraphRequest r;r.tokens={5};r.device_generation=owner.generation();
+    CHECK(owner.Commit(owner.Submit(kv.Prepare(r)).get()).get()==CommitStatus::Committed);
+    ReadContract read;read.end=1;read.round=4;read.prefix_epoch=kv.AcquireSnapshot().prefix_epoch;
+    r.begin=1;r.end=2;
+    auto x=owner.Submit(kv.AcquireRead(r,read,{},true).request.value()).get();
+    CHECK(x.request.SnapshotSize()==4&&x.request.SnapshotAt(1).data==kv.ReadSlice(0,2));
+    rejects([&]{x.request.SnapshotAt(0);});rejects([&]{x.request.SnapshotAt(3);});
+    CHECK(kv.Stats().snapshot_rows_copied==1&&kv.Stats().resident_misses==1);
+    CHECK(owner.Commit(x).get()==CommitStatus::Committed);
+}
 void options(){
     for(const auto target:{CliTarget::Android,CliTarget::Cuda}){
         std::vector<std::string> args={"cli","--mode","agent","--model","m","--prompt-file","p","--ablation","B0"};
@@ -306,7 +331,7 @@ int main(int argc,char ** argv){
         CHECK(argc==2);const std::string t=argv[1];
         if(t=="full")turns(false,true);else if(t=="cold")turns(false,false);else if(t=="joint")turns(true,true);
         else if(t=="prefill")prefill();else if(t=="packed")packed();else if(t=="batch")turns(true,true,64);
-        else if(t=="resident")resident();
+        else if(t=="resident")resident();else if(t=="partial")partial();
         else if(t=="cache")cache();else if(t=="schema")schema();else if(t=="failures")failures();else if(t=="prefix")prefix();
         else if(t=="mirror")mirror();else if(t=="rows")rows();else if(t=="options")options();else throw std::invalid_argument("unknown agent test");
     }catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}

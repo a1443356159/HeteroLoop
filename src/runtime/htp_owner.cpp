@@ -37,7 +37,7 @@ std::future<StagedResult> HtpOwner::Submit(GraphRequest r,std::shared_ptr<const 
             double prepare_ms=0;
             if(reference_domain()==ReferenceDomain::CUDA&&!r.read_set.empty()&&!r.SnapshotSize()&&!r.modules){
                 const auto started=std::chrono::steady_clock::now();
-                if(!store_.ResolvePrimary(r,backend_->HasResidentPrefix(r))){
+                if(!store_.ResolvePrimary(r,backend_->ResidentRows(r))){
                     x.status=BackendStatus::STALE_GENERATION;p->set_value(std::move(x));return;
                 }
                 prepare_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();

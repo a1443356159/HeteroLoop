@@ -105,7 +105,7 @@ private:
     void RecordRepair(const GraphRequest &,bool secondary,bool synchronous,bool committed);
     GraphRequest RecoveryRequest(unsigned begin,unsigned end);
     GraphRequest RepairRequest(unsigned begin,unsigned end,unsigned target=kRounds);
-    GraphRequest PrepareRequest(GraphRequest);
+    GraphRequest PrepareRequest(GraphRequest,bool primary=false);
     Profile profile_;RuntimeConfig config_;std::thread::id coordinator_thread_;
     std::shared_ptr<PhysicalMemoryLedger> memory_;
     std::vector<MemoryLease> resident_;
