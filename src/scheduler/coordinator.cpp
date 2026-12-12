@@ -49,10 +49,11 @@ Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext
     bool found=false,best_late=false;
     const std::string b8_key=std::string("gpu_B8_per_token_L")+(query_len<=512?"512":"2048");
     const bool has_b8_profile=profile_.GetProfile(b8_key).has_value();
-    for(unsigned b:{1u,2u,3u,4u,8u}) {
+    const unsigned max_batch=c.joint_cuda?JointLimit(c.joint_projection,policy_.max_gpu_batch):8u;
+    for(unsigned b=1;b<=max_batch;++b) {
         if(c.joint_cuda){
-            if(b>kMaxJointRepairs||b>policy_.max_gpu_batch||b>*c.resumable_tokens)continue;
-        }else if(b==3)continue;
+            if(b>*c.resumable_tokens)continue;
+        }else if(b!=1&&b!=2&&b!=4&&b!=8)continue;
         if(b>j.end-j.begin||((native_only||layout.segmented())&&b!=1))continue;
         if(c.qos==QoS::YELLOW&&!PolicyGuard::AllowBatch(b,c.qos,false,false,c.probe_known))continue;
         const bool resume=j.current_depth&&(!c.resumable_tokens||b<=*c.resumable_tokens);
@@ -75,7 +76,7 @@ Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext
                 const unsigned cap=legacy_batch_override_&&c.allow_b8&&policy_.max_gpu_batch==4?8:policy_.max_gpu_batch;
                 if(b>cap||!PolicyGuard::AllowBatch(b,c.qos,c.idle,c.allow_b8||policy_.allow_b8,c.probe_known))continue;
                 if(b==8&&!has_b8_profile)continue;
-            } else if(b>4) {
+            } else if(b>4&&!c.joint_cuda) {
                 continue;
             }
             const double cost=a==Affinity::GPU_BACKFILL?(profile_.GpuBatch(query_len,b)*rounds+profile_.staging_ms()+prelude):htp;

@@ -225,8 +225,13 @@ void RunCudaThroughput(const CliConfig & c,const Profile & profile,const Tokens 
         throw std::invalid_argument("native slot suite requires a 128 token budget");
     Json::Array ids;for(unsigned i=0;i<172;++i)ids.emplace_back(int(input[i]));
     out.Emit("throughput_inputs",MonotonicMs(),{{"input_ids",std::move(ids)},{"warmup_passes",1},
-        {"measured_passes",c.throughput_path=="loop-suite"?int(kLoopArms):c.throughput_path=="recovery"?int(kRecoveryTrials):3}});
-    if(c.throughput_path=="recovery")RunCudaRecoverySuite(c,profile,input,out);
+        {"measured_passes",c.throughput_path=="loop-suite"?int(kLoopArms):c.throughput_path=="recovery"?int(kRecoveryTrials):
+            c.throughput_path=="wide"?int(kWideTrials):3}});
+    if(c.throughput_path=="wide"){
+        WideExample example{"throughput",Tokens(input.begin(),input.begin()+128),
+            Tokens(input.begin()+128,input.begin()+160),Tokens(input.begin()+129,input.begin()+161)};
+        RunCudaWideSuite(c,{example},out,true);
+    }else if(c.throughput_path=="recovery")RunCudaRecoverySuite(c,profile,input,out);
     else if(c.throughput_path=="loop-suite"){
         Native model(c,1,out);
         RunCudaLoopSuite(c,input,out,[&](const Tokens & tokens,unsigned position){

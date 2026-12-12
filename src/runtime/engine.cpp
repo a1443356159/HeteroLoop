@@ -40,6 +40,8 @@ HeteroLoopRuntime::HeteroLoopRuntime(Profile p,std::unique_ptr<ExecutionBackend>
             if(layout.segmented())throw std::invalid_argument("KV consumers require per-loop Ouro");
             remaining_=config_.consumer->budget;
             if(config_.consumer->lookahead){
+                if(config_.consumer->lookahead->projection!=JointProjection::Compact&&htp->reference_domain()!=ReferenceDomain::CUDA)
+                    throw std::invalid_argument("wide joint projections require CUDA");
                 // CUDA pairing imports two independently stamped read sets.
                 // Enable the manager's resident-row path for every live entry point.
                 if(htp->reference_domain()==ReferenceDomain::CUDA){
@@ -575,8 +577,9 @@ StagedResult HeteroLoopRuntime::LaunchLookahead(const GraphRequest & current,uns
     // Never skip a dependency, even when a later position scores much higher.
     auto ctx=ResourceContext(now_,s.length);
     if(ctx.qos>=QoS::RED||(ctx.qos==QoS::YELLOW&&!ctx.probe_known&&now_<next_optional_ms_))return solo();
-    const auto resource_cap=ctx.qos==QoS::YELLOW?(ctx.probe_known?2u:1u):kMaxJointRepairs;
-    const auto limit=std::min({resource_cap,config_.consumer->lookahead->max_paired_rows,config_.policy.max_gpu_batch,
+    const auto projection=config_.consumer->lookahead->projection;
+    const auto resource_cap=ctx.qos==QoS::YELLOW?(ctx.probe_known?2u:1u):kMaxWideRepairs;
+    const auto limit=std::min({resource_cap,config_.consumer->lookahead->max_paired_rows,JointLimit(projection,config_.policy.max_gpu_batch),
         config_.policy.span_coalescing?config_.policy.max_span_len:1u,remaining_.rounds/2});
     const auto lookup=[&](unsigned pos)->std::optional<KvResumeBoundary>{
         const auto i=checkpoints_.find(pos);
@@ -591,7 +594,7 @@ StagedResult HeteroLoopRuntime::LaunchLookahead(const GraphRequest & current,uns
     // Consuming every new H2 immediately starves wider batches. Bound
     // intentional deferral by head age, never by a future token's contents.
     const bool collect=config_.policy.timing_policy!="immediate"&&s.length-p<limit;
-    const unsigned width=gap?std::min(gap,limit):span.Width(limit,steps_to_strict,collect);
+    const unsigned width=gap?std::min({gap,limit,kMaxJointRepairs}):span.Width(limit,steps_to_strict,collect);
     if(!width){
         if(config_.telemetry)config_.telemetry->Emit("lookahead_collect",now_,{
             {"current",int(s.length)},{"frontier",int(p)},{"ready",int(span.ready)},
@@ -602,6 +605,7 @@ StagedResult HeteroLoopRuntime::LaunchLookahead(const GraphRequest & current,uns
     // additional standalone launch this step to unblock future joint graphs.
     // The pending foreground ticket reads only R1/R2 and stays valid.
     ctx.strict=true;ctx.secondary_available=false;ctx.resumable_tokens=width;ctx.deep_demand=true;ctx.joint_cuda=!gap;
+    if(!gap)ctx.joint_projection=projection;
     RecoveryJob job;job.begin=p;job.end=p+width;job.prefix_epoch=s.prefix_epoch;job.current_depth=gap?3:2;job.target_depth=4;
     const auto plan=coordinator_.PlanRecovery(job,ctx);
     if(config_.telemetry)config_.telemetry->Emit("lookahead_plan",now_,{
@@ -615,6 +619,7 @@ StagedResult HeteroLoopRuntime::LaunchLookahead(const GraphRequest & current,uns
     }
     auto r=RepairRequest(p,p+plan.batch,4);
     if(!r.recovery||r.r_begin!=job.current_depth)return solo();
+    if(!gap)r.joint_projection=projection;
     r.export_hidden=false;r.id|=uint64_t{1}<<62;
     const auto lease=memory_->Reserve("repair.paired",plan.staging_bytes);
     if(!lease)return solo();
@@ -635,6 +640,7 @@ StagedResult HeteroLoopRuntime::LaunchLookahead(const GraphRequest & current,uns
         htp_->Commit(y).get()==CommitStatus::Committed&&AcceptRepair(y.request,y.hidden,{},exact)&&exact;
     RecordRepair(old,false,false,ok);
     if(config_.telemetry)config_.telemetry->Emit(gap?"lookahead_align":"lookahead_pair",now_,{{"current",int(s.length)},
+        {"projection",JointName(old.joint_projection)},{"scalar_bitwise_required",old.joint_projection!=JointProjection::Native},
         {"target",int(hit->position)},{"recovered",int(p)},{"rows",int(plan.batch)},{"exact",ok},{"graph_ms",(gap?y:x).graph_compute_ms}});
     if(ok)ReconcileDebt();
     if(gap)return solo();

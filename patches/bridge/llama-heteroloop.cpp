@@ -244,7 +244,7 @@ std::string llama_hl_graph_key(const llama_hl_request & r) {
      <<".head"<<!r.skip_lm_head<<".features"<<r.export_features<<".prefill"<<r.prefill<<".native"<<r.native_prefill
      <<".continuation"<<r.token_continuation<<".current"<<r.current_round_features<<".probe"<<r.export_attention_probe
      <<".paired"<<r.pair_previous_r2<<".partial"<<r.partial_prefill;
-    if(r.pair_previous_r2)s<<".history"<<r.previous_count;
+    if(r.pair_previous_r2)s<<".history"<<r.previous_count<<".wide"<<r.wide_joint<<".raw"<<r.native_joint;
     if(separate_queries(r)){
         const auto first=r.pair_previous_r2?r.previous_position:r.begin;
         const auto count=r.pair_previous_r2?r.previous_count:r.batch;
@@ -286,7 +286,8 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
     const bool paired=r.pair_previous_r2;
     if(r.preview_r3&&(r.batch!=1||r.r_begin||r.r_end!=2||r.prefill||r.skip_lm_head))return GGML_STATUS_FAILED;
     const unsigned history=paired?r.previous_count:0;
-    if(paired&&(!history||history>3||history>r.begin||r.previous_position>r.begin-history||
+    if((r.native_joint&&!r.wide_joint)||(r.wide_joint&&!paired))return GGML_STATUS_FAILED;
+    if(paired&&(!history||history>(r.wide_joint?31u:3u)||history>r.begin||r.previous_position>r.begin-history||
        r.batch!=1||r.r_begin||r.r_end!=2||r.prefill||r.device_append||r.native_prefill||
        r.hidden.size()!=size_t(D)*history||!r.transfer||r.transfer_words!=size_t(1+history)*2*L*D*2))
         return GGML_STATUS_FAILED;
@@ -322,8 +323,8 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
             if(it!=bcache.end())g=it->second.get();
         }
         if(!g) {
-            auto built=std::make_unique<CachedGraph>(r.native_prefill,r.partial_prefill&&n>16);
-            if(r.native_prefill||r.partial_prefill||(r.prefill&&r.batch>4)){
+            auto built=std::make_unique<CachedGraph>(r.native_prefill,(r.partial_prefill&&n>16)||history>16);
+            if(r.native_prefill||r.partial_prefill||history>3||(r.prefill&&r.batch>4)){
                 built->arena.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
                 if(!built->arena)return GGML_STATUS_ALLOC_FAILED;
             }
@@ -358,12 +359,15 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
                 // weight matrix over groups in the same launch. Padding exists
                 // only inside the projection, never in RoPE, masks or KV.
                 auto project=[&](T * weight,T * input){
-                    if(!r.partial_prefill||n<=4)return ggml_mul_mat(c,weight,input);
-                    const int groups=(n+3)/4,pad=groups*4-n;
+                    // Native dispatch gets the entire AR + recovery matrix.
+                    // Only the grouped control constrains the reduction width.
+                    if(rows<=4||(!r.partial_prefill&&(!r.wide_joint||r.native_joint)))
+                        return ggml_mul_mat(c,weight,input);
+                    const int groups=(rows+3)/4,pad=groups*4-rows;
                     if(pad)input=ggml_pad(c,input,0,pad,0,0);
                     auto * grouped=ggml_reshape_3d(c,input,input->ne[0],4,groups);
                     auto * y=ggml_mul_mat(c,weight,grouped);
-                    return ggml_view_2d(c,y,y->ne[0],n,y->nb[1],0);
+                    return ggml_view_2d(c,y,y->ne[0],rows,y->nb[1],0);
                 };
                 for(unsigned q=r.r_begin;q<r.r_end;++q) {
                     if(r.current_round_features&&q+1==r.r_end){built->t_hidden_before=h;built->mark_output(h);}
@@ -396,12 +400,13 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
                                 ggml_prec_set_acc(attn,GGML_PREC_F32);
                                 return ggml_reshape_2d(c,attn,D,count);
                             };
-                            if(r.partial_prefill||((previous||!paired)&&separate_queries(r))){
+                            const bool tiled=r.partial_prefill||(previous&&history>3);
+                            if(tiled||((previous||!paired)&&separate_queries(r))){
                                 T * result=nullptr;
                                 for(int i=0;i<width;){
                                     const int pos=int(previous?r.previous_position:r.begin)+i;
                                     const int length=int(row_extent(pos));
-                                    const int count=r.partial_prefill&&length%256?std::min({4,width-i,length-pos}):1;
+                                    const int count=tiled&&length%256?std::min({4,width-i,length-pos}):1;
                                     auto * qs=ggml_view_3d(c,queries,HD,H,count,queries->nb[1],queries->nb[2],i*queries->nb[2]);
                                     auto * causal=ggml_view_2d(c,mask,length,count,mask->nb[1],i*mask->nb[1]);
                                     if(length!=padded)causal=ggml_cont(c,causal);
@@ -487,7 +492,7 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
         for(int i=0;i<n;++i)std::fill_n(mask.begin()+size_t(i)*padded,positions[i]+1,ggml_fp32_to_fp16(0));
         ggml_backend_tensor_set(g->t_causal_mask,mask.data(),0,mask.size()*sizeof(ggml_fp16_t));
         if(paired){
-            std::array<int64_t,3> previous{};
+            std::array<int64_t,31> previous{};
             mask.assign(size_t(padded)*history,ggml_fp32_to_fp16(-INFINITY));
             for(unsigned i=0;i<history;++i){
                 previous[i]=r.previous_position+i;

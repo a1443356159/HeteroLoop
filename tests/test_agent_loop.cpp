@@ -416,6 +416,7 @@ void loop_pair(){
         residency.Begin(r);
         StagedResult x;x.request=r;x.staging_visible=true;x.device_published=r.device_append;
         if(!r.recovery){x.logits={0,1};x.hidden.assign(2048,float(r.begin));}
+        if(r.partial_prefill)x.hidden=r.hidden;
         if(!r.device_append)for(const auto & cell:r.target_set){
             if(r.recovery)CHECK(r.hidden.at(2048*(cell.position-r.begin))==float(cell.position));
             x.slices.push_back({cell.position,cell.round,std::vector<uint16_t>(96,uint16_t(cell.position*10+cell.round))});
@@ -449,6 +450,14 @@ void loop_pair(){
         for(unsigned p=2;p<9;++p)for(unsigned q=1;q<=4;++q)CHECK(kv.ReadSlice(p,q).front()==10*p+q);
         const auto seq=kv.published_seq();CHECK(pipe.Probe(11).size()==2);
         CHECK(kv.published_seq()==seq&&!kv.Stats().pending&&!kv.Stats().resident_misses);
+    }
+    for(auto mode:{JointProjection::Grouped,JointProjection::Native}){
+        owner.Control([](KvManager & store){store.RetainPrompt({1},false);}).get();
+        R2Pipeline wide(kv,owner,{},LoopSchedule::Wide,5,mode);
+        wide.Prefill({7,8});
+        for(int i=0;i<7;++i)wide.Advance(9+i);
+        CHECK(wide.timing().widths[5]==1&&wide.timing().paired==1&&wide.pending()==2);
+        wide.Drain();CHECK(kv.AcquireSnapshot().exact_prefix[3]==9&&wide.timing().repair_tokens==7);
     }
     R2Pipeline pipe(kv,owner,{},LoopSchedule::Paired);
     pipe.Advance(15);revoke=true;

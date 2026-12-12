@@ -69,6 +69,8 @@ PolicyConfig CliConfig::Effective(unsigned arm) const {
 }
 CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
     bool agent_option=false,batch_option=false;
+    unsigned joint_rows=0;
+    std::optional<JointProjection> projection;
     CliConfig c;c.target=target;if(target==CliTarget::Cuda)c.profile="profiles/cuda_accuracy.json";std::vector<std::string> files;const auto schema=PolicyConfig{}.ToJson();
     auto number=[](const std::string & v,double lo,double hi){const auto n=Json::Parse(v).number();if(!std::isfinite(n)||n<lo||n>hi)throw std::invalid_argument("CLI number out of range");return n;};
     for(size_t i=1;i<args.size();++i){
@@ -85,7 +87,7 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
             c.prefill_batch=unsigned(n);batch_option=true;
         }
         else if(a=="--throughput-path"&&target==CliTarget::Cuda){
-            if(v!="native"&&v!="runtime"&&v!="staged"&&v!="joint"&&v!="continuous"&&v!="serial"&&v!="loop-suite"&&v!="recovery")throw std::invalid_argument("invalid throughput path");
+            if(v!="native"&&v!="runtime"&&v!="staged"&&v!="joint"&&v!="continuous"&&v!="serial"&&v!="loop-suite"&&v!="recovery"&&v!="wide")throw std::invalid_argument("invalid throughput path");
             c.throughput_path=v;
         }
         else if(a=="--dataset-file"&&target!=CliTarget::Replay)c.dataset_file=v;
@@ -93,6 +95,15 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
         else if(a=="--consumer-config"&&target!=CliTarget::Replay){
             if(c.consumer)throw std::invalid_argument("duplicate consumer config");
             c.consumer=KvConsumerPolicy::Parse(Json::ReadFile(v));
+        }
+        else if(a=="--joint-rows"&&target==CliTarget::Cuda){
+            const auto n=number(v,1,kMaxWideRepairs);
+            if(joint_rows||n!=std::floor(n))throw std::invalid_argument("expected one integer joint row count");
+            joint_rows=unsigned(n);
+        }
+        else if(a=="--joint-projection"&&target==CliTarget::Cuda){
+            if(projection||(v!="native"&&v!="grouped"))throw std::invalid_argument("expected one native or grouped projection");
+            projection=v=="native"?JointProjection::Native:JointProjection::Grouped;
         }
         else if(a=="--agent-trials"&&target==CliTarget::Cuda){
             const auto n=number(v,1,20);
@@ -148,7 +159,7 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
     if(c.experiment!="ablation"&&c.experiment!="custom")throw std::invalid_argument("experiment must be ablation or custom");
     if(c.e1_recovery_lane!="primary"&&c.e1_recovery_lane!="secondary")throw std::invalid_argument("E1 recovery lane must be primary or secondary");
     if(c.accuracy_kind!="completion"&&c.accuracy_kind!="repaired_prefix"&&c.accuracy_kind!="kv_invalidation"&&
-       c.accuracy_kind!="progressive_prefix"&&c.accuracy_kind!="recovery_contract")
+       c.accuracy_kind!="progressive_prefix"&&c.accuracy_kind!="recovery_contract"&&c.accuracy_kind!="joint_projection")
         throw std::invalid_argument("invalid accuracy-kind");
     if(c.baseline_order!="reference_first"&&c.baseline_order!="runtime_first")throw std::invalid_argument("invalid baseline order");
     if(c.experiment=="custom"&&(c.ablation_explicit||c.matrix||c.mode==DeviceMode::Matrix))throw std::invalid_argument("custom experiment cannot carry an ablation label or matrix");
@@ -158,8 +169,17 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
     if(c.matrix||(target!=CliTarget::Replay&&c.mode==DeviceMode::Matrix))for(const auto * k:{"adaptive_depth","demand_admission","resource_admission","hetero_repair","htp_full","profile_only"})
         if(c.file_values.count(k)||c.overrides.count(k))throw std::invalid_argument("matrix freezes B0..B5 feature flags; use single-arm overrides");
     (void)c.Effective(c.ablation);
+    if(joint_rows||projection){
+        if(!c.consumer||!c.consumer->lookahead)throw std::invalid_argument("joint overrides need a lookahead consumer");
+        if(projection)c.consumer->lookahead->projection=*projection;
+        if(joint_rows)c.consumer->lookahead->max_paired_rows=joint_rows;
+        c.consumer->Validate();
+    }
     if(c.consumer){
         const auto p=c.Effective(c.ablation);
+        if(c.consumer->lookahead&&c.consumer->lookahead->projection!=JointProjection::Compact&&
+           (target!=CliTarget::Cuda||c.mode==DeviceMode::Throughput||p.affinity_mode=="gpu_only"))
+            throw std::invalid_argument("wide joint projections require live primary CUDA recovery");
         if(c.experiment!="custom"||p.htp_full||p.profile_only||p.barrier_mode_override=="best_available"||
            !(c.mode==DeviceMode::Generate||c.mode==DeviceMode::Agent||c.mode==DeviceMode::ToolWait||
              c.mode==DeviceMode::Unit||(c.mode==DeviceMode::Throughput&&c.throughput_path=="recovery")||(c.mode==DeviceMode::Accuracy&&
@@ -177,6 +197,13 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
         if(target!=CliTarget::Cuda||c.mode!=DeviceMode::Accuracy||c.experiment!="custom"||!c.token_exit_file.empty()||!depth||depth>=4)
             throw std::invalid_argument("kv_invalidation requires custom CUDA accuracy with fixed source depth 1..3");
     }
+    if(c.accuracy_kind=="joint_projection"||c.throughput_path=="wide"){
+        const auto p=c.Effective(c.ablation);
+        if(target!=CliTarget::Cuda||c.capacity!=512||c.experiment!="custom"||p.fixed_output_depth!=2||
+           p.adaptive_depth||p.htp_full||p.profile_only||!c.token_exit_file.empty()||c.consumer||
+           p.timing_policy!="on_demand"||p.max_gpu_batch<4||!p.span_coalescing||p.max_span_len<32||p.strict_batch!=32)
+            throw std::invalid_argument("wide sweep requires CUDA 512, fixed R2, on_demand, span >=32 and strict batch 32");
+    }
     if(c.trace!="A"&&c.trace!="B"&&c.trace!="C")throw std::invalid_argument("trace must be A, B or C");
     if(c.load!="Idle"&&c.load!="Steady-FG"&&c.load!="Burst-FG")throw std::invalid_argument("unknown foreground load");
     if(target!=CliTarget::Replay&&!c.help){
@@ -192,7 +219,7 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
                    !p.hetero_repair||p.affinity_mode=="gpu_only"||p.fixed_output_depth!=2||p.adaptive_depth||
                    !c.token_exit_file.empty()||c.prefill_batch!=128)
                     throw std::invalid_argument("recovery benchmark needs R2, demand_aware, primary recovery and a three-row consumer");
-            }else if(c.throughput_path=="loop-suite"){
+            }else if(c.throughput_path=="loop-suite"||c.throughput_path=="wide"){
                 const auto p=c.Effective(c.ablation);
                 if(c.experiment!="custom"||p.adaptive_depth||p.htp_full||p.fixed_output_depth!=2||
                    p.timing_policy!="on_demand"||!c.token_exit_file.empty()||c.prefill_batch!=128)
@@ -234,7 +261,9 @@ std::string CliHelp(CliTarget t) {
     if(t!=CliTarget::Replay)o<<"  --mode agent --prompt-file TURNS.json [--prefix-reuse 1|0] [--agent-handoff 1|0] [--tool-cache 1|0] [--max-new-tokens N per action] [--prefill-batch N]\n";
     if(t==CliTarget::Cuda)o<<"  --agent-trials N  dedicated GPU benchmark with one warmup and 1..20 measured conversations\n";
     if(t!=CliTarget::Replay)o<<"  --experiment custom --consumer-config FILE (agent, generate, unit, e52_toolwait, accuracy completion/repaired_prefix)\n";
-    if(t==CliTarget::Cuda)o<<"  --mode throughput --throughput-path native|runtime|staged|joint|serial|continuous|loop-suite|recovery --capacity 512 --prefill-batch N\n";
+    if(t==CliTarget::Cuda)o<<"  --mode throughput --throughput-path native|runtime|staged|joint|serial|continuous|loop-suite|recovery|wide --capacity 512 --prefill-batch N\n"
+        <<"  --consumer-config FILE --joint-projection grouped|native --joint-rows 1..31 (CUDA lookahead)\n"
+        <<"  --mode accuracy --accuracy-kind joint_projection --dataset-file JSONL (fixed R2 width sweep)\n";
     if(t==CliTarget::Android)o<<"  --htp-baseline FILE (uncontended graph references matched to demo_build.json)\n";
     if(t==CliTarget::Cuda)o<<"  CUDA: --cuda-device 0 --cuda-vram-floor-mib 512 (both lanes use this physical GPU)\n"
         <<"  Isolated CUDA probe: --mode accuracy --accuracy-kind kv_invalidation --experiment custom --fixed-output-depth 1|2|3\n";

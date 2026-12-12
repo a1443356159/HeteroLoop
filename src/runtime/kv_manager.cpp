@@ -46,7 +46,8 @@ bool SameSnapshot(const Snapshot & a,const Snapshot & b) {
     return true;
 }
 bool SameRequest(const GraphRequest & a,const GraphRequest & b) {
-    if(a.modules!=b.modules||a.prefill!=b.prefill||a.partial_prefill!=b.partial_prefill||a.device_append!=b.device_append)return false;
+    if(a.modules!=b.modules||a.prefill!=b.prefill||a.partial_prefill!=b.partial_prefill||
+       a.joint_projection!=b.joint_projection||a.device_append!=b.device_append)return false;
     return std::tie(a.id,a.revision,a.device_generation,a.begin,a.end,a.r_begin,a.r_end,a.recovery,
                a.skip_tok_embd,a.skip_lm_head,a.export_hidden,a.export_features,a.idle_evidence,a.allow_b8,
                a.graph_cache_enabled,a.token_continuation,a.current_round_features,a.export_attention_probe,a.preview_r3,a.fixed_token_replay,a.transport_policy,a.dmabuf_threshold_bytes,a.tokens,a.hidden)==
@@ -296,7 +297,11 @@ std::optional<GraphRequest> KvManager::PreparePreview(GraphRequest r,uint64_t ep
     return ticket;
 }
 GraphRequest KvManager::PrepareRecovery(GraphRequest r,const std::vector<KvResumeBoundary> & boundaries,bool prefer_resident) {
-    if(r.partial_prefill){
+    const bool joint=r.joint_projection!=JointProjection::Compact;
+    if(joint){
+        r.snapshot.reference_domain=reference_domain_;r.snapshot.layout=layout_;
+        validate_graph(r,false,prefer_resident&&HasNativeStorage());
+    }else if(r.partial_prefill){
         r.snapshot.reference_domain=reference_domain_;
         validate_graph(r,!prefer_resident);
     }else validate_graph(r,true,prefer_resident&&reference_domain_==ReferenceDomain::CUDA&&HasNativeStorage());
@@ -305,15 +310,15 @@ GraphRequest KvManager::PrepareRecovery(GraphRequest r,const std::vector<KvResum
         throw std::invalid_argument("KV recovery checkpoints");
     // A strict batch starts exactly at the first missing round. No holes in
     // the input matrix and no overwriting an already strict intermediate row.
-    if(r.partial_prefill&&(state_.exact_prefix[r.r_begin-1]<r.end||
+    if((r.partial_prefill||joint)&&(state_.exact_prefix[r.r_begin-1]<r.end||
        state_.exact_prefix[r.r_begin]!=r.begin||state_.exact_prefix[r.r_end-1]!=r.begin))
-        throw std::runtime_error("STALE_CHECKPOINT: partial prefill frontier");
+        throw std::runtime_error("STALE_CHECKPOINT: recovery frontier");
     for(unsigned p=r.begin;p<r.end;++p) {
         const auto & b=boundaries[p-r.begin];
         if(b.position!=p||!b.round||b.round>kRounds||b.round!=r.r_begin||b.prefix_epoch!=state_.prefix_epoch)
             throw std::runtime_error("STALE_CHECKPOINT: KV epoch or boundary");
         const auto & s=state_.slots[p][b.round-1];
-        if(!s.valid||!s.computed||s.epoch!=b.prefix_epoch||s.version!=b.version||(r.partial_prefill&&!strict_slot(s)))
+        if(!s.valid||!s.computed||s.epoch!=b.prefix_epoch||s.version!=b.version||((r.partial_prefill||joint)&&!strict_slot(s)))
             throw std::runtime_error("STALE_CHECKPOINT: KV version");
     }
     return PrepareLocked(std::move(r),false,prefer_resident);

@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <stdexcept>
@@ -19,6 +20,18 @@ enum class NumericClass { REFERENCE, CROSS_BACKEND_FP16, HTP_REFERENCE=REFERENCE
 // The canonical numerical implementation for this KV session. REFERENCE alone
 // never claims equivalence between Hexagon and CUDA.
 enum class ReferenceDomain { HEXAGON, CUDA };
+// Compact is the original 1+1..3 graph. Wide modes require an explicit CUDA
+// joint ticket. Native preserves causal completeness, not scalar bit identity.
+enum class JointProjection { Compact, Grouped, Native };
+inline const char * JointName(JointProjection p){
+    switch(p){
+        case JointProjection::Compact:return "compact";
+        case JointProjection::Grouped:return "grouped";
+        case JointProjection::Native:return "native";
+    }
+    throw std::invalid_argument("invalid joint projection");
+}
+inline constexpr unsigned kMaxWideRepairs=31;
 inline const char * ReferenceDomainName(ReferenceDomain d){return d==ReferenceDomain::CUDA?"cuda":"hexagon";}
 enum class ReadMode { STRICT_RECOVERY, BOUNDED_APPROX, BEST_AVAILABLE };
 enum class BackendStatus { OK, SYNC_FAIL, TIMEOUT, STALE_GENERATION, CANCELLED, UNAVAILABLE, BACKPRESSURE, INVALID };
@@ -81,6 +94,7 @@ struct GraphRequest {
     bool fixed_token_replay=false; // Recompute the same committed input after a lost checkpoint.
     bool prefill=false; // Full-depth, contiguous, known inputs. Only the last position produces logits.
     bool partial_prefill=false; // Strict CUDA recovery from a contiguous matrix of FP32 checkpoints.
+    JointProjection joint_projection=JointProjection::Compact; // historical ticket only
     bool device_append=false; // issued only by KvManager for a new strict full-depth tail
     std::string transport_policy = "asymmetric";
     size_t dmabuf_threshold_bytes = 2*1024*1024;
@@ -132,11 +146,27 @@ struct StagedResult {
 // With this Q4_0 CUDA backend the MMVQ reduction changes above four
 // columns. Reserve one for the foreground. Standalone B4 remains valid.
 inline constexpr unsigned kMaxJointRepairs=3;
+inline unsigned JointLimit(JointProjection mode,unsigned gpu_cap){
+    // Explicit wide CUDA primary graphs have their own row budget. Preserve
+    // small legacy caps and never grant wide batches to secondary workers.
+    return mode==JointProjection::Compact?std::min(kMaxJointRepairs,gpu_cap):
+           gpu_cap<4?gpu_cap:kMaxWideRepairs;
+}
 inline void validate_graph(const GraphRequest & r, bool gpu = false,bool joint_history=false) {
     if(r.modules)throw std::invalid_argument("segmented graph requires recurrent adapter");
     if(r.fixed_token_replay&&(r.recovery||r.token_continuation||r.r_begin))
         throw std::invalid_argument("invalid fixed token replay");
     const unsigned b = r.end - r.begin;
+    if(r.joint_projection!=JointProjection::Compact){
+        if(!joint_history||gpu||r.snapshot.reference_domain!=ReferenceDomain::CUDA||
+           (r.joint_projection!=JointProjection::Grouped&&r.joint_projection!=JointProjection::Native)||
+           r.end<=r.begin||r.end>kContextLimit||b>kMaxWideRepairs||!r.recovery||r.r_begin!=2||r.r_end!=4||
+           r.partial_prefill||r.prefill||r.device_append||r.allow_b8||r.token_continuation||r.preview_r3||
+           !r.skip_tok_embd||!r.skip_lm_head||r.export_features||r.current_round_features||
+           !r.tokens.empty()||r.hidden.size()!=size_t(b)*r.snapshot.layout.hidden)
+            throw std::invalid_argument("invalid CUDA joint history");
+        return;
+    }
     if(r.partial_prefill){
         if(gpu||joint_history||r.snapshot.reference_domain!=ReferenceDomain::CUDA||
            b<2||b>32||r.end>kContextLimit||!r.r_begin||r.r_begin>=r.r_end||r.r_end>kRounds||

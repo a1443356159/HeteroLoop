@@ -15,7 +15,7 @@ void KvRecoveryBudget::Settle(double predicted,double actual){
 }
 void KvConsumerPolicy::Validate() const {
     if(lookahead&&(dependencies.truncated()||tool_wait_only||max_target_depth!=kRounds||
-       !lookahead->max_paired_rows||lookahead->max_paired_rows>kMaxJointRepairs||
+       !lookahead->max_paired_rows||lookahead->max_paired_rows>JointLimit(lookahead->projection,4)||
        lookahead->window>32||lookahead->min_observations<2||lookahead->min_observations>lookahead->window||
        !std::isfinite(lookahead->min_score)||lookahead->min_score<0||lookahead->min_score>1))
         throw std::invalid_argument("lookahead requires full R4 closure, active decode and a bounded observation window");
@@ -37,7 +37,7 @@ Json KvConsumerPolicy::ToJson() const {
         {"max_optional_ms",budget.service_ms},{"max_wait_ms",max_wait_ms}};
     if(lookahead)result["lookahead"]=Json::Object{{"window",int(lookahead->window)},
         {"min_observations",int(lookahead->min_observations)},{"min_score",lookahead->min_score},
-        {"max_paired_rows",int(lookahead->max_paired_rows)}};
+        {"max_paired_rows",int(lookahead->max_paired_rows)},{"projection",JointName(lookahead->projection)}};
     return result;
 }
 KvConsumerPolicy KvConsumerPolicy::Parse(const Json & j){
@@ -63,9 +63,15 @@ KvConsumerPolicy KvConsumerPolicy::Parse(const Json & j){
     p.max_wait_ms=j.at("max_wait_ms").number();
     if(j.object().count("lookahead")){
         const auto & a=j.at("lookahead");
-        if(a.object().size()!=3+a.object().count("max_paired_rows"))throw std::invalid_argument("invalid lookahead schema");
+        if(a.object().size()!=3+a.object().count("max_paired_rows")+a.object().count("projection"))throw std::invalid_argument("invalid lookahead schema");
         p.lookahead=LookaheadPolicy{integer(a.at("window")),integer(a.at("min_observations")),a.at("min_score").number()};
         if(a.object().count("max_paired_rows"))p.lookahead->max_paired_rows=integer(a.at("max_paired_rows"));
+        if(a.object().count("projection")){
+            const auto & mode=a.at("projection").string();
+            if(mode=="native")p.lookahead->projection=JointProjection::Native;
+            else if(mode=="grouped")p.lookahead->projection=JointProjection::Grouped;
+            else if(mode!="compact")throw std::invalid_argument("unknown joint projection");
+        }
     }
     p.Validate();return p;
 }

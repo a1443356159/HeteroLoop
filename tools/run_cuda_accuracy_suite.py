@@ -33,7 +33,9 @@ def verify_events(rows,mode):
     if not any(r['event']=='device_run' and r['reference_domain']=='cuda' and not r['heterogeneous_hardware'] and r['simulation'] is False for r in rows):raise RuntimeError('Missing real CUDA identity')
     admission=[r for r in rows if r['event']=='cuda_admission']
     if not admission or not all(r['allowed'] for r in admission):raise RuntimeError('CUDA graph admission failed/missing')
-    if mode=='e1_equiv':
+    if mode in ('throughput','accuracy') and any(r['event']=='wide_depth' for r in rows):
+        wide_summary(rows,mode=='throughput')
+    elif mode=='e1_equiv':
         equivalent=[r for r in rows if r['event']=='e1_equivalence']
         if len(equivalent)!=3 or not all(r['fp16_bitwise_equal'] and r['probe_checked'] and r['fp32_logits_bitwise_equal'] for r in equivalent):raise RuntimeError('CUDA E1 KV/logits mismatch')
     elif mode=='accuracy' and any(r['event']=='invalidation_summary' for r in rows):
@@ -320,6 +322,107 @@ def partial_summary(rows,name,controls,repeats):
     return info
 
 
+def wide_summary(rows,timed):
+    def events(event):return [r for r in rows if r['event']==event]
+    expected={(p,b) for b in (0,1,2,3,4,7,8,15,16,31)
+              for p in (('grouped',) if b<=3 else ('grouped','native'))}
+    histories={x['id']:x for x in events('wide_history')}
+    depth,=events('wide_depth')
+    n=sum(len(x['inputs']) for x in histories.values())
+    if (not histories or len(histories)!=depth['examples'] or len(histories)!=len(events('wide_history'))
+            or n!=depth['r2_vs_r4']['scored_tokens']):
+        raise RuntimeError('Incomplete teacher-forced data')
+    report={}
+    key=lambda x:(x['projection'],x['rows'])
+    for scores in events('wide_scores'):
+        p,b=key(scores)
+        checks=[x for x in events('wide_check') if key(x)==(p,b)]
+        if (not checks or {x['id'] for x in checks}!=set(histories) or len(checks)!=len(histories) or
+                scores['vs_r2']['scored_tokens']!=n):
+            raise RuntimeError('Missing numerical width checks')
+        for x in checks:
+            hist=histories[x['id']]
+            size=len(hist['inputs'])
+            count=(size-1)//b if b else 0
+            if (not 32<=size<=64 or hist['targets'][:-1]!=hist['inputs'][1:] or
+                    size!=len(x['top1']) or size!=len(hist['targets']) or x['pairs']!=count or
+                    x['pending']!=size-b*count or x['kv_fp16']['values']!=size*4*24*4096 or
+                    x['probe_fp32']['values']!=49152 or x['r2_logits']['values']!=size*49152 or
+                    [i for i,(a,z) in enumerate(zip(hist['r2_top1'],x['top1'])) if a!=z]!=x['top1_changes'] or
+                    (p=='grouped' and (not x['bitwise_equal'] or x['guard_changes'] or x['top1_changes']))):
+                raise RuntimeError('Invalid history, accounting or grouped reference')
+        record=dict(quality=scores['vs_r2'],changes=sum(len(x['top1_changes']) for x in checks),
+                    guard_flips=sum(len(x['guard_changes']) for x in checks),
+                    probe_matches=sum(x['probe_top1_equal'] for x in checks),examples=len(checks),
+                    pairs=sum(x['pairs'] for x in checks),
+                    changed_words=sum(x['kv_fp16']['changed'] for x in checks),
+                    kv_words=sum(x['kv_fp16']['values'] for x in checks),
+                    max_probe_error=max(x['probe_fp32']['max_abs'] for x in checks),
+                    max_kv_error=max(x['kv_fp16']['max_abs'] for x in checks))
+        if timed:
+            trials=[r for r in events('wide_trial') if key(r)==(p,b)]
+            if [x['trial'] for x in trials]!=list(range(6)):raise RuntimeError('Missing AR trials')
+            baseline=[r for r in events('wide_trial') if not r['rows']][0]['outputs']
+            for x in trials:
+                if (x['repaired']!=32 or x['pairs']!=(31//b if b else 0) or x['pending']!=32-x['pairs']*b or
+                        len(x['gaps_ms'])!=32 or len(x['inputs'])!=32 or len(x['outputs'])!=32 or
+                        x['inputs'][1:]!=x['outputs'][:-1] or x['wall_ms']<=x['drain_ms'] or
+                        (p=='grouped' and x['outputs']!=baseline)):
+                    raise RuntimeError('Invalid AR, drain or grouped trajectory')
+            measured=trials[1:]
+            times=[x['wall_ms'] for x in measured]
+            gaps=sorted(g for x in measured for g in x['gaps_ms'])
+            record.update(wall_ms=times,tps=32000/statistics.median(times),
+                          drain_ms=statistics.median(x['drain_ms'] for x in measured),
+                          pending=trials[0]['pending'],gap_p95_ms=gaps[151],gap_max_ms=max(gaps),
+                          equal_ar=sum(x['outputs']==baseline for x in measured),
+                          repeatable=all(x['outputs']==trials[0]['outputs'] for x in measured))
+        report[f'{p}-{b}']=record
+    if ({key(x) for x in events('wide_scores')}!=expected or len(events('wide_scores'))!=len(expected)
+            or len(events('wide_check'))!=len(expected)*len(histories)
+            or len(events('wide_trial'))!=(6*len(expected) if timed else 0)):
+        raise RuntimeError('Incomplete joint projection sweep')
+    return dict(arms=report,depth=depth['r2_vs_r4'])
+
+
+def wide_agent_summary(rows,name,controls):
+    prompt,mode,cap=name.split('-')
+    def events(key):return [x for x in rows if x['event']==key]
+    config,=events('consumer_config')
+    if config['lookahead']['projection']!=mode or config['lookahead']['max_paired_rows']!=int(cap):
+        raise RuntimeError('Agent projection override ignored')
+    work,=events('kv_work')
+    if (work['discarded_repair_rounds'] or work['discarded_foreground_rounds'] or
+            work['history_pauses']!=work['history_resumes'] or len(events('agent_trial_end'))!=4 or
+            len(events('agent_final_probe'))!=1 or len(events('agent_probe'))!=1):
+        raise RuntimeError('Incomplete Agent run or lost repair')
+    metrics=[]
+    for start,end in zip(events('agent_trial'),events('agent_trial_end')):
+        trial=[x for x in rows if start['event_seq']<x['event_seq']<end['event_seq']]
+        get=lambda k:[x for x in trial if x['event']==k]
+        calls=[(x['name'],x['arguments'],x['value']) for x in get('agent_math')]
+        answers=[x['answer'] for x in get('agent_answer')]
+        samples=[x['selected_id'] for x in get('agent_sample')]
+        decisions=[(x['position'],x['round_begin'],x['depth'],x['exit']) for x in get('token_exit_decision')]
+        paired=get('lookahead_pair')
+        h,=get('agent_handoff')
+        if (len(calls)!=3 or len(answers)!=2 or not decisions or h['length']!=h['exact_prefix'] or
+                any(not x['exact'] or not 1<=x['rows']<=int(cap) or x['projection']!=mode or
+                    x['recovered']+x['rows']-1>x['target'] or x['target']>=x['current'] for x in paired)):
+            raise RuntimeError('Bad wide Agent work or handoff')
+        base=controls.setdefault((prompt,cap,end['trial']),(calls,answers,samples,decisions))
+        # Score the last numeric answer separately from strict trajectory agreement.
+        gold={'explain':[36,40],'formula':[36,40],'receipt':[36,40],'parts':[72,78],'boxes':[60,69]}[prompt]
+        numbers=[re.findall(r'(?<![\d.])-?\d+(?:\.\d+)?',a) for a in answers]
+        metrics.append(dict(wall_ms=end['wall_ms'],generated=len(samples),handoff_ms=h['elapsed_ms'],
+                            widths=[x['rows'] for x in paired],tools=calls,answers=answers,
+                            last_number_correct=[bool(v) and float(v[-1])==g for v,g in zip(numbers,gold)],
+                            tools_same=calls==base[0],answers_same=answers==base[1],
+                            ids_same=samples==base[2],decisions_same=decisions==base[3]))
+    return metrics
+
+
+
 def live_summary(rows):
     meta,=[r for r in rows if r['event']=='throughput_inputs']
     repeats=meta['measured_passes']
@@ -470,7 +573,7 @@ def main():
     global GPU
     import fcntl
     parser=argparse.ArgumentParser();parser.add_argument('--label',required=True);parser.add_argument('--build-label',required=True)
-    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead','packing','agent-pack','partial'],default='accuracy')
+    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead','packing','agent-pack','partial','wide','wide-quality','wide-agent'],default='accuracy')
     parser.add_argument('--gpu-uuid',default=GPU)
     args=parser.parse_args()
     if not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',args.gpu_uuid):raise ValueError('Explicit GPU UUID required')
@@ -529,6 +632,21 @@ def main():
         cases=[('recovery-contract','accuracy',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json',
                 '--timing-policy','on_demand','--max-gpu-batch','1','--dataset-file','prompts/kv_invalidation.jsonl',
                 '--max-examples','1','--accuracy-kind','recovery_contract','--tool-window-ms','3000'])]
+    if args.suite in ('wide','wide-quality'):
+        opts=['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json','--affinity-mode','bidirectional',
+              '--timing-policy','on_demand','--max-span-len','32','--strict-batch','32']
+        cases=([('wide','throughput',opts+['--prompt-file','prompts/throughput.txt','--throughput-path','wide','--prefill-batch','128'])]
+               if args.suite=='wide' else [('wide-quality','accuracy',opts+['--dataset-file','prompts/wide_validation.jsonl','--accuracy-kind','joint_projection'])])
+    if args.suite=='wide-agent':
+        controls={}
+        cases=[]
+        for prompt,cap in [('explain',7),('formula',7),('parts',7),('boxes',7),('receipt',7),('explain',15)]:
+            for mode in ('grouped','native'):
+                cases.append((f'{prompt}-{mode}-{cap}','agent',['--experiment','custom','--config','configs/token_adaptive.json',
+                    '--agent-handoff','1','--agent-trials','3','--max-new-tokens','128','--prefill-batch','128',
+                    '--prompt-file',f'prompts/agent_{prompt}.json','--token-exit-config','experiments/token_exit/experimental_logits.json',
+                    '--consumer-config','experiments/consumer/lookahead_multi.json','--max-span-len','32',
+                    '--joint-projection',mode,'--joint-rows',str(cap)]))
     if args.suite=='packing':
         cases=[('live-recovery','throughput',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json',
                 '--affinity-mode','bidirectional','--consumer-config','experiments/consumer/lookahead_multi.json',
@@ -697,7 +815,10 @@ def main():
                         info.update(commits=commits,scored_tokens=len(scores))
                     record['lookahead']=info
                     record['events_sha256']=digest(run/'events.jsonl')
-                if args.suite=='packing':
+                if args.suite in ('wide','wide-quality'):
+                    record['wide']=wide_summary(rows,mode=='throughput')
+                    record['events_sha256']=digest(run/'events.jsonl')
+                elif args.suite=='packing':
                     record['packing']=live_summary(rows)
                     record['events_sha256']=digest(run/'events.jsonl')
                 elif args.suite=='loop':
@@ -749,7 +870,10 @@ def main():
                     record['tool_results']=[(r['name'],r['arguments'],r['value']) for r in rows if r['event']=='agent_math']
                     record['answers']=[r['answer'] for r in rows if r['event']=='agent_answer']
                     record['sample_depths']={str(d):sum(r['event']=='agent_sample' and r['depth']==d for r in rows) for d in range(1,5)}
-                    if args.suite in ('agent-pack','partial'):
+                    if args.suite=='wide-agent':
+                        record['wide_agent']=wide_agent_summary(rows,name,controls)
+                        record['events_sha256']=digest(run/'events.jsonl')
+                    elif args.suite in ('agent-pack','partial'):
                         summarize=partial_summary if args.suite=='partial' else agent_pack_summary
                         info=summarize(rows,name,controls,repeats)
                         record['agent_packing']=info

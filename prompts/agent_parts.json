@@ -1,0 +1,7 @@
+{
+  "answer_style": "free",
+  "turns": [
+    {"user": "Each kit has 11 small parts and 7 large parts. There are 4 kits. Use add first, then mul. Explain how many parts there are in one kit and in all four kits in two full sentences. End with the total.", "min_calls": 2, "max_calls": 2},
+    {"user": "We found 6 extra parts. Use add once. Return the new total.", "min_calls": 1, "max_calls": 1}
+  ]
+}

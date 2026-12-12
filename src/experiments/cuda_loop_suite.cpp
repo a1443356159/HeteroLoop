@@ -1,4 +1,5 @@
 #include "experiments/cuda_throughput.h"
+#include "experiments/accuracy.h"
 #include "runtime/r2_pipeline.h"
 #include "platform/android/probes.h"
 #include "platform/cuda/device_factory.h"
@@ -16,7 +17,7 @@ constexpr LoopSchedule schedules[]={LoopSchedule::Full,LoopSchedule::Full,LoopSc
     LoopSchedule::Serial,LoopSchedule::Delayed4,LoopSchedule::Paired,LoopSchedule::Pack2,LoopSchedule::Pack3};
 static_assert(std::size(names)==kLoopArms&&std::size(schedules)==kLoopArms);
 Json::Array histogram(const LoopTiming & t){
-    Json::Array counts;for(auto n:t.widths)counts.emplace_back(int(n));return counts;
+    Json::Array counts;for(unsigned i=0;i<=kMaxJointRepairs;++i)counts.emplace_back(int(t.widths[i]));return counts;
 }
 struct Run {
     Tokens inputs,outputs;
@@ -211,6 +212,132 @@ void RunCudaLoopSuite(const CliConfig & c,const Tokens & input,TelemetryEmitter 
         {"ledger_peak_bytes",double(mem->peak())},{"pending",int(kv.Stats().pending)}});
     if(!verified)throw std::runtime_error("paired equivalence failed");
 }
+// Compare numerical modes at identical positions. Never compare KV across
+// independently generated trajectories, or count repeated timings as labels.
+void RunCudaWideSuite(const CliConfig & c,const std::vector<WideExample> & examples,TelemetryEmitter & out,bool timed){
+    const auto host=ReadSystemMemory();
+    if(!host.mem_known||examples.empty())throw std::runtime_error("wide test setup");
+    const auto policy=c.Effective(c.ablation);
+    auto mem=std::make_shared<PhysicalMemoryLedger>(host.mem_available,host.mem_available,uint64_t(policy.mem_floor_mib)*MiB);
+    const auto charge=mem->Reserve("wide.comparison",PhysicalMemoryLedger::KVBytes(c.capacity)+384*MiB);
+    if(!charge)throw std::runtime_error("wide comparison memory");
+    struct Release{PhysicalMemoryLedger & mem;MemoryLease l;~Release(){mem.Release(l,true);}} release{*mem,*charge};
+    CudaOptions opts;opts.model=c.model;opts.capacity=c.capacity;opts.device=c.cuda_device;
+    opts.vram_floor_bytes=uint64_t(c.cuda_vram_floor_mib)*MiB;opts.policy=policy;opts.telemetry=&out;
+    auto pair=CudaDeviceFactory(opts,mem).CreatePair();
+    KvManager kv(c.capacity,4096,mem,64,ReferenceDomain::CUDA,{},true);
+    HtpOwner owner(std::move(pair.htp),kv);
+    struct Arm {unsigned width;JointProjection mode;};
+    std::vector<Arm> arms;
+    for(unsigned b:{0u,1u,2u,3u,4u,7u,8u,15u,16u,31u}){
+        arms.push_back({b,JointProjection::Grouped});
+        if(b>3)arms.push_back({b,JointProjection::Native});
+    }
+    auto run=[&](const WideExample & ex,Arm arm,bool ar,bool full=false){
+        Run v;
+        const auto n=unsigned(ex.inputs.size()),prefix=unsigned(ex.prefix.size());
+        if(!prefix||prefix>128||n<32||n>64||ex.targets.size()!=n||prefix+n>=c.capacity)
+            throw std::runtime_error("invalid wide input");
+        owner.Control([&](KvManager & store){store.RetainPrompt(ex.prefix,false);}).get();
+        R2Pipeline pipe(kv,owner,policy,full?LoopSchedule::Full:LoopSchedule::Wide,arm.width,arm.mode);
+        const auto start=MonotonicMs();
+        auto current=top(pipe.Prefill(ex.prefix));
+        v.prefill=MonotonicMs()-start;
+        const auto seq=kv.published_seq();
+        v.inputs.reserve(n);v.outputs.reserve(n);v.scores.reserve(n);v.gaps.reserve(n);
+        const auto begin=MonotonicMs();auto last=begin;
+        for(unsigned i=0;i<n;++i){
+            const auto token=ar?current:ex.inputs[i];
+            auto x=pipe.Advance(token);
+            if(x.logits.size()!=49152)throw std::runtime_error("wide logits shape");
+            current=top(x);
+            v.inputs.push_back(token);v.outputs.push_back(current);v.scores.push_back(std::move(x.logits));
+            const double now=MonotonicMs();v.gaps.emplace_back(now-last);last=now;
+        }
+        v.pending=pipe.pending();pipe.Drain();
+        const auto done=MonotonicMs();v.drain=done-last;v.wall=done-begin;v.timing=pipe.timing();
+        const auto s=kv.AcquireSnapshot();
+        const unsigned pairs=arm.width?(n-1)/arm.width:0;
+        if(s.length!=prefix+n||pipe.pending()||kv.Stats().pending||v.timing.paired!=pairs||
+           (arm.width&&v.timing.widths.at(arm.width)!=pairs)||v.timing.repair_tokens!=(full?0u:n)||
+           v.pending!=(full?0u:n-pairs*arm.width)||s.commit_seq!=seq+n+v.timing.repair_batches||
+           !std::all_of(s.exact_prefix.begin(),s.exact_prefix.end(),[&](auto end){return end==s.length;}))
+            throw std::runtime_error("wide queue, commit or frontier mismatch");
+        if(ar)return v;
+        v.kv.reserve(size_t(n)*kRounds*24*4096);
+        owner.Control([&](KvManager & store){
+            for(unsigned p=prefix;p<prefix+n;++p)for(unsigned q=1;q<=kRounds;++q){
+                const auto row=store.ReadSlice(p,q);v.kv.insert(v.kv.end(),row.begin(),row.end());
+            }
+        }).get();
+        v.probe=pipe.Probe(ex.targets.back());
+        if(kv.published_seq()!=s.commit_seq||kv.Stats().pending||v.probe.size()!=49152)
+            throw std::runtime_error("wide probe publication or shape");
+        return v;
+    };
+    auto exits=[](const std::vector<float> & scores){
+        double peak=-INFINITY,next=-INFINITY;
+        for(double x:scores){
+            if(x>peak){next=peak;peak=x;}else if(x>next)next=x;
+        }
+        double z=0,weighted=0;
+        for(double x:scores){const double p=std::exp(x-peak);z+=p;weighted+=p*(peak-x);}
+        return std::log(z)+weighted/z<=3.0&&peak-next>=0.15;
+    };
+    std::vector<AccuracyMetrics> totals(arms.size());
+    AccuracyMetrics depth;
+    for(const auto & ex:examples){
+        const auto full=run(ex,{0,JointProjection::Compact},false,true);
+        const auto shallow=run(ex,arms.front(),false);
+        const auto n=unsigned(ex.targets.size());
+        out.Emit("wide_history",MonotonicMs(),{{"id",ex.id},{"prefix",ids(ex.prefix)},{"inputs",ids(ex.inputs)},
+            {"targets",ids(ex.targets)},{"r2_top1",ids(shallow.outputs)},{"r4_top1",ids(full.outputs)}});
+        for(unsigned i=0;i<n;++i)depth.Add(full.scores[i],shallow.scores[i],ex.targets[i]);
+        for(size_t j=0;j<arms.size();++j){
+            const auto arm=arms[j];
+            Run candidate;if(j)candidate=run(ex,arm,false);
+            const auto & v=j?candidate:shallow;
+            if(v.inputs!=full.inputs||v.inputs!=shallow.inputs)throw std::runtime_error("wide history diverged");
+            Difference words,probe,logits;
+            words.Add(full.kv,v.kv);probe.Add(full.probe,v.probe);
+            AccuracyMetrics local;
+            Json::Array changes,flips;
+            for(unsigned i=0;i<n;++i){
+                logits.Add(shallow.scores[i],v.scores[i]);
+                local.Add(shallow.scores[i],v.scores[i],ex.targets[i]);
+                totals[j].Add(shallow.scores[i],v.scores[i],ex.targets[i]);
+                if(v.outputs[i]!=shallow.outputs[i])changes.emplace_back(int(i));
+                if(exits(shallow.scores[i])!=exits(v.scores[i]))flips.emplace_back(int(i));
+            }
+            const bool identical=!words.changed&&!probe.changed&&!logits.changed;
+            out.Emit("wide_check",MonotonicMs(),{{"id",ex.id},{"projection",JointName(arm.mode)},{"rows",int(arm.width)},
+                {"pairs",int(v.timing.paired)},{"pending",int(v.pending)},{"kv_fp16",words.Summary()},
+                {"probe_fp32",probe.Summary()},{"probe_top1_equal",std::max_element(v.probe.begin(),v.probe.end())-v.probe.begin()==
+                    std::max_element(full.probe.begin(),full.probe.end())-full.probe.begin()},
+                {"r2_logits",logits.Summary()},{"scores",local.Summary()},{"top1",ids(v.outputs)},
+                {"top1_changes",std::move(changes)},{"guard_changes",std::move(flips)},{"bitwise_equal",identical}});
+            if(!identical&&arm.mode!=JointProjection::Native)
+                throw std::runtime_error("grouped projection drift");
+        }
+    }
+    for(size_t j=0;j<arms.size();++j)
+        out.Emit("wide_scores",MonotonicMs(),{{"projection",JointName(arms[j].mode)},{"rows",int(arms[j].width)},
+            {"vs_r2",totals[j].Summary()}});
+    out.Emit("wide_depth",MonotonicMs(),{{"r2_vs_r4",depth.Summary()},{"examples",int(examples.size())},
+        {"guard_max_entropy",3.0},{"guard_min_margin",0.15},{"task_accuracy_claimed",false}});
+    if(timed){
+        for(unsigned t=0;t<=kWideTrials;++t)for(size_t j=0;j<arms.size();++j){
+            const auto arm=arms[(j+5*t)%arms.size()];
+            auto v=run(examples.front(),arm,true);
+            out.Emit("wide_trial",MonotonicMs(),{{"projection",JointName(arm.mode)},{"rows",int(arm.width)},
+                {"trial",int(t)},{"order",int(j)},{"warmup",!t},{"inputs",ids(v.inputs)},{"outputs",ids(v.outputs)},
+                {"pairs",int(v.timing.paired)},{"pending",int(v.pending)},{"repaired",int(v.timing.repair_tokens)},
+                {"wall_ms",v.wall},{"drain_ms",v.drain},{"prefill_ms",v.prefill},{"gaps_ms",std::move(v.gaps)},
+                {"graph_ms",v.timing.graph_ms},{"readback_ms",v.timing.readback_ms}});
+        }
+    }
+}
+
 // End-to-end greedy runtime control. Include the projection, consumer,
 // ledger, commits, telemetry and actual Strict catch-up in wall time.
 // An untimed forced R4 replay follows precisely the R2 output trajectory.

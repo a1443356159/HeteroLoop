@@ -1,0 +1,7 @@
+{
+  "answer_style": "free",
+  "turns": [
+    {"user": "There are 8 blue boxes and 4 red boxes on each of 5 shelves. Use add to find the number of boxes on one shelf, then mul for all shelves. Explain the two calculations in complete sentences and finish with the total.", "min_calls": 2, "max_calls": 2},
+    {"user": "Now add 9 more boxes to the previous total. Use add once and give the new total.", "min_calls": 1, "max_calls": 1}
+  ]
+}

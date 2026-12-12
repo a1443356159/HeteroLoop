@@ -33,6 +33,7 @@ struct AdmissionContext {
     double rho_htp=1;
     std::optional<KvRecoveryBudget> allowance;
     bool joint_cuda=false; // primary AR graph with an independent causal R3/4 span
+    JointProjection joint_projection=JointProjection::Compact;
 };
 struct ChunkContext {
     AdmissionContext resources;

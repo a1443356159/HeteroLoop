@@ -380,6 +380,22 @@ void check_recovery_contract(HeteroLoopRuntime & rt,int32_t token,const std::str
     if(inspect(window,3,2)<=old)throw std::runtime_error("later target was not rebuilt");
 }
 void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter & out) {
+#ifdef HETEROLOOP_CUDA_CLI
+    if(c.accuracy_kind=="joint_projection"){
+        std::vector<WideExample> examples;
+        for(const auto & row:LoadAccuracyDataset(c.dataset_file,c.max_examples)){
+            auto prefix=tokenize_text(c,row.prompt);
+            auto targets=tokenize_text(c,row.completion,false);
+            if(prefix.size()<2||prefix.size()>129||targets.size()<32)
+                throw std::invalid_argument("joint_projection needs 2..129 prompt tokens and >=32 targets: "+row.id);
+            targets.resize(std::min<size_t>(64,targets.size()));
+            std::vector<int32_t> inputs{prefix.back()};prefix.pop_back();
+            inputs.insert(inputs.end(),targets.begin(),targets.end()-1);
+            examples.push_back({row.id,std::move(prefix),std::move(inputs),std::move(targets)});
+        }
+        RunCudaWideSuite(c,examples,out,false);return;
+    }
+#endif
     if(c.accuracy_kind=="kv_invalidation"){
         const auto policy=c.Effective(c.ablation);
         const auto dataset=LoadAccuracyDataset(c.dataset_file,c.max_examples);

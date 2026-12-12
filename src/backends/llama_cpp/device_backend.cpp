@@ -58,6 +58,8 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         q.partial_projection=r.preview_r3&&r.snapshot.reference_domain==ReferenceDomain::CUDA;
         if(previous){
             q.pair_previous_r2=true;q.previous_position=previous->request.begin;
+            q.wide_joint=previous->request.joint_projection!=JointProjection::Compact;
+            q.native_joint=previous->request.joint_projection==JointProjection::Native;
             q.previous_count=previous->request.end-previous->request.begin;q.hidden=previous->request.hidden;
         }
         std::shared_ptr<uint16_t> storage;

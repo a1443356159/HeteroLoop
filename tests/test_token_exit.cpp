@@ -716,6 +716,42 @@ void lookahead(){
     k[0]=std::numeric_limits<float>::quiet_NaN();predictor.Observe(a,1,1,2,q,k);
     CHECK(!predictor.Predict(a,s));
 }
+void wide_joint(){
+    auto cfg=consumer_policy("lookahead_multi");
+    cfg.lookahead->max_paired_rows=31;
+    Throws([&]{cfg.Validate();});
+    for(auto mode:{JointProjection::Grouped,JointProjection::Native}){
+        cfg.lookahead->projection=mode;cfg.Validate();
+        const auto parsed=KvConsumerPolicy::Parse(cfg.ToJson());
+        CHECK(parsed.lookahead->max_paired_rows==31&&parsed.lookahead->projection==mode);
+        auto bad=cfg;bad.lookahead->max_paired_rows=32;Throws([&]{bad.Validate();});
+        GraphRequest r;r.snapshot.reference_domain=ReferenceDomain::CUDA;
+        r.end=31;r.r_begin=2;r.recovery=r.skip_tok_embd=r.skip_lm_head=true;
+        r.joint_projection=mode;r.hidden.resize(31*2048);
+        validate_graph(r,false,true);
+        Throws([&]{validate_graph(r);});Throws([&]{validate_graph(r,true,true);});
+        r.snapshot.reference_domain=ReferenceDomain::HEXAGON;Throws([&]{validate_graph(r,false,true);});
+        r.snapshot.reference_domain=ReferenceDomain::CUDA;r.end=32;r.hidden.resize(32*2048);
+        Throws([&]{validate_graph(r,false,true);});
+        Coordinator planner(profile(),PolicyConfig{},true);
+        AdmissionContext ctx;ctx.strict=ctx.joint_cuda=true;ctx.secondary_available=false;
+        ctx.joint_projection=mode;ctx.resumable_tokens=31;
+        RecoveryJob job;job.end=31;job.current_depth=2;job.target_depth=4;
+        CHECK(planner.PlanRecovery(job,ctx).batch==31);
+        ctx.allowance=KvRecoveryBudget{15,2000};CHECK(planner.PlanRecovery(job,ctx).batch==7);
+        ctx.qos=QoS::YELLOW;CHECK(planner.PlanRecovery(job,ctx).batch==1);
+        ctx.probe_known=true;CHECK(planner.PlanRecovery(job,ctx).batch==2);
+        ctx.qos=QoS::RED;CHECK(planner.PlanRecovery(job,ctx).action==Affinity::DEFER_HOLD);
+        ctx.qos=QoS::GREEN;ctx.headroom_bytes=1;
+        CHECK(planner.PlanRecovery(job,ctx).action==Affinity::DEFER_HOLD);
+    }
+    std::vector<std::string> args={"cli","--mode","agent","--experiment","custom","--model","m","--prompt-file","p",
+        "--joint-rows","16","--consumer-config",std::string(HL_SOURCE_DIR)+"/experiments/consumer/lookahead_two.json","--joint-projection","native"};
+    auto p=ParseCli(args,CliTarget::Cuda);CHECK(p.consumer->lookahead->max_paired_rows==16);
+    CHECK(p.consumer->lookahead->projection==JointProjection::Native);
+    Throws([&]{ParseCli(args,CliTarget::Android);});
+    args.back()="unknown";Throws([&]{ParseCli(args,CliTarget::Cuda);});
+}
 void lookahead_edge(){
     for(int option=0;option<4;++option){
         auto cfg=causal_config();cfg.consumer=consumer_policy("lookahead");
@@ -915,6 +951,7 @@ int main(int argc,char ** argv){try{if(argc!=2)throw std::invalid_argument("test
     else if(s=="consumer_config")consumer_config();
     else if(s=="lookahead")lookahead();
     else if(s=="lookahead_edge")lookahead_edge();
+    else if(s=="wide_joint")wide_joint();
     else if(s=="bounded_priority")bounded_priority();
     else if(s=="guarded_chunks")guarded_chunks();else if(s=="stage_recovery")stage_recovery();
     else if(s=="reader_priority")reader_priority();

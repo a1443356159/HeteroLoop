@@ -19,6 +19,7 @@ struct LookaheadPolicy {
     unsigned window=16,min_observations=2;
     double min_score=0.05;
     unsigned max_paired_rows=1;
+    JointProjection projection=JointProjection::Compact;
 };
 struct KvConsumerPolicy {
     KvDependencies dependencies;
