@@ -13,6 +13,6 @@ public:
 };
 struct PolicyGuard {
     static bool AllowOpenCL(unsigned length, unsigned bits) { return !(bits==4 && length>=2048); }
-    static bool AllowBatch(unsigned batch, QoS qos, bool idle, bool experimental_b8);
+    static bool AllowBatch(unsigned batch, QoS qos, bool idle, bool experimental_b8,bool probe_known=false);
 };
 } // namespace heteroloop

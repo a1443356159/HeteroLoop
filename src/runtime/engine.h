@@ -3,6 +3,7 @@
 #include "runtime/session.h"
 #include "scheduler/coordinator.h"
 #include "scheduler/kv_recovery_planner.h"
+#include <chrono>
 #include <optional>
 #include "telemetry/emitter.h"
 
@@ -78,6 +79,7 @@ private:
     void CheckCoordinator() const;
     static RuntimeConfig Normalize(RuntimeConfig);
     void PollCompletion(bool wait=false);
+    void FinishRecoveryGate();
     void ReconcileDebt();
     void TrimCheckpoints(bool all);
     bool Repair(unsigned position,unsigned target);
@@ -111,12 +113,13 @@ private:
         double inflation;
     };
     std::optional<RecoveryGate> gate_;
+    std::optional<std::chrono::steady_clock::time_point> pressure_since_;
     std::optional<Features> latest_features_;
     uint64_t features_epoch_=0;
     std::string session_id_="default";
     bool device_admission_open_=true;
     bool cancelled_=false,last_idle_=false,read_demand_=false,read_calibrated_=false,future_deep_=false;
-    double now_=0,next_gpu_ms_=0,rho_htp_=1;
+    double now_=0,next_gpu_ms_=0,next_optional_ms_=0,rho_htp_=1;
     uint64_t next_job_=1000;
 };
 } // namespace heteroloop

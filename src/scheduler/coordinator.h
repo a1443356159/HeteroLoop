@@ -27,7 +27,7 @@ struct AdmissionContext {
     std::optional<unsigned> resumable_tokens; // otherwise estimate from job metadata
     uint64_t headroom_bytes=std::numeric_limits<uint64_t>::max();
     unsigned words_per_layer=4096;
-    bool capture_snapshot=false,secondary_available=true;
+    bool capture_snapshot=false,secondary_available=true,probe_known=false;
     double rho_htp=1;
 };
 class Coordinator {

@@ -15,8 +15,10 @@ bool AsymmetricTransport::PublishVisible(StagedResult & r,const std::function<bo
     if(!fence()) { r.staging_visible=false; r.status=BackendStatus::SYNC_FAIL; return false; }
     std::atomic_thread_fence(std::memory_order_release); r.staging_visible=true; return true;
 }
-bool PolicyGuard::AllowBatch(unsigned b,QoS q,bool idle,bool b8) {
+bool PolicyGuard::AllowBatch(unsigned b,QoS q,bool idle,bool b8,bool known) {
     if(q>=QoS::RED) return false;
+    // No workload-specific YELLOW B4 qualification is installed.
+    if(q==QoS::YELLOW)return b==1||(known&&b==2);
     if(b==8) return q==QoS::GREEN && idle && b8;
     return b==1 || b==2 || b==4;
 }

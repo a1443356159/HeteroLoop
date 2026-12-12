@@ -59,7 +59,7 @@ ReplaySummary RunReplay(const Profile & profile,const std::string & trace,unsign
         if(native){staged=htp.Submit(r).get();status=htp.Commit(staged).get();++sum.htp_batches;}
         else {
             auto lease=pool.Reserve(r.snapshot.prefix_epoch);if(!lease)throw std::runtime_error("replay hidden capacity");
-            pool.Write(*lease,r.hidden);gpu.SetQoS(QoS::GREEN,load=="Idle");
+            pool.Write(*lease,r.hidden);gpu.SetQoS(coordinator.qos.tier(),load=="Idle",coordinator.qos.evidence_known());
             auto result=gpu.Submit(r,*lease).get();staged=std::move(result.staged);status=result.commit;++sum.gpu_batches;
             gpu_rounds+=batch*(4-r.r_begin);
         }
@@ -84,6 +84,7 @@ ReplaySummary RunReplay(const Profile & profile,const std::string & trace,unsign
         const auto q=pressure(length-1);
         if(now<next_gpu||!coordinator.EpochDue(now,policy.timing_policy=="immediate"))return;
         AdmissionContext ctx;ctx.qos=q;ctx.htp_busy=true;ctx.idle=load=="Idle";ctx.context_length=length;
+        ctx.probe_known=coordinator.qos.evidence_known();
         ctx.allow_b8=policy.allow_b8;ctx.deep_demand=policy.timing_policy!="demand_aware"||deep;ctx.now_ms=now;
         const auto plan=coordinator.PlanRecovery(*job,ctx);
         event("admission",{{"action",int(plan.action)},{"batch",int(plan.batch)}});
@@ -114,7 +115,7 @@ ReplaySummary RunReplay(const Profile & profile,const std::string & trace,unsign
     }
     if(deep) {
         const double window=override_window>=0?override_window:(trace=="B"?400:0);
-        const double tool_return=now+window;unsigned in_flight=count;double overlap=0;
+        const double tool_return=now+window,predicted_return=now+1000;unsigned in_flight=count;double overlap=0;
         event("tool_start",{{"predicted_window_ms",1000},{"actual_window_ms",window}});
         const bool prefill=policy.timing_policy=="demand_aware"&&flags.demand_admission;
         if(prefill&&!flags.htp_full) {
@@ -122,8 +123,17 @@ ReplaySummary RunReplay(const Profile & profile,const std::string & trace,unsign
             for(unsigned p=0;p<count;++p) {
                 if(strict_slot(kv.AcquireSnapshot().slots[p][3]))continue;
                 if(now>=tool_return)break;
-                const unsigned rounds=strict_slot(kv.AcquireSnapshot().slots[p][depths[p]-1])?4-depths[p]:4;
-                const double cost=profile.HtpRound(count)*rounds;
+                const auto snap=kv.AcquireSnapshot();
+                const auto & boundary=snap.slots[p][depths[p]-1];
+                const bool resume=strict_slot(boundary)&&boundaries[p].version==boundary.version&&boundaries[p].prefix_epoch==snap.prefix_epoch;
+                RecoveryJob job;job.begin=p;job.end=p+1;job.current_depth=depths[p];job.target_depth=kRounds;
+                AdmissionContext ctx;ctx.qos=pressure(count-1);ctx.strict=true;ctx.tool_wait=true;ctx.context_length=count;
+                ctx.probe_known=coordinator.qos.evidence_known();ctx.resumable_tokens=resume?1u:0u;
+                ctx.need=RecoveryNeed::ToolDeadline;ctx.remaining_window_ms=std::max(0.0,predicted_return-now);
+                const auto plan=coordinator.PlanRecovery(job,ctx);
+                event("admission",{{"action",int(plan.action)},{"batch",int(plan.batch)},{"reason",plan.reason}});
+                if(plan.action!=Affinity::HTP_REPAIR)break;
+                const double cost=plan.predicted_ms;
                 // Actual return belongs to the simulator, never to the causal router.
                 if(now+cost>tool_return){in_flight=p;overlap=tool_return-now;break;}
                 repair(p,true,1);

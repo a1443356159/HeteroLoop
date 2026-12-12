@@ -19,7 +19,9 @@ public:
     QoS Update(const ResourceSample &);
     QoS tier() const {return tier_;}
     const char * reason() const {return reason_;}
+    bool evidence_known() const {return evidence_known_;}
 private:
+    bool evidence_known_=false;
     const char * reason_="initial";
     PolicyConfig policy_;
     QoS tier_=QoS::GREEN;double recovery_since_=-1,last_time_=-1;QoS candidate_=QoS::GREEN;

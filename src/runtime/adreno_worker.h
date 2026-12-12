@@ -15,7 +15,7 @@ public:
     std::future<GpuCompletion> Submit(GraphRequest,std::vector<HiddenLease>);
     // The coordinator retains ownership. A concurrent Release fences the slot.
     std::future<GpuCompletion> SubmitBorrowed(GraphRequest,std::vector<HiddenLease>,std::shared_ptr<const std::atomic_bool> revoked={});
-    void SetQoS(QoS,bool idle=false);
+    void SetQoS(QoS,bool idle=false,bool probe_known=false);
     void Cancel(uint64_t job_id);
     uint64_t staged_seq() const {return staged_seq_.load(std::memory_order_acquire);}
     bool circuit_open() const {return failures_.load(std::memory_order_acquire)>=2;}
@@ -36,7 +36,7 @@ private:
     std::mutex mutex_;std::condition_variable cv_;
     std::deque<Work> queue_;std::set<uint64_t> cancelled_;
     std::optional<uint64_t> active_;
-    QoS qos_=QoS::GREEN;bool idle_=true,stopping_=false,release_pending_=false;
+    QoS qos_=QoS::GREEN;bool idle_=false,probe_known_=false,stopping_=false,release_pending_=false;
     std::atomic<uint64_t> staged_seq_{0};
     std::atomic<unsigned> failures_{0};
     std::promise<void> startup_;

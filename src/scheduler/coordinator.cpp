@@ -46,6 +46,7 @@ Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext
     const bool has_b8_profile=profile_.GetProfile(b8_key).has_value();
     for(unsigned b:{1u,2u,4u,8u}) {
         if(b>j.end-j.begin||(native_only&&b!=1))continue;
+        if(c.qos==QoS::YELLOW&&!PolicyGuard::AllowBatch(b,c.qos,false,false,c.probe_known))continue;
         const bool resume=j.current_depth&&(!c.resumable_tokens||b<=*c.resumable_tokens);
         const unsigned rounds=j.target_depth-(resume?j.current_depth:0);
         // Mirror KvManager::PrepareLocked's read set, including resume stamps.
@@ -61,7 +62,7 @@ Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext
                 if(native_only||!c.secondary_available)continue;
                 // Legacy callers explicitly admitting B8 keep their contract.
                 const unsigned cap=legacy_batch_override_&&c.allow_b8&&policy_.max_gpu_batch==4?8:policy_.max_gpu_batch;
-                if(b>cap||!PolicyGuard::AllowBatch(b,c.qos,c.idle,c.allow_b8||policy_.allow_b8))continue;
+                if(b>cap||!PolicyGuard::AllowBatch(b,c.qos,c.idle,c.allow_b8||policy_.allow_b8,c.probe_known))continue;
                 if(b==8&&!has_b8_profile)continue;
             } else if(b>4) {
                 continue;

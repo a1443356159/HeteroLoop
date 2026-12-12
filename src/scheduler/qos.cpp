@@ -9,6 +9,9 @@ QoS QoSMonitor::Update(const ResourceSample & s) {
     const bool tail_required=policy_.scroll_p99_red_ms||policy_.webgl_p99_red_ms||policy_.jank_red_ratio;
     const bool tail=s.tail_known&&(s.frame_count||!s.foreground_active)&&std::isfinite(s.scroll_p99_ms)&&s.scroll_p99_ms>=s.scroll_p95_ms&&
         std::isfinite(s.webgl_p99_ms)&&s.webgl_p99_ms>=s.webgl_p95_ms&&std::isfinite(s.jank_ratio)&&s.jank_ratio>=0&&s.jank_ratio<=1;
+    evidence_known_=s.probe_known&&std::isfinite(s.rho_htp)&&s.rho_htp>0&&
+        std::isfinite(s.scroll_p95_ms)&&s.scroll_p95_ms>=0&&std::isfinite(s.webgl_p95_ms)&&s.webgl_p95_ms>=0&&
+        (!tail_required||tail);
     const auto select=[&](QoS q,const char * reason){desired=q;reason_=reason;};
     if(s.low_memory||s.mem_available<uint64_t(policy_.mem_floor_mib)*MiB)select(QoS::URGENT,"memory_stop");
     else if(s.thermal>=policy_.thermal_urgent_level)select(QoS::URGENT,"thermal_stop");
@@ -18,8 +21,7 @@ QoS QoSMonitor::Update(const ResourceSample & s) {
     else if(tail&&policy_.jank_red_ratio&&s.jank_ratio>=policy_.jank_red_ratio)select(QoS::RED,"frame_jank");
     else if(s.rho_htp>=policy_.rho_htp_red)select(QoS::RED,"htp_inflation");
     else if(policy_.thermal_red_limit&&s.thermal>=policy_.thermal_red_limit)select(QoS::RED,"thermal_red");
-    else if(!s.probe_known||!std::isfinite(s.rho_htp)||s.rho_htp<=0||!std::isfinite(s.scroll_p95_ms)||s.scroll_p95_ms<0||
-            !std::isfinite(s.webgl_p95_ms)||s.webgl_p95_ms<0||(tail_required&&!tail))select(QoS::YELLOW,"unknown_evidence");
+    else if(!evidence_known_)select(QoS::YELLOW,"unknown_evidence");
     else if(s.foreground_active)select(QoS::YELLOW,"foreground_active");
     else if(s.thermal>=policy_.thermal_yellow_level)select(QoS::YELLOW,"thermal_yellow");
     else if(s.rho_htp>=policy_.rho_htp_yellow)select(QoS::YELLOW,"htp_inflation");

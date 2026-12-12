@@ -344,11 +344,14 @@ void HeteroLoopRuntime::TrimCheckpoints(bool all){
 }
 void HeteroLoopRuntime::ObserveResources(const ResourceSample & sample) {
     CheckCoordinator();
+    const auto detected=std::chrono::steady_clock::now();
+    const auto previous=coordinator_.qos.tier();
     const auto tier=coordinator_.qos.Update(sample);
     memory_->ObserveMemAvailable(sample.mem_available);
-    last_idle_=tier==QoS::GREEN&&!sample.foreground_active&&sample.probe_known;
+    const bool known=coordinator_.qos.evidence_known();
+    last_idle_=tier==QoS::GREEN&&!sample.foreground_active&&known;
     rho_htp_=sample.rho_htp;
-    gpu_->SetQoS(tier,last_idle_);
+    gpu_->SetQoS(tier,last_idle_,known);
     if(gate_){
         const auto & g=*gate_;
         const auto & p=config_.policy;
@@ -357,11 +360,18 @@ void HeteroLoopRuntime::ObserveResources(const ResourceSample & sample) {
         const bool over=tier==QoS::YELLOW&&p.resource_admission&&!g.blocked_read&&
             ((p.yellow_max_batch_ms&&cost>p.yellow_max_batch_ms)||
              (p.yellow_max_kv_mib&&g.plan.kv_bytes>p.yellow_max_kv_mib*MiB));
-        const bool revoke=over||memory_->urgent()||tier==QoS::URGENT||(tier==QoS::RED&&(secondary||!g.blocked_read))||
+        const bool oversized=tier==QoS::YELLOW&&!PolicyGuard::AllowBatch(g.plan.batch,tier,false,false,known);
+        const bool revoke=oversized||over||memory_->urgent()||tier==QoS::URGENT||(tier==QoS::RED&&(secondary||!g.blocked_read))||
             (g.plan.batch==8&&!last_idle_);
         if(revoke&&!g.revoked->exchange(true)&&config_.telemetry)
             config_.telemetry->Emit("recovery_revoke",sample.now_ms,{{"lane",secondary?"secondary":"primary"},
                 {"qos",int(tier)},{"qos_reason",qos_reason()},{"over_yellow_limit",over}});
+    }
+    if(config_.telemetry&&tier>=QoS::RED&&tier>previous){
+        const double stop=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-detected).count();
+        if(gate_&&!pressure_since_)pressure_since_=detected;
+        config_.telemetry->Emit("pressure_stop",sample.now_ms,{{"qos",int(tier)},{"stop_dispatch_ms",stop},
+            {"pending_batch",bool(gate_)},{"qos_reason",qos_reason()}});
     }
     // Workspace leases stay charged until the device fence is observed, including URGENT/cancel.
     if(tier==QoS::URGENT&&pending_)gpu_->Cancel(SecondaryId(pending_->job));
@@ -396,6 +406,17 @@ RecoveryWork HeteroLoopRuntime::FinishMeasurements(){
         {"total_rounds",double(w.foreground+w.catchup+w.background_primary+w.background_secondary)}});
     return w;
 }
+void HeteroLoopRuntime::FinishRecoveryGate(){
+    if(!gate_)return;
+    if(coordinator_.qos.tier()==QoS::YELLOW&&!coordinator_.qos.evidence_known())
+        next_optional_ms_=now_+config_.policy.yellow_batch_gap_ms;
+    if(pressure_since_&&config_.telemetry){
+        const auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-*pressure_since_).count();
+        config_.telemetry->Emit("pressure_drained",now_,{{"drain_observed_ms",ms},
+            {"lane",gate_->plan.action==Affinity::GPU_BACKFILL?"secondary":"primary"}});
+    }
+    pressure_since_.reset();gate_.reset();
+}
 void HeteroLoopRuntime::PollCompletion(bool wait) {
     if(htp_pending_) {
         auto & h=*htp_pending_;
@@ -428,7 +449,7 @@ void HeteroLoopRuntime::PollCompletion(bool wait) {
                 coordinator_.debt.Advance(h.job,h.end,exact);
                 for(unsigned p=h.begin;p<h.end;++p){auto i=checkpoints_.find(p);if(i!=checkpoints_.end()){pool_->Release(i->second.lease);checkpoints_.erase(i);}}
             }else coordinator_.debt.Transition(h.job,cancelled_?DebtState::CANCELLED_REUSED:DebtState::READY_COALESCED);
-            memory_->Release(h.memory,true);htp_pending_.reset();gate_.reset();
+            memory_->Release(h.memory,true);htp_pending_.reset();FinishRecoveryGate();
         }
     }
     if(!pending_)return;
@@ -454,7 +475,7 @@ void HeteroLoopRuntime::PollCompletion(bool wait) {
         }
         else coordinator_.debt.Transition(id,cancelled_?DebtState::CANCELLED_REUSED:DebtState::READY_COALESCED);
     }
-    memory_->Release(pending_->memory,true);pending_.reset();gate_.reset();
+    memory_->Release(pending_->memory,true);pending_.reset();FinishRecoveryGate();
 }
 void HeteroLoopRuntime::Tick(double now,bool event) {
     CheckCoordinator();now_=now;PollCompletion();ReconcileDebt();if(cancelled_||pending_||htp_pending_||!device_admission_open_||coordinator_.qos.tier()==QoS::URGENT||!coordinator_.EpochDue(now,event))return;
@@ -515,6 +536,8 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
     }
     ctx.resumable_tokens=resumable;
     ctx.capture_snapshot=config_.capture_device_snapshots;
+    ctx.probe_known=coordinator_.qos.evidence_known();
+    if(!ctx.probe_known&&ctx.qos==QoS::YELLOW&&!read_demand_&&now<next_optional_ms_)return;
     ctx.headroom_bytes=memory_->headroom();
     ctx.words_per_layer=config_.words_per_layer;
     ctx.secondary_available=now>=next_gpu_ms_&&!gpu_->circuit_open();
@@ -524,6 +547,7 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
     if(config_.telemetry)config_.telemetry->Emit("recovery_admission",now_,{
         {"begin",int(job->begin)},{"span_end",int(job->end)},{"target_depth",int(job->target_depth)},
         {"action",int(plan.action)},{"reason",plan.reason},{"resource_qos",int(ctx.qos)},{"qos_reason",qos_reason()},
+        {"evidence_known",ctx.probe_known},
         {"blocked_read",ctx.need==RecoveryNeed::BlockedRead},{"remaining_window_ms",ctx.remaining_window_ms},
         {"batch",plan.staging_bytes?int(plan.batch):0},{"predicted_ms",plan.predicted_ms},{"utility",plan.utility},
         {"headroom_bytes",double(ctx.headroom_bytes)},{"kv_bytes",double(plan.kv_bytes)},

@@ -18,7 +18,7 @@ Profile profile(){return Profile::Load(std::string(HL_SOURCE_DIR)+"/profiles/plk
 void candidates(){
     PolicyConfig p;p.affinity_mode="gpu_only";p.yellow_gpu_penalty=0;
     RecoveryJob j;j.begin=1;j.end=5;j.current_depth=2;j.target_depth=4;j.expected_gain=100;
-    AdmissionContext c;c.qos=QoS::YELLOW;c.capture_snapshot=true;
+    AdmissionContext c;c.qos=QoS::GREEN;c.capture_snapshot=true;
     const uint64_t slice=4096*24*2;
     auto plan=[&]{return Coordinator(profile(),p,true).PlanRecovery(j,c);};
     CHECK(plan().batch==4);
@@ -26,12 +26,15 @@ void candidates(){
     auto a=plan();CHECK(a.batch==2&&a.memory_rejections==1&&a.snapshot_bytes==6*slice&&a.staging_bytes==4*slice);
     c.headroom_bytes=7*slice-1;
     CHECK(plan().action==Affinity::DEFER_HOLD&&plan().memory_rejections==3);
-    c.headroom_bytes=1024*MiB;p.yellow_max_kv_mib=2;
-    CHECK(plan().batch==2&&plan().traffic_rejections==1);
+    c.headroom_bytes=1024*MiB;c.qos=QoS::YELLOW;
+    CHECK(plan().batch==1);
+    c.probe_known=true;CHECK(plan().batch==2);
+    p.yellow_max_kv_mib=1.5;
+    CHECK(plan().batch==1&&plan().traffic_rejections==1);
     p.yellow_max_kv_mib=0;p.yellow_max_batch_ms=45;
-    CHECK(plan().batch==1&&plan().occupancy_rejections==2);
+    CHECK(plan().batch==1&&plan().occupancy_rejections==1);
     c.resumable_tokens=0;
-    CHECK(plan().action==Affinity::DEFER_HOLD&&plan().occupancy_rejections==3);
+    CHECK(plan().action==Affinity::DEFER_HOLD&&plan().occupancy_rejections==2);
     c.need=RecoveryNeed::BlockedRead;
     CHECK(plan().action==Affinity::GPU_BACKFILL);
     c.secondary_available=false;CHECK(plan().action==Affinity::HTP_REPAIR&&plan().batch==1);
@@ -185,6 +188,7 @@ void revocation(){
     // After the hold clears the old optional graph must never start.
     for(const bool secondary:{false,true})for(const bool red:{false,true}){
         RuntimeConfig c;c.capacity=32;c.hidden_pool_bytes=8192;
+        std::ostringstream events;TelemetryEmitter telemetry(events);c.telemetry=&telemetry;
         c.policy.fixed_output_depth=2;c.policy.timing_policy="on_demand";
         c.policy.affinity_mode=secondary?"gpu_only":"htp_only";
         c.policy.yellow_max_batch_ms=1;c.policy.cooldown_red_ms=c.policy.cooldown_yellow_ms=0;
@@ -214,6 +218,10 @@ void revocation(){
         if(red)busy.scroll_p95_ms=50;
         rt.ObserveResources(busy);release.set_value();
         const auto work=rt.FinishMeasurements();
+        if(red){
+            CHECK(events.str().find("stop_dispatch_ms")!=std::string::npos);
+            CHECK(events.str().find("drain_observed_ms")!=std::string::npos);
+        }
         CHECK(work.background_primary==0&&work.background_secondary==0);
         CHECK(hp->order.size()==1&&gp->order.empty()&&rt.reserved_bytes()==initial);
         CHECK(rt.pending_debt()==2&&rt.checkpoint_count()==1);
@@ -221,12 +229,30 @@ void revocation(){
         CHECK(rt.snapshot().exact_prefix[3]==1&&rt.pending_debt()==0&&rt.checkpoint_count()==0);
     }
 }
+void unknown(){
+    for(bool secondary:{false,true}){
+        RuntimeConfig c;c.capacity=32;c.policy.fixed_output_depth=2;c.policy.timing_policy="on_demand";
+        c.policy.affinity_mode=secondary?"gpu_only":"htp_only";
+        auto primary=std::make_unique<MockBackend>(profile(),false,std::make_shared<MockProbe>(),4,ReferenceDomain::CUDA,true);
+        auto background=std::make_unique<MockBackend>(profile(),true,std::make_shared<MockProbe>(),4,ReferenceDomain::CUDA,true);
+        HeteroLoopRuntime rt(profile(),std::move(primary),std::move(background),c);
+        rt.SubmitAgentEvent({"r","",1,1,0,AgentStage::TOOL_CALL,AgentEventKind::StartRequest});
+        for(int token:{11,12,13,14})CHECK(rt.AdvanceStep(token,{}).status==StepStatus::Produced);
+        ResourceSample s;s.now_ms=1;s.probe_known=false;rt.ObserveResources(s);
+        CHECK(rt.QueueTargets({{3,4}},1));rt.FinishMeasurements();
+        CHECK(rt.qos()==QoS::YELLOW&&rt.snapshot().exact_prefix[3]==1);
+        rt.Tick(2,true);rt.FinishMeasurements();CHECK(rt.snapshot().exact_prefix[3]==1);
+        rt.Tick(1+c.policy.yellow_batch_gap_ms,true);rt.FinishMeasurements();
+        CHECK(rt.snapshot().exact_prefix[3]==2);
+    }
+}
 }
 int main(int argc,char ** argv){
     try{
         if(argc!=2)throw std::invalid_argument("test name");
         const std::map<std::string,void(*)()> tests={{"candidates",candidates},{"memory",memory},{"tail",tail},
-            {"publisher",publisher},{"inflation",inflation},{"feedback",feedback},{"runtime",runtime},{"revocation",revocation},{"coverage",coverage}};
+            {"publisher",publisher},{"inflation",inflation},{"feedback",feedback},{"runtime",runtime},{"revocation",revocation},
+            {"coverage",coverage},{"unknown",unknown}};
         tests.at(argv[1])();return 0;
     }catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}
 }

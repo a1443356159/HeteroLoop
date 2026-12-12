@@ -270,7 +270,9 @@ void engine_test(){
     CHECK(runtime.reserved_bytes()>0);
 }
 void length_batch_test(){
-    CHECK(PolicyGuard::AllowBatch(4,QoS::YELLOW,false,false));
+    CHECK(!PolicyGuard::AllowBatch(4,QoS::YELLOW,false,false,true));
+    CHECK(PolicyGuard::AllowBatch(2,QoS::YELLOW,false,false,true));
+    CHECK(!PolicyGuard::AllowBatch(2,QoS::YELLOW,false,false));
     CHECK(!PolicyGuard::AllowBatch(4,QoS::RED,true,false));
     CHECK(PolicyGuard::AllowBatch(8,QoS::GREEN,true,true));
     CHECK(!PolicyGuard::AllowBatch(8,QoS::YELLOW,true,true));
@@ -284,7 +286,7 @@ void length_batch_test(){
     CHECK(p_short.utility!=p_long.utility);
     AdmissionContext y_ctx=s_ctx;y_ctx.qos=QoS::YELLOW;y_ctx.idle=false;y_ctx.allow_b8=true;
     const auto p_yellow=c.PlanRecovery(j,y_ctx);
-    CHECK(p_yellow.batch<=4);
+    CHECK(p_yellow.batch==1);
     AdmissionContext b8_ctx=s_ctx;b8_ctx.qos=QoS::GREEN;b8_ctx.idle=true;b8_ctx.allow_b8=true;
     const auto p_b8=c.PlanRecovery(j,b8_ctx);
     CHECK(p_b8.action==Affinity::GPU_BACKFILL&&p_b8.batch==8);

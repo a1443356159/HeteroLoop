@@ -41,7 +41,12 @@ std::future<GpuCompletion> AdrenoWorker::SubmitBatch(GraphRequest r,std::vector<
     catch(...){owner_.Cancel(work.request);FinishLeases(work);throw;}
     cv_.notify_one();return f;
 }
-void AdrenoWorker::SetQoS(QoS q,bool idle){std::lock_guard<std::mutex> lock(mutex_);qos_=q;idle_=idle;if(q==QoS::URGENT)release_pending_=true;cv_.notify_one();}
+void AdrenoWorker::SetQoS(QoS q,bool idle,bool known){
+    std::lock_guard<std::mutex> lock(mutex_);
+    qos_=q;idle_=idle&&known;probe_known_=known;
+    if(q==QoS::URGENT)release_pending_=true;
+    cv_.notify_one();
+}
 void AdrenoWorker::Cancel(uint64_t id){
     std::lock_guard<std::mutex> lock(mutex_);
     // Revoke the manager ticket even if the result is already in the owner's queue.
@@ -61,12 +66,13 @@ void AdrenoWorker::Run() {
             release=release_pending_;release_pending_=false;stop=stopping_;
             if(queue_.empty()) {lock.unlock();if(release)backend_->ReleaseWorkspace();if(stop)break;continue;}
             w=std::move(queue_.front());queue_.pop_front();active_=w.request.id;
-            if(qos_==QoS::YELLOW&&policy_.resource_admission&&last_completion!=std::chrono::steady_clock::time_point::min()) {
+            if(qos_==QoS::YELLOW&&(policy_.resource_admission||!probe_known_)&&last_completion!=std::chrono::steady_clock::time_point::min()) {
                 const auto ready=last_completion+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double,std::milli>(policy_.yellow_batch_gap_ms));
                 cv_.wait_until(lock,ready,[&]{return stopping_||qos_>=QoS::RED||cancelled_.count(w.request.id);});
             }
             // This is the dispatch boundary. No GPU graph can be enqueued after RED is observed.
-            skip=stopping_||circuit_open()||cancelled_.count(w.request.id)||w.request.end-w.request.begin>policy_.max_gpu_batch||!PolicyGuard::AllowBatch(w.request.end-w.request.begin,qos_,idle_,w.request.allow_b8);
+            skip=stopping_||circuit_open()||cancelled_.count(w.request.id)||w.request.end-w.request.begin>policy_.max_gpu_batch||
+                !PolicyGuard::AllowBatch(w.request.end-w.request.begin,qos_,idle_&&w.request.idle_evidence,w.request.allow_b8,probe_known_);
         }
         if(release)backend_->ReleaseWorkspace();
         GpuCompletion c;c.staged.request=w.request;
@@ -79,7 +85,7 @@ void AdrenoWorker::Run() {
                     c.staged=backend_->ExecuteAdmitted(w.request,[this,&w]{
                         std::lock_guard<std::mutex> lock(mutex_);
                         return stopping_||cancelled_.count(w.request.id)||(w.revoked&&w.revoked->load())||
-                            !PolicyGuard::AllowBatch(w.request.end-w.request.begin,qos_,idle_,w.request.allow_b8);
+                            !PolicyGuard::AllowBatch(w.request.end-w.request.begin,qos_,idle_&&w.request.idle_evidence,w.request.allow_b8,probe_known_);
                     });
                     c.executed=c.staged.status==BackendStatus::OK;
                 }
