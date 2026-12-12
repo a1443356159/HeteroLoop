@@ -267,6 +267,22 @@ void packed(){
             CHECK(v[l*4+h*2+i]==data.get()[(((d-1)*24+l)*2+h)*6+p*2+i]);
     }
     CHECK(kv.Cancel(next));CHECK(kv.RetainPrompt({8,9,10,99},true)==3);
+    CHECK(kv.RetainPrompt({8,9,99},true)==2);
+    q.begin=2;q.end=3;q.tokens={99};auto tail=kv.Prepare(q);
+    CHECK(tail.snapshot.retained_prefix==2);
+    auto wrong=resident;auto edited=tail;
+    ++edited.snapshot.slots[1][2].version;
+    wrong.ResidentRows(edited);
+    CHECK(wrong.Hit({0,3,seq})&&!wrong.Hit({1,3,seq}));
+    auto skipped=resident;edited=tail;++edited.snapshot.prefix_epoch;
+    for(auto & row:edited.snapshot.slots)for(auto & cell:row)++cell.epoch;
+    skipped.ResidentRows(edited);CHECK(!skipped.Hit({0,3,seq}));
+    const auto mask=resident.ResidentRows(tail);
+    CHECK(mask==std::vector<uint8_t>(8,1));
+    for(unsigned d=1;d<=4;++d)CHECK(!resident.Hit({2,d,seq}));
+    CHECK(kv.Cancel(tail));kv.InvalidatePrefix(1);
+    CHECK(!kv.AcquireSnapshot().retained_prefix);
+    q.begin=3;
     q.snapshot.reference_domain=ReferenceDomain::HEXAGON;q.end=11;q.tokens.resize(8);
     rejects([&]{validate_graph(q);});
 }

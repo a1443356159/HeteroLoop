@@ -54,6 +54,9 @@ struct Snapshot {
     std::vector<ModuleVersion> modules;
     unsigned full_output_prefix=0;
     std::shared_ptr<const int> owner; // unique to the KV manager, never a physical address key
+    // Exact rows retained by RetainPrompt from the immediately preceding epoch.
+    // Any other epoch transition breaks this link.
+    unsigned retained_prefix=0;
 };
 struct ReadStamp { unsigned position = 0, round = 1; uint64_t version = 0; };
 struct KVSlice {

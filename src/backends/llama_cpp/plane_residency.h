@@ -12,7 +12,11 @@ class PlaneResidency {
     std::shared_ptr<KvTransaction> pending_;
     unsigned begin_=0,end_=0,first_=0,last_=0;
     void Reconcile(const GraphRequest & r){
-        if(!r.snapshot.owner||r.snapshot.owner!=owner_||r.snapshot.prefix_epoch!=epoch_||r.device_generation!=generation_){
+        const auto & s=r.snapshot;
+        const bool same=s.owner&&s.owner==owner_&&r.device_generation==generation_&&versions_.size()==s.slots.size();
+        const bool retained=s.reference_domain==ReferenceDomain::CUDA&&!s.layout.segmented()&&
+            s.prefix_epoch==epoch_+1&&s.retained_prefix&&s.retained_prefix<=s.length&&s.length<=s.slots.size();
+        if(!same||(s.prefix_epoch!=epoch_&&!retained)){
             owner_=r.snapshot.owner;epoch_=r.snapshot.prefix_epoch;generation_=r.device_generation;
             versions_.assign(r.snapshot.slots.size(),{});
         }else if(const auto version=PublishedRowVersion(pending_)){
@@ -22,6 +26,19 @@ class PlaneResidency {
                 for(unsigned q=first_;q<last_;++q)versions_[p][q]=version;
         }
         pending_.reset();
+        if(epoch_!=s.prefix_epoch){
+            // Prompt truncation drained the writer. Revalidate only its certified
+            // prefix, even if the discarded tail shared the same batch version.
+            for(unsigned p=0;p<versions_.size();++p){
+                if(p>=s.retained_prefix){versions_[p]={};continue;}
+                for(unsigned q=0;q<kRounds;++q){
+                    const auto & cell=s.slots[p][q];
+                    if(!strict_slot(cell)||cell.epoch!=s.prefix_epoch||cell.version!=versions_[p][q])
+                        versions_[p][q]=0;
+                }
+            }
+            epoch_=s.prefix_epoch;
+        }
     }
 public:
     std::vector<uint8_t> ResidentRows(const GraphRequest & r){

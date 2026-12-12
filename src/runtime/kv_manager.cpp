@@ -33,7 +33,7 @@ bool SameSnapshot(const Snapshot & a,const Snapshot & b) {
         if(std::tie(x.input,x.output,x.output_source,x.ready,x.output_depth)!=
            std::tie(y.input,y.output,y.output_source,y.ready,y.output_depth))return false;
     }
-    if(a.length!=b.length||a.prefix_epoch!=b.prefix_epoch||a.commit_seq!=b.commit_seq||
+    if(a.length!=b.length||a.prefix_epoch!=b.prefix_epoch||a.retained_prefix!=b.retained_prefix||a.commit_seq!=b.commit_seq||
        a.exact_prefix!=b.exact_prefix||a.slots.size()!=b.slots.size()||a.reference_domain!=b.reference_domain)return false;
     for(size_t p=0;p<a.slots.size();++p)for(unsigned q=0;q<kRounds;++q) {
         const auto & x=a.slots[p][q];const auto & y=b.slots[p][q];
@@ -521,6 +521,7 @@ unsigned KvManager::RetainPrompt(const std::vector<int32_t> & prompt,bool reuse)
     while(reuse&&keep<ready&&keep+1<prompt.size()&&committed_inputs_[keep]==prompt[keep])++keep;
     if(keep==state_.length)return keep;
     ++state_.prefix_epoch;++state_.commit_seq;
+    state_.retained_prefix=keep;
     for(unsigned p=0;p<state_.length;++p){
         if(p>=keep){
             committed_inputs_[p].reset();
@@ -537,6 +538,7 @@ void KvManager::InvalidatePrefix(unsigned from) {
     std::lock_guard<std::mutex> lock(mutex_); CheckWriter();
     if (from > state_.length) throw std::out_of_range("prefix mutation");
     ++state_.prefix_epoch; ++state_.commit_seq;
+    state_.retained_prefix=0;
     if(layout_.segmented())for(unsigned p=from;p<state_.length;++p)state_.modules[p]={};
     for (unsigned p = 0; p < state_.length; ++p) for (auto & s : state_.slots[p]) {
         s.epoch = state_.prefix_epoch;
