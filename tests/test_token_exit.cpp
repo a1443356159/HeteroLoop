@@ -755,6 +755,15 @@ void wide_joint(){
 void selected_history(){
     const auto cfg=consumer_policy("selected_r3");
     CHECK(cfg.selected_history()&&cfg.max_target_depth==3);
+    std::vector<std::string> args={"cli","--mode","accuracy","--experiment","custom","--model","m",
+        "--dataset-file","samples","--config",std::string(HL_SOURCE_DIR)+"/configs/token_adaptive.json",
+        "--consumer-config",std::string(HL_SOURCE_DIR)+"/experiments/consumer/selected_r3.json",
+        "--token-exit-config",std::string(HL_SOURCE_DIR)+"/experiments/token_exit/experimental_logits.json",
+        "--accuracy-kind","selected_dedicated"};
+    CHECK(ParseCli(args,CliTarget::Cuda).consumer->selected_history());
+    Throws([&]{ParseCli(args,CliTarget::Android);});
+    args.back()="selected_history";
+    CHECK(ParseCli(args,CliTarget::Cuda).consumer->selected_history());
     CHECK(KvConsumerPolicy::Parse(cfg.ToJson()).lookahead->stride==6);
     for(int i=0;i<4;++i){
         auto bad=cfg;

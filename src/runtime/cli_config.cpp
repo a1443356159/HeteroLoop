@@ -158,9 +158,10 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
     }
     if(c.experiment!="ablation"&&c.experiment!="custom")throw std::invalid_argument("experiment must be ablation or custom");
     if(c.e1_recovery_lane!="primary"&&c.e1_recovery_lane!="secondary")throw std::invalid_argument("E1 recovery lane must be primary or secondary");
+    const bool matched_history=c.accuracy_kind=="selected_history"||c.accuracy_kind=="selected_dedicated";
     if(c.accuracy_kind!="completion"&&c.accuracy_kind!="repaired_prefix"&&c.accuracy_kind!="kv_invalidation"&&
        c.accuracy_kind!="progressive_prefix"&&c.accuracy_kind!="recovery_contract"&&c.accuracy_kind!="joint_projection"&&
-       c.accuracy_kind!="selected_history")
+       !matched_history)
         throw std::invalid_argument("invalid accuracy-kind");
     if(c.baseline_order!="reference_first"&&c.baseline_order!="runtime_first")throw std::invalid_argument("invalid baseline order");
     if(c.experiment=="custom"&&(c.ablation_explicit||c.matrix||c.mode==DeviceMode::Matrix))throw std::invalid_argument("custom experiment cannot carry an ablation label or matrix");
@@ -180,7 +181,7 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
         const auto p=c.Effective(c.ablation);
         if(c.consumer->selected_history()&&(target!=CliTarget::Cuda||c.token_exit_file.empty()||
            (c.mode!=DeviceMode::Agent&&c.mode!=DeviceMode::Generate&&
-           !(c.mode==DeviceMode::Accuracy&&(c.accuracy_kind=="completion"||c.accuracy_kind=="selected_history")))))
+           !(c.mode==DeviceMode::Accuracy&&(c.accuracy_kind=="completion"||matched_history)))))
             throw std::invalid_argument("selected history requires CUDA dynamic decode");
         if(c.consumer->lookahead&&c.consumer->lookahead->projection!=JointProjection::Compact&&
            (target!=CliTarget::Cuda||c.mode==DeviceMode::Throughput||p.affinity_mode=="gpu_only"))
@@ -188,10 +189,10 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
         if(c.experiment!="custom"||p.htp_full||p.profile_only||p.barrier_mode_override=="best_available"||
            !(c.mode==DeviceMode::Generate||c.mode==DeviceMode::Agent||c.mode==DeviceMode::ToolWait||
              c.mode==DeviceMode::Unit||(c.mode==DeviceMode::Throughput&&c.throughput_path=="recovery")||(c.mode==DeviceMode::Accuracy&&
-             (c.accuracy_kind=="completion"||c.accuracy_kind=="repaired_prefix"||c.accuracy_kind=="selected_history"))))
+             (c.accuracy_kind=="completion"||c.accuracy_kind=="repaired_prefix"||matched_history))))
             throw std::invalid_argument("consumer-config requires custom live execution with bounded or strict history");
     }
-    if(c.accuracy_kind=="selected_history"&&(target!=CliTarget::Cuda||!c.consumer||c.token_exit_file.empty()))
+    if(matched_history&&(target!=CliTarget::Cuda||!c.consumer||c.token_exit_file.empty()))
         throw std::invalid_argument("matched history requires CUDA token exit and consumer policy");
     if(c.accuracy_kind=="progressive_prefix"||c.accuracy_kind=="recovery_contract"){
         const auto policy=c.Effective(c.ablation);

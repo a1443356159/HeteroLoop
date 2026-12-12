@@ -392,7 +392,7 @@ def final_numbers(prompt,answers):
     return [bool(v) and float(v[-1])==g for v,g in zip(numbers,gold)]
 
 
-def selective_summary(rows,name):
+def selective_summary(rows,name,dedicated=False):
     prompt,arm=name.split('-')
     selected=arm!='strict'
     def events(key):return [x for x in rows if x['event']==key]
@@ -429,9 +429,16 @@ def selective_summary(rows,name):
     if prompt=='quality':
         cfg,=events('accuracy_config')
         summary,=events('accuracy_summary')
-        if (cfg['accuracy_kind']!='selected_history' or len(work)!=cfg['examples'] or
+        expected='selected_dedicated' if dedicated else 'selected_history'
+        if (cfg['accuracy_kind']!=expected or cfg.get('dedicated_cuda',False)!=dedicated or len(work)!=cfg['examples'] or
                 summary['scored_tokens']!=64*len(work) or len(events('accuracy_token'))!=summary['scored_tokens']):
             raise RuntimeError('Unmatched teacher-forced histories')
+        if dedicated:
+            timing=events('matched_decode')
+            if (events('resource_sample') or len(timing)!=len(work)*2 or
+                    any(x['tokens']!=64 or x['decode_ms']<=0 for x in timing) or
+                    (arm in ('r3','r4') and not any(x['rows']>1 for x in pairs))):
+                raise RuntimeError('Missing dedicated CUDA comparison')
         return dict(summary=summary,paired_rows=sum(x['rows'] for x in pairs),graphs=len(pairs))
     if ([x['trial'] for x in events('agent_trial')]!=list(range(4)) or
             [x['trial'] for x in events('agent_trial_end')]!=list(range(4)) or
@@ -659,7 +666,7 @@ def main():
     global GPU
     import fcntl
     parser=argparse.ArgumentParser();parser.add_argument('--label',required=True);parser.add_argument('--build-label',required=True)
-    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead','packing','agent-pack','partial','wide','wide-quality','wide-agent','wide-r4','selective','selective-quality'],default='accuracy')
+    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead','packing','agent-pack','partial','wide','wide-quality','wide-agent','wide-r4','selective','selective-quality','selective-dedicated'],default='accuracy')
     parser.add_argument('--gpu-uuid',default=GPU)
     args=parser.parse_args()
     if not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',args.gpu_uuid):raise ValueError('Explicit GPU UUID required')
@@ -723,7 +730,7 @@ def main():
               '--timing-policy','on_demand','--max-span-len','32','--strict-batch','32']
         cases=([('wide','throughput',opts+['--prompt-file','prompts/throughput.txt','--throughput-path','wide','--prefill-batch','128'])]
                if args.suite=='wide' else [('wide-quality','accuracy',opts+['--dataset-file','prompts/wide_validation.jsonl','--accuracy-kind','joint_projection'])])
-    if args.suite in ('selective','selective-quality'):
+    if args.suite in ('selective','selective-quality','selective-dedicated'):
         def prediction(arm):
             policy='lookahead_multi' if arm=='strict' else 'selected_'+arm
             return (['--experiment','custom','--config','configs/token_adaptive.json',
@@ -737,7 +744,7 @@ def main():
                    for prompt in ('explain','formula','parts','boxes','receipt') for arm in arms]
         else:
             cases=[(f'quality-{arm}','accuracy',prediction(arm)+['--dataset-file','prompts/wide_validation.jsonl',
-                    '--accuracy-kind','selected_history']) for arm in arms]
+                    '--accuracy-kind','selected_dedicated' if args.suite=='selective-dedicated' else 'selected_history']) for arm in arms]
     if args.suite=='wide-r4':
         cases=[(f'{prompt}-r4','agent',['--ablation','B0','--config','configs/demo_b0.json',
                 '--agent-handoff','1','--agent-trials','3','--max-new-tokens','128','--prefill-batch','128',
@@ -876,8 +883,8 @@ def main():
                 if process.returncode:raise RuntimeError('CUDA CLI failed: '+name)
                 rows=[json.loads(line) for line in (run/'events.jsonl').read_text().splitlines() if line.strip()]
                 verify_events(rows,mode)
-                if args.suite in ('selective','selective-quality'):
-                    record['selective']=selective_summary(rows,name)
+                if args.suite in ('selective','selective-quality','selective-dedicated'):
+                    record['selective']=selective_summary(rows,name,args.suite=='selective-dedicated')
                     record['events_sha256']=digest(run/'events.jsonl')
                 if args.suite=='consumer':
                     record['consumer']=consumer_summary(rows,mode,name)

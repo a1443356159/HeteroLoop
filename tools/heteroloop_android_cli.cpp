@@ -414,7 +414,8 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
     const bool progressive=c.accuracy_kind=="progressive_prefix";
     const bool contract=c.accuracy_kind=="recovery_contract";
     const bool repaired=c.accuracy_kind=="repaired_prefix"||progressive||contract;
-    const bool matched=c.accuracy_kind=="selected_history";
+    const bool dedicated=c.accuracy_kind=="selected_dedicated";
+    const bool matched=dedicated||c.accuracy_kind=="selected_history";
     const auto candidate=c.Effective(c.ablation);auto reference=candidate;
     reference.htp_full=true;reference.fixed_output_depth=4;reference.adaptive_depth=false;reference.hetero_repair=false;
     reference.token_safety_guard=false;reference.profile_only=false;reference.Validate();
@@ -422,7 +423,7 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
     out.Emit("accuracy_config",MonotonicMs(),{{"dataset",c.dataset_file},{"examples",int(dataset.size())},
         {"reference_domain",ReferenceDomainName(domain(c))},{"reference_policy",reference.ToJson()},{"candidate_policy",candidate.ToJson()},
         {"tokenization","separate_prompt_completion_special_only_prompt"},{"teacher_forced",true},{"task_accuracy_claimed",false},
-        {"accuracy_kind",c.accuracy_kind},{"scope",matched?"full_prefill_then_first_64":repaired?"first_completion_token_after_strict_prefix_repair":"all_completion_tokens"}});
+        {"accuracy_kind",c.accuracy_kind},{"dedicated_cuda",dedicated},{"scope",matched?"full_prefill_then_first_64":repaired?"first_completion_token_after_strict_prefix_repair":"all_completion_tokens"}});
     for(const auto & row:dataset){
         const auto prompt=tokenize_text(c,row.prompt),completion=tokenize_text(c,row.completion,false);
         const auto scored=matched?size_t(64):repaired?size_t(1):completion.size();
@@ -435,6 +436,7 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
             auto thermal=thermal_monitor(c);auto pair=create_pair(c,policy,memory,&out,thermal);
             RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;
             config.physical_memory=memory;config.capture_device_snapshots=true;config.telemetry=&out;
+            if(dedicated)config.reuse_snapshot_rows=true;
             if(!baseline&&!c.token_exit_file.empty())config.token_exit=TokenExitPolicy::Load(c.token_exit_file);
             if(!baseline)config.consumer=c.consumer;
             // Completion scoring reuses TOOL_CALL for its permissive exit policy
@@ -453,13 +455,19 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
                 event.monotonic_us=uint64_t(MonotonicMs()*1000);
                 if(runtime.SubmitAgentEvent(event)!=EventDisposition::Accepted)throw std::runtime_error("accuracy stage rejected");
             }
+            double decode_ms=0;
             auto advance=[&](int32_t token){
-                observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);
+                const auto started=MonotonicMs();
+                // Use the Agent benchmark's CUDA clock for the matching quality
+                // comparison. Mobile foreground evidence is unavailable here.
+                if(dedicated)runtime.Tick(started,true);
+                else observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);
                 auto step=runtime.AdvanceStep(token,{});
-                if(step.status==StepStatus::Blocked){ReadContract read;read.end=runtime.snapshot().length;read.round=4;read.prefix_epoch=runtime.snapshot().prefix_epoch;
+                if(step.status==StepStatus::Blocked&&!runtime.selected_history()){ReadContract read;read.end=runtime.snapshot().length;read.round=4;read.prefix_epoch=runtime.snapshot().prefix_epoch;
                     if(runtime.EnsureRead(read,policy.strict_escalation_ms).action!=BarrierAction::Pass)throw std::runtime_error("accuracy Strict catch-up failed");
                     step=runtime.AdvanceStep(token,{});
                 }
+                decode_ms+=MonotonicMs()-started;
                 if(step.status!=StepStatus::Produced||step.result.logits.empty())throw std::runtime_error("accuracy model step failed");
                 return step;
             };
@@ -546,6 +554,8 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
                 }
                 if(pos+1<scored)last=advance(completion[pos]);
             }
+            if(dedicated)out.Emit("matched_decode",MonotonicMs(),{{"id",row.id},{"reference",baseline},
+                {"tokens",int(scored)},{"decode_ms",decode_ms},{"includes_cold_graphs",true}});
             runtime.FinishMeasurements();
         };
         pass(reference,true);pass(candidate,false);
@@ -679,7 +689,7 @@ static void run_agent(const CliConfig & c,const Profile & profile,const PolicyCo
         }
         if(c.agent_trials)out.Emit("agent_trial_end",MonotonicMs(),{{"trial",int(trial)},{"wall_ms",MonotonicMs()-started}});
         // The last answer has no consumer. Only in CUDA warmup, after timing,
-        // force the remaining H3/H2 checkpoints through a final R4 verifier.
+        // verify Strict against R4 or probe the mixed history without a drain.
         if(c.agent_trials&&!trial&&c.agent_handoff){
             const auto s=runtime.snapshot();
             if(!s.length||(!runtime.selected_history()&&!runtime.EnsureTargets({{s.length-1,kRounds}},s.prefix_epoch)))
