@@ -85,7 +85,7 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
             c.prefill_batch=unsigned(n);batch_option=true;
         }
         else if(a=="--throughput-path"&&target==CliTarget::Cuda){
-            if(v!="native"&&v!="runtime"&&v!="joint"&&v!="continuous"&&v!="serial")throw std::invalid_argument("invalid throughput path");
+            if(v!="native"&&v!="runtime"&&v!="staged"&&v!="joint"&&v!="continuous"&&v!="serial")throw std::invalid_argument("invalid throughput path");
             c.throughput_path=v;
         }
         else if(a=="--dataset-file"&&target!=CliTarget::Replay)c.dataset_file=v;
@@ -198,7 +198,7 @@ std::string CliHelp(CliTarget t) {
     o<<" [--experiment ablation|custom] [--profile FILE] [--config FILE] [--ablation B0..B5] [--output JSONL] [--tool-window-ms N] [--warmup-tokens 2] [--measure-tokens 8] [--baseline-order reference_first|runtime_first]\nPrecedence: defaults < B arm < JSON files < CLI; B-arm feature flags and deployment safety bounds cannot be overridden. B0 requires R4; matrix fixes B1..B5 at R2. Custom mode has no B label.\n";
     if(t!=CliTarget::Replay)o<<"  accuracy: --dataset-file JSONL [--max-examples 128] [--accuracy-kind completion|repaired_prefix|progressive_prefix]\n  token adaptive execution: --experiment custom --token-exit-config FILE (optional guarded chunks)\n  generate: --tool-result-file FILE [--tool-call-tokens N]\n  e1_equiv: --e1-recovery-lane primary|secondary\n";
     if(t!=CliTarget::Replay)o<<"  --mode agent --prompt-file TURNS.json [--prefix-reuse 1|0] [--tool-cache 1|0] [--max-new-tokens N per action] [--prefill-batch N]\n";
-    if(t==CliTarget::Cuda)o<<"  --mode throughput --throughput-path native|runtime|joint|serial|continuous --capacity 512 --prefill-batch N\n";
+    if(t==CliTarget::Cuda)o<<"  --mode throughput --throughput-path native|runtime|staged|joint|serial|continuous --capacity 512 --prefill-batch N\n";
     if(t==CliTarget::Android)o<<"  --htp-baseline FILE (uncontended graph references matched to demo_build.json)\n";
     if(t==CliTarget::Cuda)o<<"  CUDA: --cuda-device 0 --cuda-vram-floor-mib 512 (both lanes use this physical GPU)\n"
         <<"  Isolated CUDA probe: --mode accuracy --accuracy-kind kv_invalidation --experiment custom --fixed-output-depth 1|2|3\n";

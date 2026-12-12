@@ -73,6 +73,7 @@ LlamaDeviceBindings binding(const CudaOptions & o,const std::shared_ptr<CudaResi
         {"device_index",int(o.device)},{"description",ggml_backend_dev_description(dev)},
         {"role",secondary?"recovery":"foreground"},{"reference_domain","cuda"},
         {"same_physical_gpu",true},{"heterogeneous_hardware",false},{"transport","host_fp16_staging"},
+        {"native_kv_available",!secondary&&o.native_storage},
         {"kv_bytes",double(ggml_backend_buffer_get_size(s->planes_buffer))},
         {"vram_reserved_bytes",double(memory->ledger->reserved())},{"vram_peak_bytes",double(memory->ledger->peak())}});
     LlamaDeviceBindings b;b.model=s->model;b.backend=s->backend;b.planes=s->planes;
@@ -81,6 +82,27 @@ LlamaDeviceBindings binding(const CudaOptions & o,const std::shared_ptr<CudaResi
     if(!secondary)b.resident=[s](const GraphRequest & r){return s->residency.ResidentRows(r);};
     auto pool=std::make_shared<TransferPool>();pool->host=memory->host;
     b.transfer_storage=[pool](size_t words){return pool->Acquire(words);};
+    if(!secondary&&o.native_storage){
+        b.native_storage=[s,pool,memory,floor=uint64_t(o.policy.mem_floor_mib)*MiB](unsigned begin,unsigned end)
+                ->std::shared_ptr<const uint16_t>{
+            if(!llama_hl_is_owner(s->backend)||begin>=end||end>s->options.capacity)return {};
+            const auto host=ReadAvailableMemory();
+            if(!host.mem_known||host.mem_available<floor||!memory->refresh())return {};
+            memory->host->ObserveMemAvailable(host.mem_available);
+            if(memory->host->urgent())return {};
+            const size_t words=size_t(end-begin)*2048;
+            auto dst=pool->Acquire(words*2*s->planes.size());
+            if(!dst)return {};
+            for(size_t i=0;i<s->planes.size();++i){
+                const auto & p=s->planes[i];
+                auto * out=dst.get()+2*i*words;
+                ggml_backend_tensor_get_async(s->backend,p.k,out,size_t(begin)*4096,2*words);
+                ggml_backend_tensor_get_async(s->backend,p.v,out+words,size_t(begin)*4096,2*words);
+            }
+            if(!s->fence())return {};
+            return dst;
+        };
+    }
     b.transfer=[](TransferDirection,TransportMode mode,const GraphRequest &){return mode==TransportMode::STAGING_COPY;};
     b.producer_fence=[s]{return s->fence();};
     b.prepare_workspace=[s,memory,sink=o.telemetry,secondary,floor=uint64_t(o.policy.mem_floor_mib)*MiB]{

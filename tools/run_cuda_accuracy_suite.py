@@ -155,7 +155,7 @@ def main():
         joint=['--experiment','custom','--config','configs/token_adaptive.json','--token-exit-config','experiments/token_exit/joint_chunk.json']
         agent=['--prompt-file','prompts/agent_math.json','--max-new-tokens','96','--prefill-batch','128']
         cases=[]
-        for path,b in [('native',128),('runtime',128),('runtime',1),('joint',128),('serial',128),('continuous',128)]:
+        for path,b in [('native',128),('staged',128),('runtime',128),('runtime',1),('joint',128),('serial',128),('continuous',128)]:
             opts=['--prompt-file','prompts/throughput.txt','--throughput-path',path,'--prefill-batch',str(b)]
             cases.append((path+'-'+str(b),'throughput',opts+(joint if path=='joint' else full)))
         cases.extend([('agent-full','agent',agent+full),('agent-joint','agent',agent+joint),
@@ -248,6 +248,13 @@ def main():
                                 r['depth_counts']=[r.get('depths',[]).count(d) for d in range(1,5)]
                             if r['path']=='native':r['native_backend_tps']=1000*r['tokens']/r['backend_ms']
                     record['phases']={}
+                    path=next(r['path'] for r in rows if r['event']=='throughput_phase')
+                    if path in ('runtime','joint','staged'):
+                        w=next(r for r in reversed(rows) if r['event']=='kv_work')
+                        record['storage']={k:w[k] for k in ('native_prefill_tokens','native_decode_tokens','exported_tokens')}
+                        if path!='staged' and w['native_prefill_tokens']!=512:raise RuntimeError('Expected four native prefills')
+                        if path=='runtime' and (w['native_decode_tokens']!=128 or w['exported_tokens']):raise RuntimeError('Unexpected Full R4 staging')
+                        if path=='staged' and any(record['storage'].values()):raise RuntimeError('Staged control bypassed')
                     for phase in ['prefill','decode','mixed']:
                         samples=[r for r in rows if r['event']=='throughput_phase' and not r['warmup'] and r['phase']==phase]
                         if not samples:continue

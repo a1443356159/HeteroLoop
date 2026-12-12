@@ -31,6 +31,7 @@ T * norm(ggml_context * c,T * h,T * w,float eps) {
     return ggml_mul(c,ggml_rms_norm(c,h,eps),w);
 }
 struct CachedGraph {
+    std::shared_ptr<void> native;
     Context ctx{nullptr,ggml_free};
     Buffer buffer{nullptr,ggml_backend_buffer_free};
     std::unique_ptr<ggml_gallocr,decltype(&ggml_gallocr_free)> arena{nullptr,ggml_gallocr_free};
@@ -48,7 +49,8 @@ struct CachedGraph {
     T * t_gate=nullptr;
     T * t_probe_q=nullptr;
     T * t_probe_k=nullptr;
-    CachedGraph() {
+    explicit CachedGraph(bool external) {
+        if(external)return;
         const size_t nodes=16384;
         ctx.reset(ggml_init({ggml_tensor_overhead()*nodes+ggml_graph_overhead_custom(nodes,false),nullptr,true}));
         if(!ctx)throw std::bad_alloc();
@@ -221,7 +223,7 @@ std::string llama_hl_graph_key(const llama_hl_request & r) {
     std::ostringstream s;
     s<<"ouro24x4.f16.L"<<((r.begin+r.batch+31)/32*32)<<".B"<<r.batch
      <<".rounds"<<r.r_begin<<'-'<<r.r_end<<".embedding"<<!r.skip_tok_embd
-     <<".head"<<!r.skip_lm_head<<".features"<<r.export_features<<".prefill"<<r.prefill
+     <<".head"<<!r.skip_lm_head<<".features"<<r.export_features<<".prefill"<<r.prefill<<".native"<<r.native_prefill
      <<".continuation"<<r.token_continuation<<".current"<<r.current_round_features<<".probe"<<r.export_attention_probe;
     return s.str();
 }
@@ -248,6 +250,8 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
         return GGML_STATUS_FAILED;
     if(r.prefill?(r.r_begin||r.r_end!=R||r.export_features||r.token_continuation||r.skip_lm_head):
        (r.batch>8||(r.batch&(r.batch-1))))
+        return GGML_STATUS_FAILED;
+    if((r.native_prefill&&!r.prefill)||(r.device_append&&(r.transfer||r.r_begin||r.r_end!=R||r.token_continuation)))
         return GGML_STATUS_FAILED;
     const bool resume=r.r_begin!=0;
     if(resume!=r.skip_tok_embd||(resume?r.hidden.size()!=size_t(D)*r.batch:r.tokens.size()!=r.batch))return GGML_STATUS_FAILED;
@@ -280,67 +284,74 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
             if(it!=bcache.end())g=it->second.get();
         }
         if(!g) {
-            auto built=std::make_unique<CachedGraph>();
-            if(r.prefill&&r.batch>4){
+            auto built=std::make_unique<CachedGraph>(r.native_prefill);
+            if(r.native_prefill||(r.prefill&&r.batch>4)){
                 built->arena.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
                 if(!built->arena)return GGML_STATUS_ALLOC_FAILED;
             }
-            auto * c=built->ctx.get();
-            T * h=nullptr;
-            if(resume) {
-                built->t_hidden_in=built->make_input(GGML_TYPE_F32,D,n);
-                h=built->t_hidden_in;
-            } else {
-                built->t_tokens=built->make_input(GGML_TYPE_I32,n,1);
-                h=ggml_get_rows(c,model.tok_embd,built->t_tokens);
-            }
-            built->t_pos=built->make_input(GGML_TYPE_I32,n,1);
-            built->t_row_ids=built->make_input(GGML_TYPE_I64,n,1);
-            built->t_causal_mask=built->make_input(GGML_TYPE_F16,padded,n);
-            T * r1_hidden=nullptr;
-            const float eps=hp.f_norm_rms_eps;
-            for(unsigned q=r.r_begin;q<r.r_end;++q) {
-                if(r.current_round_features&&q+1==r.r_end){built->t_hidden_before=h;built->mark_output(h);}
-                for(int l=0;l<L;++l) {
-                    const auto & w=model.layers[l];const auto & p=planes[q*L+l];
-                    auto * x=norm(c,h,w.attn_norm,eps);
-                    auto rope=[&](T * t){return ggml_rope_ext(c,ggml_reshape_3d(c,t,HD,H,n),built->t_pos,nullptr,HD,
-                        GGML_ROPE_TYPE_NEOX,65536,1e6f,1.f,0.f,1.f,0.f,0.f);};
-                    auto * query=rope(ggml_mul_mat(c,w.wq,x));
-                    auto * key=rope(ggml_mul_mat(c,w.wk,x));
-                    auto * value=ggml_mul_mat(c,w.wv,x);
-                    auto * kw=ggml_set_rows(c,p.k,ggml_reshape_2d(c,key,D,n),built->t_row_ids);
-                    auto * vw=ggml_set_rows(c,p.v,value,built->t_row_ids);
-                    auto view=[&](T * t){return ggml_permute(c,ggml_view_3d(c,t,HD,H,padded,
-                        ggml_row_size(t->type,HD),ggml_row_size(t->type,D),0),0,2,1,3);};
-                    auto * attn=ggml_flash_attn_ext(c,ggml_permute(c,query,0,2,1,3),view(kw),view(vw),built->t_causal_mask,1.f/std::sqrt(float(HD)),0,0);
-                    ggml_prec_set_acc(attn,GGML_PREC_F32);
-                    x=ggml_mul_mat(c,w.wo,ggml_reshape_2d(c,attn,D,n));
-                    h=ggml_add(c,h,norm(c,x,w.attn_post_norm,eps));
-                    x=norm(c,h,w.ffn_norm,eps);
-                    x=ggml_swiglu_split(c,ggml_mul_mat(c,w.ffn_gate,x),ggml_mul_mat(c,w.ffn_up,x));
-                    x=ggml_mul_mat(c,w.ffn_down,x);
-                    h=ggml_add(c,h,norm(c,x,w.ffn_post_norm,eps));
-                    if(r.export_features&&r.export_attention_probe&&(r.current_round_features?q+1==r.r_end:q==0)&&l==0){built->mark_output(query);built->t_probe_q=query;built->t_probe_k=p.k;}
-                }
-                h=norm(c,h,model.output_norm,eps);
-                if(q==0)r1_hidden=h;
-            }
-            if(r.prefill){
-                // All inputs attend causally, but only the final row predicts the next token.
-                h=ggml_view_2d(c,h,D,1,h->nb[1],size_t(n-1)*h->nb[1]);
+            if(r.native_prefill){
+                auto in=llama_hl_build_prefill(model,planes,n,padded);
+                built->native=std::move(in.lifetime);built->graph=in.graph;
+                built->t_tokens=in.tokens;built->t_pos=in.positions;built->t_row_ids=in.rows;
+                built->t_causal_mask=in.mask;built->t_logits=in.logits;
             }else{
-                built->t_hidden_out=h;
-                built->mark_output(h);
-            }
-            if(!r.skip_lm_head){built->t_logits=ggml_mul_mat(c,model.output,h);built->mark_output(built->t_logits);}
-            if(r.export_features) {
-                auto * feature_hidden=r.current_round_features?h:r1_hidden;
-                built->t_feature_logits=(r.current_round_features||r.r_end==1)?built->t_logits:ggml_mul_mat(c,model.output,feature_hidden);
-                if(built->t_feature_logits)built->mark_output(built->t_feature_logits);
-                auto * gw=const_cast<T *>(model.get_tensor("cls.weight"));
-                auto * gb=const_cast<T *>(model.get_tensor("cls.bias"));
-                if(gw&&gb){built->t_gate=ggml_sigmoid(c,ggml_add(c,ggml_mul_mat(c,gw,feature_hidden),gb));built->mark_output(built->t_gate);}
+                auto * c=built->ctx.get();
+                T * h=nullptr;
+                if(resume) {
+                    built->t_hidden_in=built->make_input(GGML_TYPE_F32,D,n);
+                    h=built->t_hidden_in;
+                } else {
+                    built->t_tokens=built->make_input(GGML_TYPE_I32,n,1);
+                    h=ggml_get_rows(c,model.tok_embd,built->t_tokens);
+                }
+                built->t_pos=built->make_input(GGML_TYPE_I32,n,1);
+                built->t_row_ids=built->make_input(GGML_TYPE_I64,n,1);
+                built->t_causal_mask=built->make_input(GGML_TYPE_F16,padded,n);
+                T * r1_hidden=nullptr;
+                const float eps=hp.f_norm_rms_eps;
+                for(unsigned q=r.r_begin;q<r.r_end;++q) {
+                    if(r.current_round_features&&q+1==r.r_end){built->t_hidden_before=h;built->mark_output(h);}
+                    for(int l=0;l<L;++l) {
+                        const auto & w=model.layers[l];const auto & p=planes[q*L+l];
+                        auto * x=norm(c,h,w.attn_norm,eps);
+                        auto rope=[&](T * t){return ggml_rope_ext(c,ggml_reshape_3d(c,t,HD,H,n),built->t_pos,nullptr,HD,
+                            GGML_ROPE_TYPE_NEOX,65536,1e6f,1.f,0.f,1.f,0.f,0.f);};
+                        auto * query=rope(ggml_mul_mat(c,w.wq,x));
+                        auto * key=rope(ggml_mul_mat(c,w.wk,x));
+                        auto * value=ggml_mul_mat(c,w.wv,x);
+                        auto * kw=ggml_set_rows(c,p.k,ggml_reshape_2d(c,key,D,n),built->t_row_ids);
+                        auto * vw=ggml_set_rows(c,p.v,value,built->t_row_ids);
+                        auto view=[&](T * t){return ggml_permute(c,ggml_view_3d(c,t,HD,H,padded,
+                            ggml_row_size(t->type,HD),ggml_row_size(t->type,D),0),0,2,1,3);};
+                        auto * attn=ggml_flash_attn_ext(c,ggml_permute(c,query,0,2,1,3),view(kw),view(vw),built->t_causal_mask,1.f/std::sqrt(float(HD)),0,0);
+                        ggml_prec_set_acc(attn,GGML_PREC_F32);
+                        x=ggml_mul_mat(c,w.wo,ggml_reshape_2d(c,attn,D,n));
+                        h=ggml_add(c,h,norm(c,x,w.attn_post_norm,eps));
+                        x=norm(c,h,w.ffn_norm,eps);
+                        x=ggml_swiglu_split(c,ggml_mul_mat(c,w.ffn_gate,x),ggml_mul_mat(c,w.ffn_up,x));
+                        x=ggml_mul_mat(c,w.ffn_down,x);
+                        h=ggml_add(c,h,norm(c,x,w.ffn_post_norm,eps));
+                        if(r.export_features&&r.export_attention_probe&&(r.current_round_features?q+1==r.r_end:q==0)&&l==0){built->mark_output(query);built->t_probe_q=query;built->t_probe_k=p.k;}
+                    }
+                    h=norm(c,h,model.output_norm,eps);
+                    if(q==0)r1_hidden=h;
+                }
+                if(r.prefill){
+                    // All inputs attend causally, but only the final row predicts the next token.
+                    h=ggml_view_2d(c,h,D,1,h->nb[1],size_t(n-1)*h->nb[1]);
+                }else{
+                    built->t_hidden_out=h;
+                    built->mark_output(h);
+                }
+                if(!r.skip_lm_head){built->t_logits=ggml_mul_mat(c,model.output,h);built->mark_output(built->t_logits);}
+                if(r.export_features) {
+                    auto * feature_hidden=r.current_round_features?h:r1_hidden;
+                    built->t_feature_logits=(r.current_round_features||r.r_end==1)?built->t_logits:ggml_mul_mat(c,model.output,feature_hidden);
+                    if(built->t_feature_logits)built->mark_output(built->t_feature_logits);
+                    auto * gw=const_cast<T *>(model.get_tensor("cls.weight"));
+                    auto * gb=const_cast<T *>(model.get_tensor("cls.bias"));
+                    if(gw&&gb){built->t_gate=ggml_sigmoid(c,ggml_add(c,ggml_mul_mat(c,gw,feature_hidden),gb));built->mark_output(built->t_gate);}
+                }
             }
             if(r.workspace_limit_bytes&&llama_hl_workspace_bytes(backend)>=r.workspace_limit_bytes)llama_hl_clear_cache(backend);
             size_t used=llama_hl_workspace_bytes(backend);
@@ -383,7 +394,10 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
                 out.hidden_delta=std::sqrt(squared/std::max(scale,1e-20));
             }
         }
-        if(r.transfer){
+        if(r.device_append){
+            // All K/V writes were fenced above. The owner will publish their
+            // versions only if this exact append transaction is still current.
+        }else if(r.transfer){
             const size_t words=size_t(n)*D;
             if(r.transfer_words!=size_t(r.r_end-r.r_begin)*L*2*words)return GGML_STATUS_FAILED;
             for(unsigned q=r.r_begin;q<r.r_end;++q)for(int l=0;l<L;++l){

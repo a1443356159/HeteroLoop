@@ -10,6 +10,7 @@ struct CudaOptions {
     uint64_t workspace_bytes=512*MiB,driver_private_bytes=256*MiB,vram_floor_bytes=512*MiB;
     PolicyConfig policy;
     TelemetryEmitter * telemetry=nullptr;
+    bool native_storage=true;
     void Validate() const;
 };
 class CudaDeviceFactory {

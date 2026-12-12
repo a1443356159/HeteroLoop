@@ -286,6 +286,62 @@ void packed(){
     q.snapshot.reference_domain=ReferenceDomain::HEXAGON;q.end=11;q.tokens.resize(8);
     rejects([&]{validate_graph(q);});
 }
+void native_kv(){
+    auto ledger=std::make_shared<PhysicalMemoryLedger>();
+    KvManager kv(8,4,ledger,64,ReferenceDomain::CUDA,{},true);
+    PlaneResidency residency;
+    unsigned exports=0;
+    bool fail_export=false;
+    LlamaCppHooks h;h.reset=[](uint64_t){return true;};
+    h.resident=[&](const GraphRequest & r){return residency.ResidentRows(r);};
+    h.native_storage=[&]()->NativeKvExport{
+        return [&](unsigned a,unsigned b)->std::shared_ptr<const uint16_t>{
+            if(fail_export)return {};
+            ++exports;
+            const auto count=size_t(b-a)*96*4;
+            std::shared_ptr<uint16_t> data(new uint16_t[count],std::default_delete<uint16_t[]>());
+            std::fill_n(data.get(),count,uint16_t(42));return data;
+        };
+    };
+    h.run=[&](const GraphRequest & r){
+        residency.Begin(r);
+        StagedResult x;x.request=r;x.staging_visible=true;x.device_published=true;
+        x.logits={1,2};return x;
+    };
+    HtpOwner owner(std::make_unique<LlamaCppAdapter>(h,false,ReferenceDomain::CUDA),kv);
+    auto append=[&](unsigned p){
+        GraphRequest r;r.prefill=true;r.tokens={7,8};r.begin=p;r.end=p+2;r.device_generation=owner.generation();
+        r.snapshot.reference_domain=ReferenceDomain::CUDA;
+        ReadContract read;read.end=p;read.round=4;read.prefix_epoch=kv.AcquireSnapshot().prefix_epoch;
+        auto view=kv.AcquireRead(r,read,{},true);
+        CHECK(view.request&&view.request->device_append);return *view.request;
+    };
+    StagedResult fake;fake.request=append(0);fake.device_published=fake.staging_visible=true;
+    fake.reference_domain=ReferenceDomain::CUDA;
+    CHECK(owner.Commit(fake).get()==CommitStatus::Invalid);
+    auto first=owner.Submit(append(0)).get();
+    auto replacement=owner.Submit(append(0)).get();
+    CHECK(owner.Commit(first).get()==CommitStatus::Invalid);
+    CHECK(owner.Commit(replacement).get()==CommitStatus::Committed);
+    auto next=owner.Submit(append(2)).get();
+    CHECK(kv.Cancel(next.request)&&owner.Commit(next).get()==CommitStatus::Cancelled);
+    CHECK(kv.AcquireSnapshot().length==2&&kv.Stats().native_prefill_tokens==2&&exports==0);
+    CHECK(owner.Commit(owner.Submit(append(2)).get()).get()==CommitStatus::Committed);
+    CHECK(kv.Stats().resident_reads==2&&kv.Stats().snapshot_rows_copied==0);
+    owner.Control([](KvManager & k){CHECK(k.RetainPrompt({7,8,9},true)==2);}).get();
+    CHECK(owner.Commit(owner.Submit(append(2)).get()).get()==CommitStatus::Committed);
+    CHECK(exports==0);
+    GraphRequest sec;sec.begin=4;sec.end=5;sec.tokens={9};
+    fail_export=true;
+    rejects([&]{owner.Control([&](KvManager & k){k.Prepare(sec);}).get();});
+    CHECK(kv.Stats().exported_tokens==0);
+    fail_export=false;
+    owner.Control([&](KvManager & k){
+        auto other=k.Prepare(sec);CHECK(other.SnapshotSize()==16&&other.SnapshotAt(15).data.front()==42);
+        CHECK(k.Cancel(other));
+    }).get();
+    CHECK(exports==1&&kv.Stats().exported_tokens==4&&kv.ReadSlice(0,2).front()==42);
+}
 void resident(){
     auto ledger=std::make_shared<PhysicalMemoryLedger>();
     KvManager kv(16,4,ledger,64,ReferenceDomain::CUDA,{},true);
@@ -347,7 +403,7 @@ int main(int argc,char ** argv){
         CHECK(argc==2);const std::string t=argv[1];
         if(t=="full")turns(false,true);else if(t=="cold")turns(false,false);else if(t=="joint")turns(true,true);
         else if(t=="prefill")prefill();else if(t=="packed")packed();else if(t=="batch")turns(true,true,64);
-        else if(t=="resident")resident();else if(t=="partial")partial();
+        else if(t=="resident")resident();else if(t=="partial")partial();else if(t=="native_kv")native_kv();
         else if(t=="cache")cache();else if(t=="schema")schema();else if(t=="failures")failures();else if(t=="prefix")prefix();
         else if(t=="mirror")mirror();else if(t=="rows")rows();else if(t=="options")options();else throw std::invalid_argument("unknown agent test");
     }catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}

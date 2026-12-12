@@ -177,6 +177,7 @@ void Runtime(const CliConfig & c,const Profile & profile,const Tokens & input,Te
     const auto host=ReadSystemMemory();if(!host.mem_known)throw std::runtime_error("throughput host memory");
     auto memory=std::make_shared<PhysicalMemoryLedger>(host.mem_available,host.mem_available,uint64_t(policy.mem_floor_mib)*MiB);
     CudaOptions opts;opts.model=c.model;opts.capacity=c.capacity;opts.device=c.cuda_device;
+    opts.native_storage=c.throughput_path!="staged";
     opts.vram_floor_bytes=uint64_t(c.cuda_vram_floor_mib)*MiB;opts.policy=policy;opts.telemetry=&out;
     auto pair=CudaDeviceFactory(opts,memory).CreatePair();
     RuntimeConfig cfg;cfg.capacity=c.capacity;cfg.words_per_layer=4096;cfg.physical_memory=memory;

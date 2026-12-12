@@ -35,6 +35,9 @@ std::future<StagedResult> HtpOwner::Submit(GraphRequest r,std::shared_ptr<const 
         if(store_.IsCancelled(r)) { x.status=BackendStatus::CANCELLED; p->set_value(x); return; }
         try {
             double prepare_ms=0;
+            if(!store_.BeginPrimary(r)){
+                x.status=BackendStatus::STALE_GENERATION;p->set_value(std::move(x));return;
+            }
             if(reference_domain()==ReferenceDomain::CUDA&&!r.read_set.empty()&&!r.SnapshotSize()&&!r.modules){
                 const auto started=std::chrono::steady_clock::now();
                 if(!store_.ResolvePrimary(r,backend_->ResidentRows(r))){
@@ -47,6 +50,8 @@ std::future<StagedResult> HtpOwner::Submit(GraphRequest r,std::shared_ptr<const 
                 return stopping_||(revoked&&revoked->load())||store_.IsCancelled(r);
             });
             x.prepare_ms+=prepare_ms;
+            if(r.device_append&&x.device_published&&x.status==BackendStatus::OK&&x.staging_visible)
+                store_.ConfirmAppend(r);
         } catch(...) { x.status=BackendStatus::SYNC_FAIL; }
         {
             std::lock_guard<std::mutex> guard(mutex_); ++submitted_;
@@ -91,7 +96,8 @@ std::future<bool> HtpOwner::Reset() {
 }
 OwnerStats HtpOwner::Stats() const {std::lock_guard<std::mutex> lock(mutex_);return {submitted_,sync_fail_,timeout_,generation(),open_};}
 void HtpOwner::Run() {
-    try{backend_->BindOwner(std::this_thread::get_id());if(!backend_->Reset(generation()))throw std::runtime_error("HTP initialization failed");store_.BindWriter(std::this_thread::get_id());}
+    try{backend_->BindOwner(std::this_thread::get_id());if(!backend_->Reset(generation()))throw std::runtime_error("HTP initialization failed");store_.BindWriter(std::this_thread::get_id());
+        store_.BindNativeStorage(backend_->NativeStorage());}
     catch(...){std::lock_guard<std::mutex> lock(mutex_);startup_error_=std::current_exception();ready_=true;started_.notify_all();return;}
     {std::lock_guard<std::mutex> lock(mutex_); ready_=true;} started_.notify_all();
     for(;;) {

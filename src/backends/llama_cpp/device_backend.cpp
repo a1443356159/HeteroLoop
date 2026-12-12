@@ -15,6 +15,13 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
     auto binding=std::make_shared<LlamaDeviceBindings>();
     LlamaCppHooks h;h.initialize=[binding,factory]{*binding=factory();if(!llama_hl_bind_owner(binding->backend)){if(binding->shutdown)binding->shutdown();throw std::runtime_error("llama backend ownership");}};
     h.resident=[binding](const GraphRequest & r){return binding->resident?binding->resident(r):std::vector<uint8_t>{};};
+    h.native_storage=[binding]() -> NativeKvExport {
+        if(!binding->native_storage)return {};
+        return [weak=std::weak_ptr<LlamaDeviceBindings>(binding)](unsigned first,unsigned end){
+            auto live=weak.lock();
+            return live?live->native_storage(first,end):std::shared_ptr<const uint16_t>{};
+        };
+    };
     h.run=[binding](const GraphRequest & r){
         // An import/graph/writeback failure can occur after queuing device work.
         // Drain it before the worker releases its snapshot and checkpoint leases.
@@ -33,6 +40,9 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         if(!binding->model||!binding->backend||!binding->import_snapshot||!binding->import_snapshot(r)){x.status=BackendStatus::INVALID;return x;}
         llama_hl_request q;q.begin=r.begin;q.batch=r.end-r.begin;q.r_begin=r.r_begin;q.r_end=r.r_end;
         q.prefill=r.prefill;
+        q.device_append=r.device_append;
+        q.native_prefill=r.prefill&&r.device_append;
+        if(q.device_append&&(!binding->native_storage||binding->gpu_worker)){x.status=BackendStatus::INVALID;return x;}
         x.import_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-importing).count();
         q.skip_tok_embd=r.skip_tok_embd;q.skip_lm_head=r.skip_lm_head;q.export_features=r.export_features;
         q.token_continuation=r.token_continuation;q.current_round_features=r.current_round_features;q.export_attention_probe=r.export_attention_probe;
@@ -40,7 +50,7 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         q.workspace_limit_bytes=binding->workspace_limit_bytes;
         q.tokens=r.tokens;q.hidden=r.hidden;
         std::shared_ptr<uint16_t> storage;
-        if(binding->transfer_storage){
+        if(binding->transfer_storage&&!q.device_append){
             const auto words=size_t(q.batch)*(q.r_end-q.r_begin)*24*4096;
             storage=binding->transfer_storage(words);
             if(storage){q.transfer=storage.get();q.transfer_words=words;}
@@ -66,7 +76,9 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         drain.visible=AsymmetricTransport::PublishVisible(x,[&]{
             ggml_backend_synchronize(binding->backend);
             return !binding->producer_fence||binding->producer_fence();
-        });return x;
+        });
+        x.device_published=q.device_append&&drain.visible;
+        return x;
     };
     h.reset=[binding](uint64_t g){if(binding->backend)llama_hl_clear_cache(binding->backend);return binding->reset&&binding->reset(g);};
     h.release_workspace=[binding]{if(binding->backend)llama_hl_clear_cache(binding->backend);if(binding->release_workspace)binding->release_workspace();};

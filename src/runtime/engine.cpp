@@ -155,7 +155,7 @@ StagedResult HeteroLoopRuntime::ProbeReference(int32_t token) {
         if(s.full_output_prefix!=s.length)return unavailable;
         view.request=kv_->PrepareModule(std::move(request),ModuleTask::Decode);
         if(view.request&&view.request->snapshot.commit_seq!=s.commit_seq){kv_->Cancel(*view.request);return unavailable;}
-    }else view=kv_->AcquireRead(std::move(request),read,strict_policy);
+    }else view=kv_->AcquireRead(std::move(request),read,strict_policy,kv_->HasNativeStorage());
     if(!view.request)return unavailable;
     struct Cancel {KvManager & kv;GraphRequest request;~Cancel(){kv.Cancel(request);}} cancel{*kv_,*view.request};
     auto result=htp_->Submit(std::move(*view.request)).get();
@@ -240,7 +240,8 @@ StepOutput HeteroLoopRuntime::Prefill(const std::vector<int32_t> & inputs){
     auto strict=config_.policy;strict.barrier_mode_override="strict";strict.allow_calibrated_gpu_strict=false;
     // Allow for the returned FP16 planes, bulk transfer scratch and a single vocabulary projection.
     static std::atomic<uint64_t> serial{0};
-    auto lease=memory_->Reserve("prefill.staging."+std::to_string(++serial),(uint64_t(n)+4)*MiB);
+    auto lease=memory_->Reserve("prefill.staging."+std::to_string(++serial),
+        (kv_->HasNativeStorage()?4:uint64_t(n)+4)*MiB);
     if(!lease)return {StepStatus::Blocked,0,0,{}};
     auto charge=std::shared_ptr<void>(new MemoryLease(*lease),[mem=memory_](void * p){
         auto * l=static_cast<MemoryLease *>(p);mem->Release(*l,true);delete l;
@@ -257,6 +258,7 @@ StepOutput HeteroLoopRuntime::Prefill(const std::vector<int32_t> & inputs){
     const int32_t next=int32_t(std::max_element(x.logits.begin(),x.logits.end())-x.logits.begin());
     // Move the large staging buffer through the normal publication channel.
     StagedResult payload;payload.request=x.request;payload.slices=std::move(x.slices);
+    payload.device_published=x.device_published;
     const bool packed=bool(x.packed_prefill);
     payload.packed_prefill=std::move(x.packed_prefill);payload.packed_words=x.packed_words;x.packed_words=0;
     payload.status=x.status;payload.numeric=x.numeric;payload.reference_domain=x.reference_domain;
@@ -271,7 +273,8 @@ StepOutput HeteroLoopRuntime::Prefill(const std::vector<int32_t> & inputs){
     tokens_.insert(tokens_.end(),inputs.begin(),inputs.end());chunk_={};latest_features_.reset();
     work_.foreground+=n*kRounds;work_.committed_foreground+=n*kRounds;
     if(config_.telemetry)config_.telemetry->Emit("prefill_batch",now_,{{"begin",int(s.length)},{"tokens",int(n)},
-        {"depth",int(kRounds)},{"packed",packed},{"graph_ms",x.graph_compute_ms},{"backend_ms",x.backend_wall_ms},
+        {"depth",int(kRounds)},{"packed",packed},{"native_append",x.device_published},
+        {"graph_ms",x.graph_compute_ms},{"backend_ms",x.backend_wall_ms},
         {"readback_ms",x.readback_ms},{"import_ms",x.import_ms},{"workspace_ms",x.workspace_ms}});
     return {StepStatus::Produced,next,seq,std::move(x)};
 }
@@ -415,10 +418,16 @@ GraphRequest HeteroLoopRuntime::RepairRequest(unsigned begin,unsigned end,unsign
     r.r_end=target;ConfigureGraph(r,config_.policy);return r;
 }
 GraphRequest HeteroLoopRuntime::PrepareRequest(GraphRequest r,bool primary) {
-    if(!r.recovery)return kv_->Prepare(std::move(r));
     std::vector<KvResumeBoundary> boundaries;
-    for(unsigned p=r.begin;p<r.end;++p){const auto & c=checkpoints_.at(p);boundaries.push_back({p,c.depth,c.version,c.epoch});}
-    return kv_->PrepareRecovery(std::move(r),boundaries,primary);
+    if(r.recovery)for(unsigned p=r.begin;p<r.end;++p){const auto & c=checkpoints_.at(p);boundaries.push_back({p,c.depth,c.version,c.epoch});}
+    auto prepare=[&](KvManager & kv){
+        if(r.recovery)return kv.PrepareRecovery(std::move(r),boundaries,primary);
+        return kv.Prepare(std::move(r),primary&&kv.HasNativeStorage());
+    };
+    if(primary||!kv_->HasNativeStorage())return prepare(*kv_);
+    GraphRequest frozen;
+    htp_->Control([&](KvManager & kv){frozen=prepare(kv);}).get();
+    return frozen;
 }
 std::optional<GraphRequest> HeteroLoopRuntime::PrepareModuleRepair(unsigned p,unsigned target,bool full,bool secondary){
     GraphRequest r;r.id=secondary?SecondaryId(0):++next_job_;r.begin=p;r.end=p+1;r.r_end=target;
@@ -693,6 +702,8 @@ RecoveryWork HeteroLoopRuntime::FinishMeasurements(){
         {"preserved_replay_slots",double(stats.preserved_replay_slots)},
         {"snapshot_rows_reused",double(stats.snapshot_rows_reused)},{"snapshot_rows_copied",double(stats.snapshot_rows_copied)},
         {"resident_reads",double(stats.resident_reads)},{"resident_misses",double(stats.resident_misses)},
+        {"native_prefill_tokens",double(stats.native_prefill_tokens)},{"native_decode_tokens",double(stats.native_decode_tokens)},
+        {"exported_tokens",double(stats.exported_tokens)},
         {"evicted_checkpoints",double(w.evicted_checkpoints)},{"stale_checkpoints",double(w.stale_checkpoints)},
         {"live_checkpoints",double(checkpoints_.size())},
         {"total_rounds",double(w.foreground+w.catchup+w.background_primary+w.background_secondary)}});

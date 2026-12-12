@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <memory>
+#include <functional>
 #include <limits>
 #include "runtime/policy.h"
 #include "runtime/model_layout.h"
@@ -64,6 +65,9 @@ struct KVSlice {
     std::vector<uint16_t> data;
 };
 class KvTransaction;
+// Owner-only, fenced export of consecutive complete FP16 positions, in
+// [round][layer][K,V][position][width/2] order. Storage has no sequence state.
+using NativeKvExport=std::function<std::shared_ptr<const uint16_t>(unsigned,unsigned)>;
 struct ModuleInputs;
 struct GraphRequest {
     uint64_t id = 0, revision = 1, device_generation = 1;
@@ -74,6 +78,7 @@ struct GraphRequest {
     bool token_continuation=false,current_round_features=false,export_attention_probe=true;
     bool fixed_token_replay=false; // Recompute the same committed input after a lost checkpoint.
     bool prefill=false; // Full-depth, contiguous, known inputs. Only the last position produces logits.
+    bool device_append=false; // issued only by KvManager for a new strict full-depth tail
     std::string transport_policy = "asymmetric";
     size_t dmabuf_threshold_bytes = 2*1024*1024;
     std::vector<int32_t> tokens;
@@ -114,6 +119,7 @@ struct StagedResult {
     std::vector<KVSlice> slices;
     std::shared_ptr<const uint16_t> packed_prefill;
     size_t packed_words=0;
+    bool device_published=false;
     std::vector<uint16_t> input_kv,output_kv;
     std::vector<float> hidden, logits;
     Features features;

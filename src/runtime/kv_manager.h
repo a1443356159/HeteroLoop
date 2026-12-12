@@ -19,6 +19,7 @@ struct KvManagerStats {
     uint64_t invalidated_computed=0,invalidated_copies=0,preserved_replay_slots=0;
     uint64_t snapshot_rows_reused=0,snapshot_rows_copied=0;
     uint64_t resident_reads=0,resident_misses=0;
+    uint64_t native_prefill_tokens=0,native_decode_tokens=0,exported_tokens=0;
     size_t pending=0;
     bool closed=false;
 };
@@ -42,6 +43,7 @@ public:
         std::shared_ptr<PhysicalMemoryLedger> capture_ledger={}, size_t max_pending=64,ReferenceDomain domain=ReferenceDomain::HEXAGON,
         ModelLayout layout={},bool reuse_snapshot_rows=false);
     void TrimSnapshotCache();
+    bool HasNativeStorage() const {return bool(export_);}
     ModelLayout layout() const {return layout_;}
     // A missing dependency returns no ticket. Only the original committed input
     // may be replayed. A continuation must still own its unpublished ticket.
@@ -59,7 +61,7 @@ public:
     // transaction. Earlier slices remain private; final Commit publishes all
     // rounds once. A changed dependency blocks extension and requires replay.
     KvReadView ContinueToken(GraphRequest,const StagedResult &,const ReadContract &,const PolicyConfig &,uint64_t generation,bool prefer_resident=false);
-    GraphRequest Prepare(GraphRequest);
+    GraphRequest Prepare(GraphRequest,bool prefer_resident=false);
     GraphRequest PrepareRecovery(GraphRequest,const std::vector<KvResumeBoundary> &,bool prefer_resident=false);
     CommitStatus Commit(const StagedResult &,uint64_t device_generation);
     // The original terminal outcome, including this transaction's exact commit
@@ -87,6 +89,13 @@ public:
     CommitStatus CommitRecovery(const StagedResult & r,uint64_t generation) { return Commit(r,generation); }
 private:
     friend class HtpOwner;
+    void BindNativeStorage(NativeKvExport);
+    bool BeginPrimary(const GraphRequest &);
+    void ConfirmAppend(const GraphRequest &);
+    void ExportLocked(unsigned begin,unsigned end);
+    NativeKvExport export_;
+    std::weak_ptr<KvTransaction> fenced_append_;
+    std::vector<uint64_t> device_versions_;
     bool ResolvePrimary(GraphRequest &,const std::vector<uint8_t> & resident);
     GraphRequest PrepareLocked(GraphRequest,bool token_extension=false,bool prefer_resident=false);
     GraphRequest IssueLocked(GraphRequest);

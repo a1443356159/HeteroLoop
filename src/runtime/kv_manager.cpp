@@ -45,7 +45,7 @@ bool SameSnapshot(const Snapshot & a,const Snapshot & b) {
     return true;
 }
 bool SameRequest(const GraphRequest & a,const GraphRequest & b) {
-    if(a.modules!=b.modules||a.prefill!=b.prefill)return false;
+    if(a.modules!=b.modules||a.prefill!=b.prefill||a.device_append!=b.device_append)return false;
     return std::tie(a.id,a.revision,a.device_generation,a.begin,a.end,a.r_begin,a.r_end,a.recovery,
                a.skip_tok_embd,a.skip_lm_head,a.export_hidden,a.export_features,a.idle_evidence,a.allow_b8,
                a.graph_cache_enabled,a.token_continuation,a.current_round_features,a.export_attention_probe,a.fixed_token_replay,a.transport_policy,a.dmabuf_threshold_bytes,a.tokens,a.hidden)==
@@ -76,6 +76,48 @@ void KvManager::BindWriter(std::thread::id id) {
 }
 void KvManager::CheckWriter() const {
     if (writer_ == std::thread::id{} || writer_ != std::this_thread::get_id()) throw std::logic_error("KV write outside reference owner");
+}
+void KvManager::BindNativeStorage(NativeKvExport reader){
+    CheckWriter();
+    if(!reader||reference_domain_!=ReferenceDomain::CUDA||cached_rows_.empty()||layout_.segmented())return;
+    device_versions_.resize(state_.slots.size());
+    export_=std::move(reader);
+}
+// A stale queued graph must never overwrite a committed device-only row.
+// Before a legitimate rewrite preserve the previous bytes for rollback.
+bool KvManager::BeginPrimary(const GraphRequest & r){
+    if(!export_)return !r.device_append;
+    std::lock_guard<std::mutex> lock(mutex_);CheckWriter();
+    fenced_append_.reset();
+    const auto & t=r.kv_transaction;
+    if(!t||t->owner!=identity_||!t->prepared||t->state!=KvTransactionState::Prepared||
+       !SameRequest(r,*t->prepared)||state_.prefix_epoch!=r.snapshot.prefix_epoch||
+       (r.device_append&&r.begin!=state_.length))return false;
+    for(const auto & stamp:r.target_set)
+        if(state_.slots[stamp.position][stamp.round-1].version!=stamp.version)return false;
+    ExportLocked(r.begin,std::min(state_.length,r.end));
+    return true;
+}
+void KvManager::ConfirmAppend(const GraphRequest & r){
+    CheckWriter();fenced_append_=r.kv_transaction;
+}
+void KvManager::ExportLocked(unsigned begin,unsigned end){
+    CheckWriter();
+    for(unsigned p=begin;p<end;){
+        if(!device_versions_[p]){++p;continue;}
+        const unsigned first=p;
+        while(p<end&&p-first<32&&device_versions_[p]){
+            for(const auto & cell:state_.slots[p])
+                if(cell.valid&&cell.version!=device_versions_[p])
+                    throw std::logic_error("stale native KV backing");
+            ++p;
+        }
+        auto data=export_(first,p);
+        if(!data)throw std::runtime_error("native KV export unavailable");
+        planes_.WritePacked(first,p,data.get(),size_t(p-first)*kRounds*planes_.words_per_token());
+        std::fill(device_versions_.begin()+first,device_versions_.begin()+p,0);
+        stats_.exported_tokens+=p-first;
+    }
 }
 Snapshot KvManager::AcquireSnapshot() const {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -118,6 +160,11 @@ GraphRequest KvManager::PrepareLocked(GraphRequest r,bool token_extension,bool p
     PruneTransactions();
     if(transactions_.size()>=max_pending_)throw std::runtime_error("RESOURCE_EXHAUSTED: KV pending transactions");
     r.snapshot = state_;
+    // A single complete native append never needs rollback storage for its
+    // unpublished tail. Continuations, approximate history and repairs stage.
+    r.device_append=export_&&prefer_resident&&r.begin==state_.length&&!r.r_begin&&r.r_end==kRounds&&
+        !r.recovery&&!r.fixed_token_replay&&!r.token_continuation&&!r.current_round_features&&
+        r.tokens.size()==r.end-r.begin&&state_.exact_prefix[kRounds-1]==r.begin;
     r.read_set.clear(); r.target_set.clear();
     // Conservative read set: all rounds in the causal prefix plus the resume boundary.
     for (unsigned p = 0; p < r.begin; ++p)
@@ -168,6 +215,15 @@ bool KvManager::ResolvePrimary(GraphRequest & r,const std::vector<uint8_t> & res
     return true;
 }
 void KvManager::CaptureRows(GraphRequest & r,const std::vector<uint8_t> & resident){
+    if(export_){
+        // Only the owner may issue a device transfer. Secondary requests are
+        // prepared on that thread, then handed to the worker as frozen rows.
+        if(resident.empty())ExportLocked(0,r.recovery?r.end:r.begin);
+        else for(size_t i=0;i<resident.size();++i)if(!resident[i]){
+            const auto pos=r.read_set[i].position;
+            if(device_versions_[pos])ExportLocked(pos,pos+1);
+        }
+    }
     // One charge per physical row. Cache eviction drops only the manager's
     // reference. Worker and result copies pin the old version until drained.
     struct Charge {
@@ -216,10 +272,10 @@ GraphRequest KvManager::IssueLocked(GraphRequest r){
     transactions_.emplace(ticket->serial,ticket);r.kv_transaction=std::move(ticket);++stats_.prepared;
     return r;
 }
-GraphRequest KvManager::Prepare(GraphRequest r) {
+GraphRequest KvManager::Prepare(GraphRequest r,bool prefer_resident) {
     validate_graph(r,true);
     if(r.recovery)throw std::invalid_argument("use PrepareRecovery with checkpoint versions");
-    std::lock_guard<std::mutex> lock(mutex_);return PrepareLocked(std::move(r));
+    std::lock_guard<std::mutex> lock(mutex_);return PrepareLocked(std::move(r),false,prefer_resident);
 }
 GraphRequest KvManager::PrepareRecovery(GraphRequest r,const std::vector<KvResumeBoundary> & boundaries,bool prefer_resident) {
     validate_graph(r,true);
@@ -357,6 +413,10 @@ CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t gene
     if (result.status != BackendStatus::OK || !result.staging_visible || r.snapshot.prefix_epoch != state_.prefix_epoch)
         return CommitStatus::Conflict;
     const bool packed=bool(result.packed_prefill);
+    if(result.device_published!=r.device_append)return CommitStatus::Invalid;
+    if(r.device_append&&(!export_||!publish||r.begin!=state_.length||r.kv_transaction!=fenced_append_.lock()||
+       packed||result.packed_words||!result.slices.empty()||result.numeric!=NumericClass::REFERENCE))
+        return CommitStatus::Invalid;
     if(packed||result.packed_words){
         if(!packed||!r.prefill||layout_.segmented()||reference_domain_!=ReferenceDomain::CUDA||
            r.begin!=state_.length||r.end<=r.begin||!result.slices.empty()||planes_.width()%2||
@@ -380,13 +440,14 @@ CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t gene
     for(const auto & s:r.read_set)if(!reads.emplace(s.position,s.round).second)return CommitStatus::Invalid;
     for(unsigned p=0;p<r.begin;++p)for(unsigned q=1;q<=r.r_end;++q)if(!reads.count({p,q}))return CommitStatus::Invalid;
     if(r.recovery)for(unsigned p=r.begin;p<r.end;++p)if(!reads.count({p,r.r_begin}))return CommitStatus::Invalid;
-    if (!packed&&result.slices.size() != r.target_set.size()) return CommitStatus::Invalid;
+    if (!r.device_append&&!packed&&result.slices.size() != r.target_set.size()) return CommitStatus::Invalid;
     std::set<std::pair<unsigned,unsigned>> coords;
     for (const auto & s : result.slices) {
         if (s.position < r.begin || s.position >= r.end || s.round <= first_round || s.round > r.r_end ||
             s.data.size() != planes_.words_per_token() || !coords.emplace(s.position,s.round).second) return CommitStatus::Invalid;
     }
     if(!publish)return CommitStatus::Committed;
+    if(export_&&!r.device_append)ExportLocked(r.begin,std::min(r.end,state_.length));
     // Derive closure from authoritative provenance, never trust a backend's 'exact' flag.
     // A fused R1..R4 graph reads R4 history only after producing R1..R3.
     // Propagate each stamp to its own round and later rounds, never backwards.
@@ -430,7 +491,11 @@ CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t gene
         stats_.preserved_replay_slots+=uint64_t(unchanged)*(r.end-r.begin);
     }
     // Shadow payload has already been validated in full; host copies cannot partially fail.
-    if(packed)planes_.WritePacked(r.begin,r.end,result.packed_prefill.get(),result.packed_words);
+    if(r.device_append){
+        std::fill(device_versions_.begin()+r.begin,device_versions_.begin()+r.end,seq);
+        (r.prefill?stats_.native_prefill_tokens:stats_.native_decode_tokens)+=r.end-r.begin;
+        fenced_append_.reset();
+    }else if(packed)planes_.WritePacked(r.begin,r.end,result.packed_prefill.get(),result.packed_words);
     else for (const auto & s : result.slices) if(s.round>unchanged)planes_.Write(s);
     // Upgrading a source invalidates conservative dependent suffixes, including materialized copies.
     for (unsigned p = r.begin; p < state_.length; ++p) {
@@ -502,6 +567,7 @@ bool KvManager::Materialize(unsigned b, unsigned e, unsigned target) {
         if (dst.valid && dst.computed) continue;
         unsigned source = target;
         while (!(state_.slots[p][source-1].valid && state_.slots[p][source-1].computed)) --source;
+        if(export_&&device_versions_[p])ExportLocked(p,p+1);
         planes_.Materialize(p, source, target);
         dst = state_.slots[p][source-1]; dst.computed = false; dst.exact_dependency = false;
         dst.materialized_from = source; dst.quality = ApproxQualityClass::REUSE_APPROX;
@@ -524,6 +590,7 @@ unsigned KvManager::RetainPrompt(const std::vector<int32_t> & prompt,bool reuse)
     state_.retained_prefix=keep;
     for(unsigned p=0;p<state_.length;++p){
         if(p>=keep){
+            if(export_)device_versions_[p]=0;
             committed_inputs_[p].reset();
             if(layout_.segmented())state_.modules[p]={};
             state_.slots[p]={};
@@ -539,6 +606,7 @@ void KvManager::InvalidatePrefix(unsigned from) {
     if (from > state_.length) throw std::out_of_range("prefix mutation");
     ++state_.prefix_epoch; ++state_.commit_seq;
     state_.retained_prefix=0;
+    if(export_)std::fill(device_versions_.begin()+from,device_versions_.end(),0);
     if(layout_.segmented())for(unsigned p=from;p<state_.length;++p)state_.modules[p]={};
     for (unsigned p = 0; p < state_.length; ++p) for (auto & s : state_.slots[p]) {
         s.epoch = state_.prefix_epoch;
@@ -548,6 +616,14 @@ void KvManager::InvalidatePrefix(unsigned from) {
 }
 std::vector<uint16_t> KvManager::ReadSlice(unsigned p,unsigned q) const {
     std::lock_guard<std::mutex> lock(mutex_);
+    if(export_&&device_versions_.at(p)){
+        CheckWriter();
+        if(!q||q>kRounds||!state_.slots[p][q-1].valid)throw std::out_of_range("native KV coordinate");
+        auto span=export_(p,p+1);
+        if(!span)throw std::runtime_error("native KV read unavailable");
+        const auto * start=span.get()+size_t(q-1)*planes_.words_per_token();
+        return {start,start+planes_.words_per_token()};
+    }
     if(layout_.segmented()&&(p>=state_.length||!q||q>layout_.loops||!state_.slots[p][q-1].valid))
         throw std::out_of_range("nonresident module KV");
     return planes_.Read(p,q);

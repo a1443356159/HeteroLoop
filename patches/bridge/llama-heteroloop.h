@@ -8,6 +8,7 @@
 #include <string>
 #include <functional>
 #include <limits>
+#include <memory>
 
 struct llama_model;
 struct llama_hl_plane {
@@ -20,6 +21,7 @@ struct llama_hl_request {
     bool skip_tok_embd=false,skip_lm_head=false,export_features=false;
     bool graph_cache_enabled=true;
     bool prefill=false;
+    bool native_prefill=false,device_append=false;
     // Optional CUDA host staging, [round][layer][K,V][batch][2048].
     // Caller owns storage through the synchronization below.
     uint16_t * transfer=nullptr;
@@ -49,6 +51,14 @@ struct llama_hl_geometry {
     unsigned hidden_dim=2048,kv_heads=16,head_dim=128;
     uint64_t bytes_per_token_round=196608;
 };
+// Internal binding for the common Ouro graph builder. Does not own KV, allocate
+// sequence slots or create a second llama_context.
+struct llama_hl_graph_inputs {
+    ggml_tensor * tokens=nullptr,*positions=nullptr,*rows=nullptr,*mask=nullptr,*logits=nullptr;
+    ggml_cgraph * graph=nullptr;
+    std::shared_ptr<void> lifetime;
+};
+llama_hl_graph_inputs llama_hl_build_prefill(const llama_model &,const std::array<llama_hl_plane,96> &,int,int);
 // Explicit backend ownership includes model initialization in the caller's factory.
 // Bind/unbind on the owner thread, after all fences before unbinding.
 LLAMA_API bool llama_hl_bind_owner(ggml_backend_t);

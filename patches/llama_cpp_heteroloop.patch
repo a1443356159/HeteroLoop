@@ -2,7 +2,7 @@ diff --git a/include/llama-heteroloop.h b/include/llama-heteroloop.h
 new file mode 100644
 --- /dev/null
 +++ b/include/llama-heteroloop.h
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,84 @@
 +#pragma once
 +// Internal C++ extension for the inspected llama.cpp fork; no HTP/OpenCL kernel changes.
 +#include "llama.h"
@@ -13,6 +13,7 @@ new file mode 100644
 +#include <string>
 +#include <functional>
 +#include <limits>
++#include <memory>
 +
 +struct llama_model;
 +struct llama_hl_plane {
@@ -25,6 +26,7 @@ new file mode 100644
 +    bool skip_tok_embd=false,skip_lm_head=false,export_features=false;
 +    bool graph_cache_enabled=true;
 +    bool prefill=false;
++    bool native_prefill=false,device_append=false;
 +    // Optional CUDA host staging, [round][layer][K,V][batch][2048].
 +    // Caller owns storage through the synchronization below.
 +    uint16_t * transfer=nullptr;
@@ -54,6 +56,14 @@ new file mode 100644
 +    unsigned hidden_dim=2048,kv_heads=16,head_dim=128;
 +    uint64_t bytes_per_token_round=196608;
 +};
++// Internal binding for the common Ouro graph builder. Does not own KV, allocate
++// sequence slots or create a second llama_context.
++struct llama_hl_graph_inputs {
++    ggml_tensor * tokens=nullptr,*positions=nullptr,*rows=nullptr,*mask=nullptr,*logits=nullptr;
++    ggml_cgraph * graph=nullptr;
++    std::shared_ptr<void> lifetime;
++};
++llama_hl_graph_inputs llama_hl_build_prefill(const llama_model &,const std::array<llama_hl_plane,96> &,int,int);
 +// Explicit backend ownership includes model initialization in the caller's factory.
 +// Bind/unbind on the owner thread, after all fences before unbinding.
 +LLAMA_API bool llama_hl_bind_owner(ggml_backend_t);
@@ -81,7 +91,7 @@ diff --git a/src/llama-heteroloop.cpp b/src/llama-heteroloop.cpp
 new file mode 100644
 --- /dev/null
 +++ b/src/llama-heteroloop.cpp
-@@ -0,0 +1,426 @@
+@@ -0,0 +1,440 @@
 +#include "llama-heteroloop.h"
 +#include "llama-model.h"
 +#include "ggml-alloc.h"
@@ -115,6 +125,7 @@ new file mode 100644
 +    return ggml_mul(c,ggml_rms_norm(c,h,eps),w);
 +}
 +struct CachedGraph {
++    std::shared_ptr<void> native;
 +    Context ctx{nullptr,ggml_free};
 +    Buffer buffer{nullptr,ggml_backend_buffer_free};
 +    std::unique_ptr<ggml_gallocr,decltype(&ggml_gallocr_free)> arena{nullptr,ggml_gallocr_free};
@@ -132,7 +143,8 @@ new file mode 100644
 +    T * t_gate=nullptr;
 +    T * t_probe_q=nullptr;
 +    T * t_probe_k=nullptr;
-+    CachedGraph() {
++    explicit CachedGraph(bool external) {
++        if(external)return;
 +        const size_t nodes=16384;
 +        ctx.reset(ggml_init({ggml_tensor_overhead()*nodes+ggml_graph_overhead_custom(nodes,false),nullptr,true}));
 +        if(!ctx)throw std::bad_alloc();
@@ -305,7 +317,7 @@ new file mode 100644
 +    std::ostringstream s;
 +    s<<"ouro24x4.f16.L"<<((r.begin+r.batch+31)/32*32)<<".B"<<r.batch
 +     <<".rounds"<<r.r_begin<<'-'<<r.r_end<<".embedding"<<!r.skip_tok_embd
-+     <<".head"<<!r.skip_lm_head<<".features"<<r.export_features<<".prefill"<<r.prefill
++     <<".head"<<!r.skip_lm_head<<".features"<<r.export_features<<".prefill"<<r.prefill<<".native"<<r.native_prefill
 +     <<".continuation"<<r.token_continuation<<".current"<<r.current_round_features<<".probe"<<r.export_attention_probe;
 +    return s.str();
 +}
@@ -332,6 +344,8 @@ new file mode 100644
 +        return GGML_STATUS_FAILED;
 +    if(r.prefill?(r.r_begin||r.r_end!=R||r.export_features||r.token_continuation||r.skip_lm_head):
 +       (r.batch>8||(r.batch&(r.batch-1))))
++        return GGML_STATUS_FAILED;
++    if((r.native_prefill&&!r.prefill)||(r.device_append&&(r.transfer||r.r_begin||r.r_end!=R||r.token_continuation)))
 +        return GGML_STATUS_FAILED;
 +    const bool resume=r.r_begin!=0;
 +    if(resume!=r.skip_tok_embd||(resume?r.hidden.size()!=size_t(D)*r.batch:r.tokens.size()!=r.batch))return GGML_STATUS_FAILED;
@@ -364,67 +378,74 @@ new file mode 100644
 +            if(it!=bcache.end())g=it->second.get();
 +        }
 +        if(!g) {
-+            auto built=std::make_unique<CachedGraph>();
-+            if(r.prefill&&r.batch>4){
++            auto built=std::make_unique<CachedGraph>(r.native_prefill);
++            if(r.native_prefill||(r.prefill&&r.batch>4)){
 +                built->arena.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
 +                if(!built->arena)return GGML_STATUS_ALLOC_FAILED;
 +            }
-+            auto * c=built->ctx.get();
-+            T * h=nullptr;
-+            if(resume) {
-+                built->t_hidden_in=built->make_input(GGML_TYPE_F32,D,n);
-+                h=built->t_hidden_in;
-+            } else {
-+                built->t_tokens=built->make_input(GGML_TYPE_I32,n,1);
-+                h=ggml_get_rows(c,model.tok_embd,built->t_tokens);
-+            }
-+            built->t_pos=built->make_input(GGML_TYPE_I32,n,1);
-+            built->t_row_ids=built->make_input(GGML_TYPE_I64,n,1);
-+            built->t_causal_mask=built->make_input(GGML_TYPE_F16,padded,n);
-+            T * r1_hidden=nullptr;
-+            const float eps=hp.f_norm_rms_eps;
-+            for(unsigned q=r.r_begin;q<r.r_end;++q) {
-+                if(r.current_round_features&&q+1==r.r_end){built->t_hidden_before=h;built->mark_output(h);}
-+                for(int l=0;l<L;++l) {
-+                    const auto & w=model.layers[l];const auto & p=planes[q*L+l];
-+                    auto * x=norm(c,h,w.attn_norm,eps);
-+                    auto rope=[&](T * t){return ggml_rope_ext(c,ggml_reshape_3d(c,t,HD,H,n),built->t_pos,nullptr,HD,
-+                        GGML_ROPE_TYPE_NEOX,65536,1e6f,1.f,0.f,1.f,0.f,0.f);};
-+                    auto * query=rope(ggml_mul_mat(c,w.wq,x));
-+                    auto * key=rope(ggml_mul_mat(c,w.wk,x));
-+                    auto * value=ggml_mul_mat(c,w.wv,x);
-+                    auto * kw=ggml_set_rows(c,p.k,ggml_reshape_2d(c,key,D,n),built->t_row_ids);
-+                    auto * vw=ggml_set_rows(c,p.v,value,built->t_row_ids);
-+                    auto view=[&](T * t){return ggml_permute(c,ggml_view_3d(c,t,HD,H,padded,
-+                        ggml_row_size(t->type,HD),ggml_row_size(t->type,D),0),0,2,1,3);};
-+                    auto * attn=ggml_flash_attn_ext(c,ggml_permute(c,query,0,2,1,3),view(kw),view(vw),built->t_causal_mask,1.f/std::sqrt(float(HD)),0,0);
-+                    ggml_prec_set_acc(attn,GGML_PREC_F32);
-+                    x=ggml_mul_mat(c,w.wo,ggml_reshape_2d(c,attn,D,n));
-+                    h=ggml_add(c,h,norm(c,x,w.attn_post_norm,eps));
-+                    x=norm(c,h,w.ffn_norm,eps);
-+                    x=ggml_swiglu_split(c,ggml_mul_mat(c,w.ffn_gate,x),ggml_mul_mat(c,w.ffn_up,x));
-+                    x=ggml_mul_mat(c,w.ffn_down,x);
-+                    h=ggml_add(c,h,norm(c,x,w.ffn_post_norm,eps));
-+                    if(r.export_features&&r.export_attention_probe&&(r.current_round_features?q+1==r.r_end:q==0)&&l==0){built->mark_output(query);built->t_probe_q=query;built->t_probe_k=p.k;}
-+                }
-+                h=norm(c,h,model.output_norm,eps);
-+                if(q==0)r1_hidden=h;
-+            }
-+            if(r.prefill){
-+                // All inputs attend causally, but only the final row predicts the next token.
-+                h=ggml_view_2d(c,h,D,1,h->nb[1],size_t(n-1)*h->nb[1]);
++            if(r.native_prefill){
++                auto in=llama_hl_build_prefill(model,planes,n,padded);
++                built->native=std::move(in.lifetime);built->graph=in.graph;
++                built->t_tokens=in.tokens;built->t_pos=in.positions;built->t_row_ids=in.rows;
++                built->t_causal_mask=in.mask;built->t_logits=in.logits;
 +            }else{
-+                built->t_hidden_out=h;
-+                built->mark_output(h);
-+            }
-+            if(!r.skip_lm_head){built->t_logits=ggml_mul_mat(c,model.output,h);built->mark_output(built->t_logits);}
-+            if(r.export_features) {
-+                auto * feature_hidden=r.current_round_features?h:r1_hidden;
-+                built->t_feature_logits=(r.current_round_features||r.r_end==1)?built->t_logits:ggml_mul_mat(c,model.output,feature_hidden);
-+                if(built->t_feature_logits)built->mark_output(built->t_feature_logits);
-+                auto * gw=const_cast<T *>(model.get_tensor("cls.weight"));
-+                auto * gb=const_cast<T *>(model.get_tensor("cls.bias"));
-+                if(gw&&gb){built->t_gate=ggml_sigmoid(c,ggml_add(c,ggml_mul_mat(c,gw,feature_hidden),gb));built->mark_output(built->t_gate);}
++                auto * c=built->ctx.get();
++                T * h=nullptr;
++                if(resume) {
++                    built->t_hidden_in=built->make_input(GGML_TYPE_F32,D,n);
++                    h=built->t_hidden_in;
++                } else {
++                    built->t_tokens=built->make_input(GGML_TYPE_I32,n,1);
++                    h=ggml_get_rows(c,model.tok_embd,built->t_tokens);
++                }
++                built->t_pos=built->make_input(GGML_TYPE_I32,n,1);
++                built->t_row_ids=built->make_input(GGML_TYPE_I64,n,1);
++                built->t_causal_mask=built->make_input(GGML_TYPE_F16,padded,n);
++                T * r1_hidden=nullptr;
++                const float eps=hp.f_norm_rms_eps;
++                for(unsigned q=r.r_begin;q<r.r_end;++q) {
++                    if(r.current_round_features&&q+1==r.r_end){built->t_hidden_before=h;built->mark_output(h);}
++                    for(int l=0;l<L;++l) {
++                        const auto & w=model.layers[l];const auto & p=planes[q*L+l];
++                        auto * x=norm(c,h,w.attn_norm,eps);
++                        auto rope=[&](T * t){return ggml_rope_ext(c,ggml_reshape_3d(c,t,HD,H,n),built->t_pos,nullptr,HD,
++                            GGML_ROPE_TYPE_NEOX,65536,1e6f,1.f,0.f,1.f,0.f,0.f);};
++                        auto * query=rope(ggml_mul_mat(c,w.wq,x));
++                        auto * key=rope(ggml_mul_mat(c,w.wk,x));
++                        auto * value=ggml_mul_mat(c,w.wv,x);
++                        auto * kw=ggml_set_rows(c,p.k,ggml_reshape_2d(c,key,D,n),built->t_row_ids);
++                        auto * vw=ggml_set_rows(c,p.v,value,built->t_row_ids);
++                        auto view=[&](T * t){return ggml_permute(c,ggml_view_3d(c,t,HD,H,padded,
++                            ggml_row_size(t->type,HD),ggml_row_size(t->type,D),0),0,2,1,3);};
++                        auto * attn=ggml_flash_attn_ext(c,ggml_permute(c,query,0,2,1,3),view(kw),view(vw),built->t_causal_mask,1.f/std::sqrt(float(HD)),0,0);
++                        ggml_prec_set_acc(attn,GGML_PREC_F32);
++                        x=ggml_mul_mat(c,w.wo,ggml_reshape_2d(c,attn,D,n));
++                        h=ggml_add(c,h,norm(c,x,w.attn_post_norm,eps));
++                        x=norm(c,h,w.ffn_norm,eps);
++                        x=ggml_swiglu_split(c,ggml_mul_mat(c,w.ffn_gate,x),ggml_mul_mat(c,w.ffn_up,x));
++                        x=ggml_mul_mat(c,w.ffn_down,x);
++                        h=ggml_add(c,h,norm(c,x,w.ffn_post_norm,eps));
++                        if(r.export_features&&r.export_attention_probe&&(r.current_round_features?q+1==r.r_end:q==0)&&l==0){built->mark_output(query);built->t_probe_q=query;built->t_probe_k=p.k;}
++                    }
++                    h=norm(c,h,model.output_norm,eps);
++                    if(q==0)r1_hidden=h;
++                }
++                if(r.prefill){
++                    // All inputs attend causally, but only the final row predicts the next token.
++                    h=ggml_view_2d(c,h,D,1,h->nb[1],size_t(n-1)*h->nb[1]);
++                }else{
++                    built->t_hidden_out=h;
++                    built->mark_output(h);
++                }
++                if(!r.skip_lm_head){built->t_logits=ggml_mul_mat(c,model.output,h);built->mark_output(built->t_logits);}
++                if(r.export_features) {
++                    auto * feature_hidden=r.current_round_features?h:r1_hidden;
++                    built->t_feature_logits=(r.current_round_features||r.r_end==1)?built->t_logits:ggml_mul_mat(c,model.output,feature_hidden);
++                    if(built->t_feature_logits)built->mark_output(built->t_feature_logits);
++                    auto * gw=const_cast<T *>(model.get_tensor("cls.weight"));
++                    auto * gb=const_cast<T *>(model.get_tensor("cls.bias"));
++                    if(gw&&gb){built->t_gate=ggml_sigmoid(c,ggml_add(c,ggml_mul_mat(c,gw,feature_hidden),gb));built->mark_output(built->t_gate);}
++                }
 +            }
 +            if(r.workspace_limit_bytes&&llama_hl_workspace_bytes(backend)>=r.workspace_limit_bytes)llama_hl_clear_cache(backend);
 +            size_t used=llama_hl_workspace_bytes(backend);
@@ -467,7 +488,10 @@ new file mode 100644
 +                out.hidden_delta=std::sqrt(squared/std::max(scale,1e-20));
 +            }
 +        }
-+        if(r.transfer){
++        if(r.device_append){
++            // All K/V writes were fenced above. The owner will publish their
++            // versions only if this exact append transaction is still current.
++        }else if(r.transfer){
 +            const size_t words=size_t(n)*D;
 +            if(r.transfer_words!=size_t(r.r_end-r.r_begin)*L*2*words)return GGML_STATUS_FAILED;
 +            for(unsigned q=r.r_begin;q<r.r_end;++q)for(int l=0;l<L;++l){
@@ -512,8 +536,10 @@ diff --git a/src/models/heteroloop-ouro.cpp b/src/models/heteroloop-ouro.cpp
 new file mode 100644
 --- /dev/null
 +++ b/src/models/heteroloop-ouro.cpp
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,121 @@
 +#include "models.h"
++#include "llama-heteroloop.h"
++#include "llama-adapter.h"
 +
 +// Native full-R4 reference for the same GGUF architecture as engine/models/edge_ouro.cpp.
 +// Slicing and resuming remain in llama-heteroloop.cpp, outside the standard context graph.
@@ -551,26 +577,86 @@ new file mode 100644
 +std::unique_ptr<llm_graph_context> llama_model_hl_ouro::build_arch_graph(const llm_graph_params & p) const {
 +    return std::make_unique<graph>(p);
 +}
-+llama_model_hl_ouro::graph::graph(const llm_graph_params & p):llm_graph_context(p) {
-+    auto * h=build_inp_embd(model.tok_embd);
-+    auto * positions=build_inp_pos();auto * attn=build_attn_inp_kv();auto * ids=build_inp_out_ids();
-+    const int64_t d=hparams.n_embd_head_k();
-+    for(int il=0;il<n_layer;++il) {
++namespace {
++// Both native llama_context and the single-sequence HeteroLoop owner use this
++// full graph. Only input binding, KV addressing and output selection differ.
++void build_ouro(llm_graph_context & g,llama_hl_graph_inputs * in=nullptr,
++                const std::array<llama_hl_plane,96> * planes=nullptr) {
++    auto * c=g.ctx0;
++    const auto & model=g.model;
++    auto * h=in?ggml_get_rows(c,model.tok_embd,in->tokens):g.build_inp_embd(model.tok_embd);
++    auto * positions=in?in->positions:g.build_inp_pos();
++    auto * attn=in?nullptr:g.build_attn_inp_kv();
++    auto * ids=in?nullptr:g.build_inp_out_ids();
++    const int64_t d=g.hparams.n_embd_head_k();
++    const float scale=1.0f/sqrtf(float(d));
++    for(int il=0;il<g.n_layer;++il) {
 +        const auto & w=model.layers[il];
-+        auto * x=build_norm(h,w.attn_norm,nullptr,LLM_NORM_RMS,il);
-+        auto [q,k,v]=build_qkv(w,x,d,n_head,n_head_kv,il);
-+        q=build_rope(q,positions,il);k=build_rope(k,positions,il);
-+        x=build_attn(attn,w.wo,nullptr,nullptr,q,k,v,nullptr,nullptr,nullptr,1.0f/sqrtf(float(d)),il);
-+        if(il==n_layer-1&&ids){x=ggml_get_rows(ctx0,x,ids);h=ggml_get_rows(ctx0,h,ids);}
-+        h=ggml_add(ctx0,h,build_norm(x,w.attn_post_norm,nullptr,LLM_NORM_RMS,il));
-+        x=build_norm(h,w.ffn_norm,nullptr,LLM_NORM_RMS,il);
-+        x=build_ffn(x,w.ffn_up,nullptr,nullptr,w.ffn_gate,nullptr,nullptr,w.ffn_down,
++        auto * x=g.build_norm(h,w.attn_norm,nullptr,LLM_NORM_RMS,il);
++        auto [q,k,v]=g.build_qkv(w,x,d,g.n_head,g.n_head_kv,il);
++        q=g.build_rope(q,positions,il);k=g.build_rope(k,positions,il);
++        if(in){
++            const auto & kv=planes->at(il);
++            auto store=[&](ggml_tensor * dst,ggml_tensor * src){
++                auto * update=ggml_set_rows(c,dst,ggml_reshape_2d(c,src,g.n_embd,g.n_tokens),in->rows);
++                return ggml_view_3d(c,update,d,g.n_head_kv,in->mask->ne[0],
++                    ggml_row_size(dst->type,d),dst->nb[1],0);
++            };
++            auto * keys=store(kv.k,k);
++            auto * values=store(kv.v,v);
++            x=g.build_attn_mha(q,keys,values,nullptr,in->mask,nullptr,nullptr,nullptr,0,scale,il);
++            x=g.build_lora_mm(w.wo,x);
++        }else{
++            x=g.build_attn(attn,w.wo,nullptr,nullptr,q,k,v,nullptr,nullptr,nullptr,scale,il);
++        }
++        if(il==g.n_layer-1){
++            if(in){
++                auto last=[&](ggml_tensor * t){
++                    return ggml_view_2d(c,t,g.n_embd,1,t->nb[1],size_t(g.n_tokens-1)*t->nb[1]);
++                };
++                x=last(x);h=last(h);
++            }else if(ids){x=ggml_get_rows(c,x,ids);h=ggml_get_rows(c,h,ids);}
++        }
++        h=ggml_add(c,h,g.build_norm(x,w.attn_post_norm,nullptr,LLM_NORM_RMS,il));
++        x=g.build_norm(h,w.ffn_norm,nullptr,LLM_NORM_RMS,il);
++        x=g.build_ffn(x,w.ffn_up,nullptr,nullptr,w.ffn_gate,nullptr,nullptr,w.ffn_down,
 +                    nullptr,nullptr,nullptr,LLM_FFN_SILU,LLM_FFN_PAR,il);
-+        h=ggml_add(ctx0,h,build_norm(x,w.ffn_post_norm,nullptr,LLM_NORM_RMS,il));
-+        if((il+1)%24==0)h=build_norm(h,model.output_norm,nullptr,LLM_NORM_RMS,il);
-+        cb(h,"l_out",il);
++        h=ggml_add(c,h,g.build_norm(x,w.ffn_post_norm,nullptr,LLM_NORM_RMS,il));
++        if((il+1)%24==0)h=g.build_norm(h,model.output_norm,nullptr,LLM_NORM_RMS,il);
++        g.cb(h,"l_out",il);
 +    }
-+    res->t_embd=h;res->t_logits=build_lora_mm(model.output,h);
++    g.res->t_embd=h;g.res->t_logits=g.build_lora_mm(model.output,h);
++}
++}
++llama_model_hl_ouro::graph::graph(const llm_graph_params & p):llm_graph_context(p) {
++    build_ouro(*this);
++}
++
++llama_hl_graph_inputs llama_hl_build_prefill(const llama_model & model,const std::array<llama_hl_plane,96> & planes,
++                                            int n,int padded) {
++    static const llama_adapter_loras empty_loras;
++    auto res=std::make_shared<llm_graph_result>(16384);
++    llm_graph_params p{};
++    p.model=&model;p.hparams=model.hparams;p.n_outputs=1;p.res=res.get();
++    p.prec_policy=&model.prec_policy;p.loras=&empty_loras;
++    p.ubatch.n_tokens=n;p.ubatch.n_seq_tokens=n;p.ubatch.n_seqs=1;
++    auto & cp=p.cparams;
++    cp.flash_attn=true;cp.causal_attn=true;cp.offload_kqv=true;
++    cp.n_ctx=planes[0].k->ne[1];cp.n_ctx_orig_yarn=p.hparams.n_ctx_train;
++    cp.rope_freq_base=p.hparams.rope_freq_base_train;cp.rope_freq_scale=p.hparams.rope_freq_scale_train;
++    cp.yarn_ext_factor=0;cp.yarn_attn_factor=1;cp.yarn_beta_fast=32;cp.yarn_beta_slow=1;
++    llm_graph_context g(p);
++    llama_hl_graph_inputs in;
++    auto input=[&](ggml_type type,int x,int y=1){
++        auto * t=ggml_new_tensor_2d(g.ctx0,type,x,y);ggml_set_input(t);return t;
++    };
++    in.tokens=input(GGML_TYPE_I32,n);in.positions=input(GGML_TYPE_I32,n);
++    in.rows=input(GGML_TYPE_I64,n);in.mask=input(GGML_TYPE_F16,padded,n);
++    build_ouro(g,&in,&planes);
++    in.logits=res->get_logits();in.graph=res->get_gf();
++    ggml_set_output(in.logits);ggml_build_forward_expand(in.graph,in.logits);
++    in.lifetime=std::move(res);
++    return in;
 +}
 diff --git a/ggml/src/ggml-opencl/heteroloop-opencl.inc b/ggml/src/ggml-opencl/heteroloop-opencl.inc
 new file mode 100644
