@@ -1,0 +1,4 @@
+{"id":"lookup","prompt":"Order 619 maps to code BLUE. Order 817 maps to GOLD. The code for 619 is","completion":" BLUE and the code for 817 is GOLD. The two order numbers are 619 and 817."}
+{"id":"math","prompt":"A box holds 7 pens. We buy 3 boxes and lose 4 pens. How many are left?\n","completion":"Three boxes hold 3 times 7 = 21 pens. After losing 4, we have 21 - 4 = 17 pens."}
+{"id":"api","prompt":"Return a JSON object with keys id, status and retry. Request 286 returned status 404. Do not retry.\n","completion":"{\"id\":286,\"status\":404,\"retry\":false}"}
+{"id":"repeat","prompt":"alpha beta gamma alpha beta gamma alpha beta","completion":" gamma alpha beta gamma alpha beta gamma alpha beta gamma alpha beta gamma alpha beta gamma"}
