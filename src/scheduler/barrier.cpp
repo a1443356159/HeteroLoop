@@ -14,6 +14,7 @@ ReadContract DemandDrivenCausalBarrier::Effective(ReadContract c) const {
     // Explicit call-site bounds still work with the V1 default policy.
     if(c.slack==4)c.slack=policy_.bounded_slack;
     if(c.max_debt==16)c.max_debt=policy_.bounded_max_debt;
+    c.max_round_gap=std::min(c.max_round_gap,policy_.bounded_max_round_gap);
     if(policy_.barrier_mode_override=="fixed_lag")c.slack=policy_.periodic_lag;
     return c;
 }

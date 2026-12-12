@@ -3,6 +3,7 @@
 #include "scheduler/debt.h"
 #include "scheduler/barrier.h"
 #include "scheduler/qos.h"
+#include "scheduler/kv_consumer.h"
 #include "runtime/profile.h"
 #include "agent/adapter.h"
 
@@ -17,6 +18,7 @@ struct Admission {
     uint64_t kv_bytes=0,snapshot_bytes=0,staging_bytes=0;
     const char * reason="no_candidate";
     unsigned memory_rejections=0,occupancy_rejections=0,traffic_rejections=0,deadline_rejections=0;
+    unsigned budget_rejections=0;
 };
 struct AdmissionContext {
     QoS qos=QoS::GREEN;bool strict=false,tool_wait=false,deep_demand=true,htp_busy=false,idle=true,allow_b8=false;
@@ -29,6 +31,7 @@ struct AdmissionContext {
     unsigned words_per_layer=4096;
     bool capture_snapshot=false,secondary_available=true,probe_known=false;
     double rho_htp=1;
+    std::optional<KvRecoveryBudget> allowance;
 };
 struct ChunkContext {
     AdmissionContext resources;
@@ -37,6 +40,7 @@ struct ChunkContext {
     std::vector<unsigned> resume_depth; // zero where the checkpoint is absent or no longer valid
     size_t free_checkpoints=0;
     bool recovery_busy=false,full_history_on_gap=false;
+    bool sparse_selection=false;
     double optional_delay_ms=0,secondary_delay_ms=0;
 };
 class Coordinator {

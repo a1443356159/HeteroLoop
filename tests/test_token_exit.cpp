@@ -523,6 +523,127 @@ void consumer(){
         CHECK(rt.FinishMeasurements().truncated_rounds==((test==0||test==3)?2u:0u));
     }
 }
+KvConsumerPolicy consumer_policy(const std::string & name){
+    return KvConsumerPolicy::Parse(Json::ReadFile(std::string(HL_SOURCE_DIR)+"/experiments/consumer/"+name+".json"));
+}
+void consumer_config(){
+    for(const auto * name:{"full","selected","window","no_time"}){
+        const auto policy=consumer_policy(name);
+        CHECK(KvConsumerPolicy::Parse(policy.ToJson()).ToJson().Dump()==policy.ToJson().Dump());
+    }
+    const auto config=std::string(HL_SOURCE_DIR)+"/experiments/consumer/window.json";
+    const auto args=std::vector<std::string>{"hl","--mode","agent","--model","a","--prompt-file","p",
+        "--experiment","custom","--consumer-config",config};
+    for(auto target:{CliTarget::Cuda,CliTarget::Android})CHECK(ParseCli(args,target).consumer->budget.rounds==5);
+    for(auto value:{"baseline","throughput","e1_equiv"}){
+        auto bad=args;bad[2]=value;Throws([&]{ParseCli(bad,CliTarget::Cuda);});
+    }
+    auto bad=args;bad.insert(bad.end(),{"--barrier-mode-override","best_available"});
+    Throws([&]{ParseCli(bad,CliTarget::Cuda);});
+    auto j=consumer_policy("window").ToJson().object();
+    for(const auto * key:{"recent","max_optional_rounds","max_wait_ms","max_optional_ms","lookback","dependency"}){
+        auto invalid=j;invalid[key]=-1;Throws([&]{KvConsumerPolicy::Parse(invalid);});
+    }
+    j["dependency"]="selected";Throws([&]{KvConsumerPolicy::Parse(j);});
+    j["typo"]=1;Throws([&]{KvConsumerPolicy::Parse(j);});
+    KvRecoveryBudget b{3,8};b.Reserve(2,2);b.Settle(2,7);CHECK(b.rounds==1&&b.service_ms==1);
+    Throws([&]{b.Reserve(2,0.5);});b.Settle(0,9);CHECK(!b.service_ms);
+}
+void consumer_auto(){
+    for(unsigned test=0;test<6;++test){
+        RuntimeConfig c;c.capacity=16;c.hidden_pool_bytes=16*8192;c.policy.timing_policy="on_demand";
+        c.policy.chunk_size=1;c.policy.hysteresis_calm_window=0;c.consumer=consumer_policy("selected");
+        if(test==1)c.policy.bounded_max_round_gap=1;
+        if(test==2)c.consumer->max_wait_ms=0.01;
+        if(test==3)c.consumer->budget.rounds=1;
+        unsigned selected=0;
+        c.select_history=[&](const KvConsumerSignals & s){
+            CHECK(s.stage==AgentStage::TOOL_CALL&&!s.background&&s.end>0);
+            if(s.depth==4)++selected;
+            return std::vector<KvTarget>{{s.end>1?s.end-2:0,s.depth}};
+        };
+        HeteroLoopRuntime rt(profile(),backend(false,std::make_shared<MockProbe>()),backend(true,std::make_shared<MockProbe>()),c);
+        CHECK(rt.SubmitAgentEvent({"read","",1,1,0,AgentStage::TOOL_CALL,AgentEventKind::StartRequest})==EventDisposition::Accepted);
+        RouterInput in;in.features.valid=true;in.features.calibrated_low_risk=true;
+        in.future_demand_probability=0;in.exit_risk={0,0,0,0};in.decode_ms={10,1,10,10};
+        for(unsigned i=0;i<4;++i){in.features.observed_position=i;CHECK(rt.AdvanceStep(10+i,in).result.request.r_end==2);}
+        in.features.observed_position=4;in.decode_ms={10,10,10,1};
+        in.protect_output=test==4;in.features.calibrated_low_risk=test!=5;
+        const auto result=rt.AdvanceStep(19,in);
+        CHECK(result.status==StepStatus::Produced&&result.result.request.r_end==4);
+        CHECK(result.result.exact_dependency==bool(test)&&selected==unsigned(test<4));
+        const auto w=rt.FinishMeasurements();
+        CHECK(w.optional_reserved==(test<2?2u:0u)&&w.strict_rounds==(test?8u:0u));
+        if(test==2||test==3)CHECK(w.budget_holds);
+        if(!test)CHECK(rt.snapshot().slots[2][3].computed&&!rt.snapshot().slots[3][3].computed);
+        CHECK(rt.EnsureTargets({{4,4}},1)&&rt.snapshot().exact_prefix[3]==5);
+    }
+}
+void consumer_async(){
+    for(unsigned test=0;test<4;++test){
+        auto c=causal_config();c.consumer=consumer_policy(test==0?"full":test==1?"window":test==2?"no_time":"selected");
+        c.policy.timing_policy="demand_aware";c.policy.affinity_mode=test==1?"htp_only":"gpu_only";
+        if(test==3)c.consumer->budget.rounds=1;
+        HeteroLoopRuntime rt(profile(),backend(false,std::make_shared<MockProbe>()),backend(true,std::make_shared<MockProbe>()),c);
+        AgentEvent e{"read","",1,1,0,AgentStage::TOOL_CALL,AgentEventKind::StartRequest};
+        CHECK(rt.SubmitAgentEvent(e)==EventDisposition::Accepted);
+        for(unsigned i=0;i<7;++i)CHECK(rt.AdvanceStep(i,{}).result.request.r_end==2);
+        rt.Tick(1,true);CHECK(rt.FinishMeasurements().optional_reserved==0);
+        e.stage=AgentStage::TOOL_WAIT;e.kind=AgentEventKind::ToolIssued;e.call_id="one";e.revision=2;e.monotonic_us=2000;
+        CHECK(rt.SubmitAgentEvent(e)==EventDisposition::Accepted);
+        for(unsigned i=0;i<8;++i){rt.FinishMeasurements();rt.Tick(20+i*20,true);}
+        auto w=rt.FinishMeasurements();
+        CHECK(w.optional_reserved==(test==0?4u:test==1?5u:0u));
+        CHECK(w.background_primary+w.background_secondary==w.optional_reserved);
+        if(test!=1)CHECK(w.budget_holds);
+        if(test==1)CHECK(w.background_primary==5&&rt.snapshot().exact_prefix[3]==0);
+        const auto remaining=rt.remaining_budget().rounds;
+        e.stage=AgentStage::RESULT_REASONING;e.kind=AgentEventKind::ToolReturned;e.revision=3;e.monotonic_us=200000;
+        CHECK(rt.SubmitAgentEvent(e)==EventDisposition::Accepted);
+        ReadContract r;r.end=7;
+        CHECK(rt.EnsureRead(r,120).action==BarrierAction::Pass&&rt.snapshot().exact_prefix[3]==7);
+        CHECK(rt.remaining_budget().rounds==remaining&&rt.FinishMeasurements().strict_rounds==(test==0?10u:14u));
+        e.turn_id=2;e.revision=1;e.kind=AgentEventKind::StartRequest;e.call_id="";e.stage=AgentStage::PLANNING;
+        CHECK(rt.SubmitAgentEvent(e)==EventDisposition::Accepted&&rt.remaining_budget().rounds==c.consumer->budget.rounds);
+    }
+}
+void consumer_limits(){
+    auto c=causal_config();c.consumer=consumer_policy("selected");c.hidden_pool_bytes=8192;
+    HeteroLoopRuntime rt(profile(),backend(false,std::make_shared<MockProbe>()),backend(true,std::make_shared<MockProbe>()),c);
+    CHECK(rt.SubmitAgentEvent({"read","",1,1,0,AgentStage::TOOL_CALL,AgentEventKind::StartRequest})==EventDisposition::Accepted);
+    for(unsigned i=0;i<4;++i)CHECK(rt.AdvanceStep(i,{}).result.request.r_end==2);
+    CHECK(!rt.EnsureTargets({{3,4}},1,KvDependencies::Selected())); // no H2, replay costs four
+    CHECK(rt.QueueTargets({{3,4}},1,KvDependencies::Selected()));
+    CHECK(!rt.FinishMeasurements().optional_reserved);
+    CHECK(rt.EnsureTargets({{0,4}},1,KvDependencies::Selected()));
+    CHECK(rt.remaining_budget().rounds==0);
+    CHECK(rt.QueueTargets({{3,4}},1));
+    CHECK(rt.FinishMeasurements().optional_reserved==2);
+    ReadContract read;read.end=4;
+    CHECK(rt.EnsureRead(read,0).action==BarrierAction::Blocked);
+    CHECK(rt.EnsureRead(read,120).action==BarrierAction::Pass);
+    CHECK(rt.snapshot().exact_prefix[3]==4&&rt.remaining_budget().rounds==0);
+}
+void consumer_router(){
+    Coordinator co(profile(),PolicyConfig{},true);
+    ChunkContext x;x.stage=AgentStage::TOOL_CALL;x.resources.probe_known=true;x.free_checkpoints=5;
+    x.forecast.predicted_tool_window_ms=100;
+    Snapshot s;s.length=4;s.slots.resize(4);s.exact_prefix={4,4,0,0};x.resume_depth.assign(4,2);
+    x.resources.allowance=KvRecoveryBudget{2,20};
+    const auto cost=co.EstimateChunk(s,x).costs[1];
+    CHECK(cost.primary_batches+cost.secondary_batches==1&&cost.masked_ms>0&&cost.expected_stall_ms>=8);
+    x.resources.allowance->rounds=0;CHECK(!co.EstimateChunk(s,x).costs[1].masked_ms);
+    x.resources.allowance->rounds=100;x.sparse_selection=true;CHECK(!co.EstimateChunk(s,x).costs[1].masked_ms);
+    AdmissionContext a;a.allowance=KvRecoveryBudget{2,20};a.probe_known=true;a.resumable_tokens=1;
+    RecoveryJob j;j.begin=0;j.end=4;j.current_depth=2;j.target_depth=4;
+    CHECK(co.PlanRecovery(j,a).batch==1);
+    a.allowance->rounds=0;CHECK(co.PlanRecovery(j,a).action==Affinity::DEFER_HOLD);
+    a.need=RecoveryNeed::BlockedRead;CHECK(co.PlanRecovery(j,a).staging_bytes);
+    a.qos=QoS::URGENT;CHECK(!co.PlanRecovery(j,a).staging_bytes);
+    const KvConsumerSignals in{4,3,AgentStage::TOOL_CALL,QoS::GREEN,true,{},{},1,5,{2,10}};
+    for(auto t:{KvTarget{4,3},KvTarget{3,4},KvTarget{1,0}})
+        Throws([&]{SelectKvTargets({},in,[&](const auto &){return std::vector<KvTarget>{t};});});
+}
 void join_repair(){
     auto c=causal_config();c.policy.affinity_mode="gpu_only";
     auto gpu=std::make_shared<MockProbe>();gpu->wall_delay_ms=20;
@@ -592,6 +713,9 @@ int main(int argc,char ** argv){try{if(argc!=2)throw std::invalid_argument("test
     else if(s=="selective")selective();else if(s=="windowed")windowed();else if(s=="preview_guard")preview_guard();
     else if(s=="selective_async")selective_async();
     else if(s=="consumer")consumer();else if(s=="join_repair")join_repair();
+    else if(s=="consumer_auto")consumer_auto();else if(s=="consumer_async")consumer_async();
+    else if(s=="consumer_limits")consumer_limits();else if(s=="consumer_router")consumer_router();
+    else if(s=="consumer_config")consumer_config();
     else if(s=="bounded_priority")bounded_priority();
     else if(s=="guarded_chunks")guarded_chunks();else if(s=="stage_recovery")stage_recovery();
     else if(s=="reader_priority")reader_priority();

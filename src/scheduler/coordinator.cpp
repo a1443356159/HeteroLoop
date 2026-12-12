@@ -73,6 +73,10 @@ Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext
                 continue;
             }
             const double cost=a==Affinity::GPU_BACKFILL?(profile_.GpuBatch(query_len,b)*rounds+profile_.staging_ms()+prelude):htp;
+            if(!blocking&&c.allowance&&(!c.allowance->Fits(b*rounds,cost)||
+               (c.need==RecoveryNeed::ToolDeadline&&cost>c.remaining_window_ms))){
+                ++best.budget_rejections;continue;
+            }
             if(snapshot+staged>c.headroom_bytes){++best.memory_rejections;continue;}
             if(yellow&&!blocking){
                 if(policy_.yellow_max_batch_ms&&cost>policy_.yellow_max_batch_ms){++best.occupancy_rejections;continue;}
@@ -92,7 +96,7 @@ Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext
             }
         }
     }
-    if(!found)return hold(best.memory_rejections?"memory_budget":best.occupancy_rejections?"occupancy_budget":
+    if(!found)return hold(best.budget_rejections?"consumer_budget":best.memory_rejections?"memory_budget":best.occupancy_rejections?"occupancy_budget":
         best.traffic_rejections?"kv_budget":!c.secondary_available?"secondary_unavailable":"no_candidate");
     return best;
 }

@@ -21,7 +21,7 @@ add_library(heteroloop STATIC
   src/runtime/memory_ledger.cpp src/runtime/transport.cpp
   src/runtime/htp_owner.cpp src/runtime/adreno_worker.cpp src/runtime/r2_pipeline.cpp
   src/backends/mock/mock_backend.cpp src/backends/llama_cpp/adapter.cpp
-  src/scheduler/router.cpp src/scheduler/debt.cpp src/scheduler/barrier.cpp src/scheduler/kv_recovery_planner.cpp
+  src/scheduler/router.cpp src/scheduler/debt.cpp src/scheduler/barrier.cpp src/scheduler/kv_recovery_planner.cpp src/scheduler/kv_consumer.cpp
   src/scheduler/qos.cpp src/scheduler/coordinator.cpp src/scheduler/chunk_cost.cpp
   src/agent/adapter.cpp src/agent/agent_loop.cpp src/telemetry/json.cpp src/telemetry/emitter.cpp
   src/runtime/profile.cpp src/runtime/policy.cpp src/runtime/session.cpp src/runtime/replay.cpp src/runtime/engine.cpp
@@ -145,6 +145,7 @@ if(BUILD_TESTING)
     target_compile_options(heteroloop_token_exit_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
   endif()
   foreach(t signals staged equivalence conflicts cancellation contracts mixed_rebuild runtime demand_resume sparse_targets async_targets selective windowed preview_guard selective_async consumer join_repair lost_boundary suspended_conflict round_ancestry
+            consumer_config consumer_auto consumer_async consumer_limits consumer_router
             guarded_chunks stage_recovery checkpoint_pressure agent_generation reader_priority bounded_priority tool_handler)
     add_test(NAME token_exit_${t} COMMAND heteroloop_token_exit_tests ${t})
     set_tests_properties(token_exit_${t} PROPERTIES TIMEOUT 20)

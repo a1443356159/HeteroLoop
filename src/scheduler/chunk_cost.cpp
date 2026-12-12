@@ -43,6 +43,9 @@ ChunkEstimate Coordinator::EstimateChunk(const Snapshot & s,const ChunkContext &
     if(!policy_.debt_aware_router)unavailable="debt_disabled";
     else if(!x.forecast.future_demand_probability)unavailable="no_future_demand";
     else if(x.stage!=AgentStage::TOOL_CALL||!x.forecast.predicted_tool_window_ms)unavailable="no_predicted_wait";
+    // A mixed target is not guaranteed to advance a future Strict frontier.
+    else if(x.sparse_selection)unavailable="unverified_sparse_overlap";
+    else if(resources.allowance&&(!resources.allowance->rounds||!resources.allowance->service_ms))unavailable="consumer_budget";
     else if(!flags_.hetero_repair||policy_.timing_policy=="on_demand")unavailable="no_prescheduling";
     else if(resources.qos>=QoS::RED)unavailable="pressure_stop";
     else if(!resources.probe_known&&resources.qos==QoS::GREEN)unavailable="no_resource_sample";
@@ -144,6 +147,7 @@ ChunkEstimate Coordinator::EstimateChunk(const Snapshot & s,const ChunkContext &
                     ++cost.secondary_batches;
                     if(ctx.qos==QoS::YELLOW&&flags_.resource_admission)secondary_delay=policy_.yellow_batch_gap_ms;
                 }else ++cost.primary_batches;
+                if(ctx.allowance)ctx.allowance->Reserve(plan.batch*(max-job.current_depth),plan.predicted_ms);
                 remaining-=plan.batch*(max-job.current_depth);
                 if(!job.current_depth)replay_inputs-=plan.batch;
                 job.begin+=plan.batch;

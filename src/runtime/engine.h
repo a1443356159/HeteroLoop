@@ -13,6 +13,8 @@ struct RecoveryWork {
     uint64_t replay=0,discarded_repair=0,paused=0,resumed=0;
     uint64_t evicted_checkpoints=0,stale_checkpoints=0;
     uint64_t fallback_copies=0,truncated_rounds=0,approximate_targets=0;
+    uint64_t optional_reserved=0,budget_holds=0,strict_rounds=0;
+    double optional_predicted_ms=0,optional_backend_ms=0,optional_wait_ms=0;
     uint64_t prelude_calls=0,coda_calls=0,head_calls=0;
 };
 struct RuntimeConfig {
@@ -30,6 +32,8 @@ struct RuntimeConfig {
     std::function<void(const StagedResult &,unsigned)> observe_decode; // final result, first attempted depth
     // Pure preview. Can be called again at the same boundary after a blocked step.
     std::function<ChunkForecast(const ChunkSignals &)> forecast_chunk;
+    std::optional<KvConsumerPolicy> consumer;
+    KvTargetSelector select_history;
 };
 // Bind a sparse repair decision to this manager and this consumer position.
 // A request cannot authorize approximate history or replace the read barrier.
@@ -92,6 +96,7 @@ public:
     const PolicyConfig & policy() const {return config_.policy;}
     Features LatestFeatures() const;
     unsigned capacity() const {return config_.capacity;}
+    KvRecoveryBudget remaining_budget() const {CheckCoordinator();return remaining_;}
 private:
     struct Checkpoint {HiddenLease lease;unsigned depth;size_t words;uint64_t version,epoch;};
     struct Pending {
@@ -115,11 +120,15 @@ private:
     void ReconcileDebt();
     unsigned ResumeDepth(const Snapshot &,unsigned position) const;
     AdmissionContext ResourceContext(double now,unsigned length) const;
+    std::vector<KvTarget> ConsumerTargets(const Snapshot &,unsigned depth,bool background,double probability) const;
+    void ReserveOptional(unsigned rounds,double ms,const char * lane);
+    void SettleOptional(double predicted,const StagedResult &);
     ChunkEstimate EstimateChunk(const Snapshot &,const RouterInput &) const;
     void TraceChunk(const ChunkEstimate &,const RouterInput &,unsigned first,unsigned actual) const;
     void TrimCheckpoints(bool all);
     StagedResult Probe(int32_t token,std::optional<uint64_t> mixed_epoch);
-    bool Repair(unsigned position,unsigned target,KvDependencies={});
+    bool Repair(unsigned position,unsigned target,KvDependencies={},
+                std::chrono::steady_clock::time_point wait_started={});
     bool AcceptRepair(const GraphRequest &,const std::vector<float> &,KvDependencies,bool & exact);
     bool EnsureOutputs(unsigned end,uint64_t epoch);
     std::optional<GraphRequest> PrepareModuleRepair(unsigned position,unsigned target,bool full,bool secondary=false);
@@ -140,6 +149,7 @@ private:
     Coordinator coordinator_;
     GuardedChunkRouter chunk_;
     RecoveryWork work_;
+    KvRecoveryBudget remaining_;
     std::map<unsigned,Checkpoint> checkpoints_;
     std::vector<int32_t> tokens_;
     std::vector<KvTarget> queued_targets_;

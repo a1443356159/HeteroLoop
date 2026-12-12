@@ -90,6 +90,10 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
         }
         else if(a=="--dataset-file"&&target!=CliTarget::Replay)c.dataset_file=v;
         else if(a=="--token-exit-config"&&target!=CliTarget::Replay)c.token_exit_file=v;
+        else if(a=="--consumer-config"&&target!=CliTarget::Replay){
+            if(c.consumer)throw std::invalid_argument("duplicate consumer config");
+            c.consumer=KvConsumerPolicy::Parse(Json::ReadFile(v));
+        }
         else if((a=="--prefix-reuse"||a=="--tool-cache")&&target!=CliTarget::Replay){
             if(v!="0"&&v!="1")throw std::invalid_argument(a+" requires 0 or 1");
             agent_option=true;
@@ -148,6 +152,14 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
     if(c.matrix||(target!=CliTarget::Replay&&c.mode==DeviceMode::Matrix))for(const auto * k:{"adaptive_depth","demand_admission","resource_admission","hetero_repair","htp_full","profile_only"})
         if(c.file_values.count(k)||c.overrides.count(k))throw std::invalid_argument("matrix freezes B0..B5 feature flags; use single-arm overrides");
     (void)c.Effective(c.ablation);
+    if(c.consumer){
+        const auto p=c.Effective(c.ablation);
+        if(c.experiment!="custom"||p.htp_full||p.profile_only||p.barrier_mode_override=="best_available"||
+           !(c.mode==DeviceMode::Generate||c.mode==DeviceMode::Agent||c.mode==DeviceMode::ToolWait||
+             c.mode==DeviceMode::Unit||(c.mode==DeviceMode::Accuracy&&
+             (c.accuracy_kind=="completion"||c.accuracy_kind=="repaired_prefix"))))
+            throw std::invalid_argument("consumer-config requires custom live execution with bounded or strict history");
+    }
     if(c.accuracy_kind=="progressive_prefix"||c.accuracy_kind=="recovery_contract"){
         const auto policy=c.Effective(c.ablation);
         if(c.mode!=DeviceMode::Accuracy||c.experiment!="custom"||!c.token_exit_file.empty()||
@@ -205,6 +217,7 @@ std::string CliHelp(CliTarget t) {
     o<<" [--experiment ablation|custom] [--profile FILE] [--config FILE] [--ablation B0..B5] [--output JSONL] [--tool-window-ms N] [--warmup-tokens 2] [--measure-tokens 8] [--baseline-order reference_first|runtime_first]\nPrecedence: defaults < B arm < JSON files < CLI; B-arm feature flags and deployment safety bounds cannot be overridden. B0 requires R4; matrix fixes B1..B5 at R2. Custom mode has no B label.\n";
     if(t!=CliTarget::Replay)o<<"  accuracy: --dataset-file JSONL [--max-examples 128] [--accuracy-kind completion|repaired_prefix|progressive_prefix|recovery_contract]\n  token adaptive execution: --experiment custom --token-exit-config FILE (optional guarded chunks)\n  generate: --tool-result-file FILE [--tool-call-tokens N]\n  e1_equiv: --e1-recovery-lane primary|secondary\n";
     if(t!=CliTarget::Replay)o<<"  --mode agent --prompt-file TURNS.json [--prefix-reuse 1|0] [--tool-cache 1|0] [--max-new-tokens N per action] [--prefill-batch N]\n";
+    if(t!=CliTarget::Replay)o<<"  --experiment custom --consumer-config FILE (agent, generate, unit, e52_toolwait, accuracy completion/repaired_prefix)\n";
     if(t==CliTarget::Cuda)o<<"  --mode throughput --throughput-path native|runtime|staged|joint|serial|continuous|loop-suite --capacity 512 --prefill-batch N\n";
     if(t==CliTarget::Android)o<<"  --htp-baseline FILE (uncontended graph references matched to demo_build.json)\n";
     if(t==CliTarget::Cuda)o<<"  CUDA: --cuda-device 0 --cuda-vram-floor-mib 512 (both lanes use this physical GPU)\n"

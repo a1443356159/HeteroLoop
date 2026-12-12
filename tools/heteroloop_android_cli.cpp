@@ -102,6 +102,7 @@ void run_runtime(const CliConfig & c,const Profile & profile,const std::vector<l
     auto thermal=thermal_monitor(c);
     auto memory=ledger(policy);auto pair=create_pair(c,policy,memory,&out,thermal);
     RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;config.telemetry=&out;
+    config.consumer=c.consumer;
     if(!c.token_exit_file.empty())config.token_exit=TokenExitPolicy::Load(c.token_exit_file);
     config.physical_memory=memory;config.capture_device_snapshots=true;
     HtpInflationTracker inflation(profile);ForegroundFrameProbe foreground(c.probe_timeout_ms);ProcMemReader proc;
@@ -229,6 +230,7 @@ void run_generation(const CliConfig & c,const Profile & profile,const std::vecto
     const auto * vocab=llama_model_get_vocab(vocabulary.get());
     auto thermal=thermal_monitor(c);auto memory=ledger(policy);auto pair=create_pair(c,policy,memory,&out,thermal);
     RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;
+    config.consumer=c.consumer;
     config.telemetry=&out;config.physical_memory=memory;config.capture_device_snapshots=true;
     if(!c.token_exit_file.empty())config.token_exit=TokenExitPolicy::Load(c.token_exit_file);
     ForegroundFrameProbe foreground(c.probe_timeout_ms);HtpInflationTracker inflation(profile);ProcMemReader proc;
@@ -415,6 +417,7 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
             RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;
             config.physical_memory=memory;config.capture_device_snapshots=true;config.telemetry=&out;
             if(!baseline&&!c.token_exit_file.empty())config.token_exit=TokenExitPolicy::Load(c.token_exit_file);
+            if(!baseline)config.consumer=c.consumer;
             // Completion scoring reuses TOOL_CALL for its permissive exit policy
             // but has no subsequent tool dispatch or overlap opportunity.
             if(!repaired)config.token_exit.predicted_tool_window_ms=0;
@@ -487,11 +490,12 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
                             if(!std::isfinite(av)||!std::isfinite(bv))throw std::runtime_error("non-finite repaired KV");
                             const auto d=std::abs(av-bv);max_abs=std::max(max_abs,d);squared+=d*d;++words;mismatches+=a.data[j]!=b.data[j];}
                     }
-                    if(contract&&(words!=uint64_t(read.end)*4*24*4096||mismatches||
-                       reference_logits.at(0).size()!=last.result.logits.size()||
-                       std::memcmp(reference_logits.at(0).data(),last.result.logits.data(),last.result.logits.size()*sizeof(float))))
+                    const bool bitwise_logits=reference_logits.at(0).size()==last.result.logits.size()&&
+                       !std::memcmp(reference_logits.at(0).data(),last.result.logits.data(),last.result.logits.size()*sizeof(float));
+                    if(contract&&(words!=uint64_t(read.end)*4*24*4096||mismatches||!bitwise_logits))
                         throw std::runtime_error("Strict upgrade differs from Full R4 KV or probe logits");
                     out.Emit("accuracy_repair_kv",MonotonicMs(),{{"id",row.id},{"prefix_tokens",int(read.end)},
+                        {"probe_logits",int(last.result.logits.size())},{"fp32_logits_bitwise_equal",bitwise_logits},
                         {"strict_bitwise_contract_checked",contract},
                         {"fp16_words",double(words)},{"mismatched_words",double(mismatches)},{"fp16_bitwise_equal",mismatches==0},
                         {"kv_max_abs",max_abs},{"kv_rmse",words?std::sqrt(squared/words):0},{"probe_only",true}});
@@ -557,6 +561,7 @@ static void run_agent(const CliConfig & c,const Profile & profile,const PolicyCo
     auto thermal=thermal_monitor(c);auto memory=ledger(policy);auto pair=create_pair(c,policy,memory,&out,thermal);
     RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;
     config.reuse_snapshot_rows=true;
+    config.consumer=c.consumer;
     config.telemetry=&out;config.physical_memory=memory;config.capture_device_snapshots=true;
     if(!c.token_exit_file.empty())config.token_exit=TokenExitPolicy::Load(c.token_exit_file);
     HtpInflationTracker inflation(profile);ForegroundFrameProbe foreground(c.probe_timeout_ms);ProcMemReader proc;

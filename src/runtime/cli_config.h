@@ -1,5 +1,7 @@
 #pragma once
 #include "runtime/policy.h"
+#include "scheduler/kv_consumer.h"
+#include <optional>
 namespace heteroloop {
 enum class CliTarget { Replay, Android, Cuda };
 enum class DeviceMode { Unit, Equivalence, QoS, ToolWait, Matrix, WeightAudit, Generate, Baseline, Accuracy, Agent, Throughput };
@@ -13,6 +15,7 @@ struct CliConfig {
     unsigned cuda_device=0,cuda_vram_floor_mib=512,max_examples=128;
     std::string dataset_file;
     std::string token_exit_file;
+    std::optional<KvConsumerPolicy> consumer;
     std::string accuracy_kind="completion";
     std::string e1_recovery_lane="primary";
     std::string baseline_order="reference_first";
