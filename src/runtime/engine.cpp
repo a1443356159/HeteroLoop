@@ -289,13 +289,19 @@ StepOutput HeteroLoopRuntime::Prefill(const std::vector<int32_t> & inputs){
         {"readback_ms",x.readback_ms},{"import_ms",x.import_ms},{"workspace_ms",x.workspace_ms}});
     return {StepStatus::Produced,next,seq,std::move(x)};
 }
-StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
+StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input,const KvConsumerDemand * demand) {
     CheckCoordinator();PollCompletion();
     if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
     if(config_.flags.profile_only)return {StepStatus::Blocked,0,0,{}};
     if(!device_admission_open_||memory_->urgent()||coordinator_.qos.tier()==QoS::URGENT)return {StepStatus::Blocked,0,0,{}};
     auto s=kv_->AcquireSnapshot();
     if(s.length>=config_.capacity||coordinator_.agent.stage()==AgentStage::TOOL_WAIT)return {StepStatus::Blocked,0,0,{}};
+    if(demand){
+        if(demand->owner!=s.owner||demand->epoch!=s.prefix_epoch||demand->end!=s.length)
+            return {StepStatus::Blocked,0,0,{}};
+        if(s.layout.segmented())throw std::invalid_argument("explicit KV consumer requires per-loop Ouro");
+        (void)KvRecoveryPlanner::Plan(s,demand->targets,config_.policy.max_span_len,demand->dependencies);
+    }
     input.position=s.length;input.stage=coordinator_.agent.stage();input.qos=coordinator_.qos.tier();input.pending_debt=pending_debt();
     if(!input.features.valid)input.features=LatestFeatures();
     if(!config_.token_exit.joint_scheduling)
@@ -330,7 +336,32 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
     const bool low_risk=input.stage!=AgentStage::PLANNING&&input.stage!=AgentStage::RESULT_REASONING&&
         !input.protect_output&&input.features.valid&&input.features.calibrated_low_risk&&!input.features.protected_slot&&
         GuardAllowsShallow(input.features,s.length,config_.policy);
-    const auto mode=low_risk?ReadMode::BEST_AVAILABLE:ReadMode::STRICT_RECOVERY;
+    auto mode=low_risk?ReadMode::BEST_AVAILABLE:ReadMode::STRICT_RECOVERY;
+    if(demand&&s.length){
+        const auto depth=decision.target_out_depth;
+        const bool allow_mixed=demand->dependencies.truncated()&&low_risk&&!token_exit&&
+            !config_.policy.htp_full&&config_.policy.barrier_mode_override!="strict";
+        mode=ReadMode::STRICT_RECOVERY;
+        if(allow_mixed){
+            // Complete only selected rounds that this graph can consume.
+            // No competing update may be in flight while materializing holes.
+            PollCompletion(true);
+            auto targets=demand->targets;
+            for(auto & t:targets)t.round=std::min(t.round,depth);
+            if(!EnsureTargets(targets,s.prefix_epoch,demand->dependencies)||
+               !PrepareFallbacks(s.length,depth,s.prefix_epoch))return {StepStatus::Blocked,0,0,{}};
+            ReadContract read;read.prefix_epoch=s.prefix_epoch;read.end=s.length;read.round=depth;
+            read.mode=ReadMode::BOUNDED_APPROX;read.low_risk_calibrated=true;
+            if(kv_->CheckRead(read,config_.policy).action==BarrierAction::Pass)mode=read.mode;
+        }
+        // Protected or uncalibrated reads, a rejected bound, and guarded
+        // token continuations always get native history for the required round.
+        if(mode==ReadMode::STRICT_RECOVERY&&!EnsureTargets({{s.length-1,depth}},s.prefix_epoch))
+            return {StepStatus::Blocked,0,0,{}};
+        if(config_.telemetry)config_.telemetry->Emit("kv_consumer",now_,{{"end",int(s.length)},
+            {"round",int(depth)},{"dependency",demand->dependencies.name()},
+            {"target_count",int(demand->targets.size())},{"strict",mode==ReadMode::STRICT_RECOVERY}});
+    }
     bool suspended=false,started=false;
     auto trace=[&](const StagedResult & result,const TokenExitDecision & d){
         if(d.reason!="history_not_ready_or_changed"){
@@ -361,13 +392,21 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
     auto out=modules?session_->AdvanceModules({session_id_,s.prefix_epoch,s.length},token,decision.target_out_depth,
         force_full?TokenExitPolicy{}:step_policy,trace,admitted,restore):
         token_exit?session_->AdvanceAdaptiveStep({session_id_,s.prefix_epoch,s.length},token,step_policy,!force_full,trace,admitted,restore):
-        session_->AdvanceStep({session_id_,s.prefix_epoch,s.length},token,decision.target_out_depth,mode,low_risk);
+        session_->AdvanceStep({session_id_,s.prefix_epoch,s.length},token,decision.target_out_depth,mode,
+                              low_risk&&mode!=ReadMode::STRICT_RECOVERY);
     if(out.status!=StepStatus::Produced)return out;
     if(input.protect_output)chunk_={};
     if(step_policy.joint_scheduling)
         future_deep_=input.future_demand_probability>=config_.policy.future_demand_threshold;
     if(!token_exit)(void)coordinator_.PlanStep(input);
     const auto actual_depth=out.result.request.r_end;
+    unsigned native_depth=actual_depth;
+    if(demand){
+        const auto published=kv_->AcquireSnapshot();
+        native_depth=0;
+        while(native_depth<actual_depth&&strict_slot(published.slots[s.length][native_depth]))++native_depth;
+        out.result.exact_dependency=native_depth==actual_depth;
+    }
     if(guarded){
         const bool calm=!force_full&&CheckTokenConfidence(config_.token_exit,out.result.features,s.length,actual_depth).exit;
         proposal.Observe(actual_depth,calm,config_.policy);
@@ -396,12 +435,17 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
             {"router_feature_valid",input.features.valid},{"output_depth",int(actual_depth)}});
     }
     tokens_.push_back(token);
-    if(actual_depth<max_depth()) {
-        if(actual_depth<decision.target_kv_depth) {
-            auto lease=pool_->Reserve(s.prefix_epoch);if(lease){pool_->Write(*lease,out.result.hidden);checkpoints_.emplace(s.length,Checkpoint{*lease,actual_depth,out.result.hidden.size(),out.commit_seq,s.prefix_epoch});}
-            coordinator_.debt.Register(s.length,actual_depth,decision.target_kv_depth,s.prefix_epoch,token_exit?ReadMode::STRICT_RECOVERY:mode,now_,now_+1000);
+    if(native_depth<max_depth()) {
+        if(native_depth<decision.target_kv_depth) {
+            // A high-depth output using mixed history still has native debt.
+            // Never tag the mixed final hidden with a shallower exact stamp.
+            if(native_depth==actual_depth){
+                auto lease=pool_->Reserve(s.prefix_epoch);if(lease){pool_->Write(*lease,out.result.hidden);checkpoints_.emplace(s.length,Checkpoint{*lease,actual_depth,out.result.hidden.size(),out.commit_seq,s.prefix_epoch});}
+            }
+            coordinator_.debt.Register(s.length,native_depth,decision.target_kv_depth,s.prefix_epoch,
+                token_exit||native_depth!=actual_depth?ReadMode::STRICT_RECOVERY:mode,now_,now_+1000);
         }
-        if(!modules)htp_->Control([p=s.length,d=actual_depth](KvManager & kv){for(unsigned q=d+1;q<=4;++q)kv.Materialize(p,p+1,q);}).get();
+        if(!modules&&actual_depth<max_depth())htp_->Control([p=s.length,d=actual_depth](KvManager & kv){for(unsigned q=d+1;q<=4;++q)kv.Materialize(p,p+1,q);}).get();
         coordinator_.debt.SetDemand(config_.policy.timing_policy!="demand_aware"||!config_.flags.demand_admission||input.stage!=AgentStage::FINAL_RESPONSE||future_deep_);
     }
     if(config_.observe_decode)config_.observe_decode(out.result,decision.target_out_depth);
@@ -572,9 +616,19 @@ bool HeteroLoopRuntime::EnsureTargets(const std::vector<KvTarget> & targets,uint
     auto s=kv_->AcquireSnapshot();
     if(s.prefix_epoch!=epoch)return false;
     const auto limit=config_.policy.span_coalescing?config_.policy.max_span_len:1u;
-    if(KvRecoveryPlanner::Plan(s,targets,limit,dep).spans.empty())return true;
+    const auto initial=KvRecoveryPlanner::Plan(s,targets,limit,dep);
+    if(initial.spans.empty())return true;
     // A completion racing with demand may satisfy part or all of it.
-    if(pending_)gpu_->Cancel(SecondaryId(pending_->job));
+    if(pending_){
+        const auto & first=initial.spans.front();
+        const bool join=!dep.truncated()&&!s.layout.segmented()&&gpu_->produces_reference()&&
+            gate_&&!gate_->dependencies.truncated()&&!gate_->revoked->load()&&
+            pending_->begin==first.begin&&pending_->end<=first.end&&
+            pending_->depth>first.ready_depth&&pending_->depth<=first.target_depth;
+        if(!join)gpu_->Cancel(SecondaryId(pending_->job));
+        else if(config_.telemetry)config_.telemetry->Emit("recovery_join",now_,{
+            {"begin",int(pending_->begin)},{"end",int(pending_->end)},{"depth",int(pending_->depth)}});
+    }
     PollCompletion(true);
     s=kv_->AcquireSnapshot();
     if(s.prefix_epoch!=epoch)return false;
@@ -1010,7 +1064,8 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
         for(unsigned p=job->begin;request.recovery&&p<end;++p)hidden.push_back(checkpoints_.at(p).lease);
         request=PrepareRequest(std::move(request));
         memory_->Fence(*memory);
-        pending_=Pending{job->id,end,*memory,gpu_->SubmitBorrowed(std::move(request),std::move(hidden),gate.revoked),explicit_request};
+        pending_=Pending{job->id,end,*memory,gpu_->SubmitBorrowed(std::move(request),std::move(hidden),gate.revoked),
+            explicit_request,job->begin,job->target_depth};
         gate_=gate;
     }catch(...){
         htp_->CancelJob(SecondaryId(job->id));

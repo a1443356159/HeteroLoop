@@ -421,6 +421,9 @@ def main():
                     work=[r for r in rows if r['event']=='kv_work' and r['truncated_rounds']]
                     if not work or work[-1]['truncated_rounds']!=7 or work[-1]['approximate_targets']!=4:
                         raise RuntimeError('Incorrect repair round count')
+                    if (work[-1]['discarded_repair_rounds'] or work[-1]['fixed_replay_rounds'] or
+                        work[-1]['total_rounds']!=4*probes[0]['history']+7):
+                        raise RuntimeError('Strict upgrade repeated or discarded repair work')
                     batches=[r for r in rows if r['event']=='recovery_complete' and r.get('dependency')=='window']
                     if len(batches)!=3 or any(x['native_exact'] or x['lane']!='secondary' for x in batches):
                         raise RuntimeError('Missing asynchronous window recovery')

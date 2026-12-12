@@ -19,6 +19,7 @@ public:
     void Cancel(uint64_t job_id);
     uint64_t staged_seq() const {return staged_seq_.load(std::memory_order_acquire);}
     bool circuit_open() const {return failures_.load(std::memory_order_acquire)>=2;}
+    bool produces_reference() const {return backend_->produces_reference();}
 private:
     struct Work {
         GraphRequest request;

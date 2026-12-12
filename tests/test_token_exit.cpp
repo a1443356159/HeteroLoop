@@ -491,6 +491,48 @@ void selective_async(){
         CHECK(rt.snapshot().exact_prefix[3]==7&&!rt.pending_debt());
     }
 }
+void consumer(){
+    for(unsigned test=0;test<4;++test){
+        RuntimeConfig c;c.capacity=16;c.hidden_pool_bytes=16*8192;c.policy.timing_policy="on_demand";
+        c.policy.chunk_size=1;c.policy.hysteresis_calm_window=0;
+        if(test==3)c.policy.bounded_slack=1;
+        HeteroLoopRuntime rt(profile(),backend(false,std::make_shared<MockProbe>()),backend(true,std::make_shared<MockProbe>()),c);
+        CHECK(rt.SubmitAgentEvent({"read","",1,1,0,AgentStage::TOOL_CALL,AgentEventKind::StartRequest})==EventDisposition::Accepted);
+        RouterInput in;in.features.valid=true;in.features.calibrated_low_risk=true;
+        in.future_demand_probability=0;in.exit_risk={0,0,0,0};in.decode_ms={10,1,10,10};
+        for(unsigned i=0;i<4;++i){
+            in.features.observed_position=i;
+            CHECK(rt.AdvanceStep(10+i,in).result.request.r_end==2);
+        }
+        KvConsumerDemand d(rt.snapshot(),{{2,4}},KvDependencies::Selected());
+        in.features.observed_position=4;in.decode_ms={10,10,10,1};
+        in.protect_output=test==1;in.features.calibrated_low_risk=test!=2;
+        auto wrong=d;wrong.owner.reset();CHECK(rt.AdvanceStep(19,in,&wrong).status==StepStatus::Blocked);
+        const auto result=rt.AdvanceStep(19,in,&d);
+        CHECK(result.status==StepStatus::Produced&&result.result.request.r_end==4);
+        CHECK(result.result.exact_dependency==(test!=0));
+        CHECK(rt.AdvanceStep(19,in,&d).status==StepStatus::Blocked);
+        CHECK(rt.committed_steps()==5);
+        if(!test){
+            CHECK(rt.pending_debt()==10&&rt.snapshot().exact_prefix[3]==0);
+            CHECK(rt.snapshot().slots[4][3].computed&&!strict_slot(rt.snapshot().slots[4][3]));
+            CHECK(rt.checkpoint_count()==4&&rt.ProbeReference(20).status==BackendStatus::UNAVAILABLE);
+            CHECK(rt.EnsureTargets({{4,4}},1)&&rt.FinishMeasurements().replay==4);
+        }
+        CHECK(rt.snapshot().exact_prefix[3]==5&&!rt.pending_debt());
+        CHECK(rt.FinishMeasurements().truncated_rounds==((test==0||test==3)?2u:0u));
+    }
+}
+void join_repair(){
+    auto c=causal_config();c.policy.affinity_mode="gpu_only";
+    auto gpu=std::make_shared<MockProbe>();gpu->wall_delay_ms=20;
+    HeteroLoopRuntime rt(profile(),backend(false,std::make_shared<MockProbe>()),backend(true,gpu),c);
+    CHECK(rt.AdvanceStep(10,{}).result.request.r_end==2);
+    CHECK(rt.QueueTargets({{0,4}},1));
+    CHECK(rt.EnsureTargets({{0,4}},1));
+    auto w=rt.FinishMeasurements();
+    CHECK(w.background_secondary==2&&w.catchup==0&&w.discarded_repair==0&&rt.snapshot().exact_prefix[3]==1);
+}
 void lost_boundary(){
     auto c=causal_config();c.hidden_pool_bytes=8192;
     auto hp=std::make_shared<MockProbe>();
@@ -549,6 +591,7 @@ int main(int argc,char ** argv){try{if(argc!=2)throw std::invalid_argument("test
     else if(s=="suspended_conflict")suspended_conflict();else if(s=="round_ancestry")round_ancestry();
     else if(s=="selective")selective();else if(s=="windowed")windowed();else if(s=="preview_guard")preview_guard();
     else if(s=="selective_async")selective_async();
+    else if(s=="consumer")consumer();else if(s=="join_repair")join_repair();
     else if(s=="bounded_priority")bounded_priority();
     else if(s=="guarded_chunks")guarded_chunks();else if(s=="stage_recovery")stage_recovery();
     else if(s=="reader_priority")reader_priority();

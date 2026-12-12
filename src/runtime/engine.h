@@ -31,6 +31,17 @@ struct RuntimeConfig {
     // Pure preview. Can be called again at the same boundary after a blocked step.
     std::function<ChunkForecast(const ChunkSignals &)> forecast_chunk;
 };
+// Bind a sparse repair decision to this manager and this consumer position.
+// A request cannot authorize approximate history or replace the read barrier.
+struct KvConsumerDemand {
+    explicit KvConsumerDemand(const Snapshot & s,std::vector<KvTarget> t,KvDependencies d={})
+        :owner(s.owner),epoch(s.prefix_epoch),end(s.length),targets(std::move(t)),dependencies(d){}
+    std::shared_ptr<const int> owner;
+    uint64_t epoch;
+    unsigned end;
+    std::vector<KvTarget> targets;
+    KvDependencies dependencies;
+};
 // Coordinator calls are confined to the creating thread. There are exactly two device worker threads.
 class HeteroLoopRuntime {
 public:
@@ -38,7 +49,7 @@ public:
     ~HeteroLoopRuntime();
     EventDisposition SubmitAgentEvent(const AgentEvent &,bool defer_tool_tick=false);
     unsigned AlignPrompt(const std::string & session,const std::vector<int32_t> & prompt,bool reuse);
-    StepOutput AdvanceStep(int32_t token,RouterInput input);
+    StepOutput AdvanceStep(int32_t token,RouterInput input,const KvConsumerDemand * demand=nullptr);
     // One atomic Full R4 append for known inputs. Never invokes a sampler or tool.
     StepOutput Prefill(const std::vector<int32_t> & inputs);
     unsigned PrefillWidth(unsigned remaining,unsigned limit) const;
@@ -83,7 +94,11 @@ public:
     unsigned capacity() const {return config_.capacity;}
 private:
     struct Checkpoint {HiddenLease lease;unsigned depth;size_t words;uint64_t version,epoch;};
-    struct Pending {uint64_t job;unsigned end;MemoryLease memory;std::future<GpuCompletion> future;bool explicit_targets=false;};
+    struct Pending {
+        uint64_t job;unsigned end;MemoryLease memory;std::future<GpuCompletion> future;
+        bool explicit_targets=false;
+        unsigned begin=0,depth=0;
+    };
     struct HtpPending {
         uint64_t job;unsigned begin,end;std::future<StagedResult> staged;
         std::optional<std::future<CommitStatus>> committed;
