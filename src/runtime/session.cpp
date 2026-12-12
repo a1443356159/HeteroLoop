@@ -89,10 +89,10 @@ StepOutput InferenceSession::AdvanceStep(const StepKey & key,int32_t input,unsig
     GraphRequest r;r.id=next_id_++;r.begin=key.position;r.end=key.position+1;r.r_end=depth;r.tokens={input};r.device_generation=owner_.generation();
     ConfigureGraph(r,policy_);r.export_features=policy_.token_safety_guard;
     const auto prepare=Timer::now();
-    auto view=store_.AcquireRead(std::move(r),contract,policy_);
+    auto view=store_.AcquireRead(std::move(r),contract,policy_,true);
     if(!view.request)return {StepStatus::Blocked,0,0,{}};
     const auto duration=Since(prepare);
-    auto x=RunPrepared(std::move(*view.request));x.prepare_ms=duration;
+    auto x=RunPrepared(std::move(*view.request));x.prepare_ms+=duration;
     return Finish(key,input,std::move(x));
 }
 StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t input,const TokenExitPolicy & exit_policy,bool allow_early_exit,
@@ -115,7 +115,7 @@ StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t inp
         r.export_features=true;r.current_round_features=true;r.export_attention_probe=exit_policy.max_far_attention.has_value();return r;};
     ReadContract contract;contract.end=key.position;contract.round=allow_early_exit?exit_policy.min_depth:4;contract.prefix_epoch=key.epoch;
     auto preparing=Timer::now();
-    auto view=store_.AcquireRead(request(0,contract.round),contract,strict);
+    auto view=store_.AcquireRead(request(0,contract.round),contract,strict,true);
     double prepare_ms=Since(preparing);
     auto restore=[&](const KvReadView & blocked){
         if(blocked.decision.action!=BarrierAction::Blocked||!repair_history||cancelled_||
@@ -125,11 +125,11 @@ StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t inp
         return repair_history(needed)&&!cancelled_&&(!admitted||admitted());
     };
     if(!view.request&&restore(view)){
-        preparing=Timer::now();view=store_.AcquireRead(request(0,contract.round),contract,strict);
+        preparing=Timer::now();view=store_.AcquireRead(request(0,contract.round),contract,strict,true);
         prepare_ms+=Since(preparing);
     }
     if(!view.request)return {StepStatus::Blocked,0,0,{}};
-    auto x=RunPrepared(std::move(*view.request));CancelPending cancel{store_,x.request};x.prepare_ms=prepare_ms;
+    auto x=RunPrepared(std::move(*view.request));CancelPending cancel{store_,x.request};prepare_ms+=x.prepare_ms;x.prepare_ms=prepare_ms;
     for(;;){
         if(cancelled_||x.status==BackendStatus::CANCELLED)return {StepStatus::Cancelled,0,0,{}};
         if(x.status!=BackendStatus::OK||!Finite(x.logits)||!Finite(x.hidden))return {StepStatus::Error,0,0,{}};
@@ -143,13 +143,13 @@ StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t inp
         auto next=request(x.request.r_end,x.request.r_end+1);next.token_continuation=true;next.skip_tok_embd=true;next.hidden=x.hidden;
         contract.round=next.r_end;
         preparing=Timer::now();
-        auto continuation=store_.ContinueToken(next,x,contract,strict,owner_.generation());
+        auto continuation=store_.ContinueToken(next,x,contract,strict,owner_.generation(),true);
         prepare_ms+=Since(preparing);
         // No manager lock is held while the owner repairs history. Retain
         // the unpublished ticket, hidden, slices and snapshot lease. Never
         // rebase a stale ticket onto the new prefix, even after a valid repair.
         if(!continuation.request&&restore(continuation)){
-            preparing=Timer::now();continuation=store_.ContinueToken(std::move(next),x,contract,strict,owner_.generation());
+            preparing=Timer::now();continuation=store_.ContinueToken(std::move(next),x,contract,strict,owner_.generation(),true);
             prepare_ms+=Since(preparing);
         }
         if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
@@ -158,7 +158,7 @@ StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t inp
         auto slices=std::move(x.slices);for(auto & s:y.slices)slices.push_back(std::move(s));y.slices=std::move(slices);
         y.elapsed_ms+=x.elapsed_ms;y.graph_compute_ms+=x.graph_compute_ms;y.backend_wall_ms+=x.backend_wall_ms;
         y.import_ms+=x.import_ms;y.readback_ms+=x.readback_ms;y.workspace_ms+=x.workspace_ms;
-        y.prepare_ms=prepare_ms;
+        prepare_ms+=y.prepare_ms;y.prepare_ms=prepare_ms;
         y.admission_wait_ms+=x.admission_wait_ms;y.admission_probe_ms+=x.admission_probe_ms;y.queue_wait_ms+=x.queue_wait_ms;
         x=std::move(y);
         cancel.Reset(x.request);

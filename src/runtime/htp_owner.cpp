@@ -33,10 +33,21 @@ std::future<StagedResult> HtpOwner::Submit(GraphRequest r,std::shared_ptr<const 
         }
         if(r.device_generation!=generation()) { x.status=BackendStatus::STALE_GENERATION; p->set_value(x); return; }
         if(store_.IsCancelled(r)) { x.status=BackendStatus::CANCELLED; p->set_value(x); return; }
-        try { x=backend_->ExecuteAdmitted(r,[this,&r,&revoked]{
-            std::lock_guard<std::mutex> lock(mutex_);
-            return stopping_||(revoked&&revoked->load())||store_.IsCancelled(r);
-        }); } catch(...) { x.status=BackendStatus::SYNC_FAIL; }
+        try {
+            double prepare_ms=0;
+            if(reference_domain()==ReferenceDomain::CUDA&&!r.read_set.empty()&&!r.SnapshotSize()&&!r.modules){
+                const auto started=std::chrono::steady_clock::now();
+                if(!store_.ResolvePrimary(r,backend_->HasResidentPrefix(r))){
+                    x.status=BackendStatus::STALE_GENERATION;p->set_value(std::move(x));return;
+                }
+                prepare_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+            }
+            x=backend_->ExecuteAdmitted(r,[this,&r,&revoked]{
+                std::lock_guard<std::mutex> lock(mutex_);
+                return stopping_||(revoked&&revoked->load())||store_.IsCancelled(r);
+            });
+            x.prepare_ms+=prepare_ms;
+        } catch(...) { x.status=BackendStatus::SYNC_FAIL; }
         {
             std::lock_guard<std::mutex> guard(mutex_); ++submitted_;
             if(x.status==BackendStatus::SYNC_FAIL) { ++sync_fail_; open_=true; }

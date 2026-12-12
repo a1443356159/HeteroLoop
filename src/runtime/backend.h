@@ -26,6 +26,9 @@ protected:
     // returning or unwinding, including failure paths. Visibility is a separate
     // publication condition; cancellation never implies mid-kernel preemption.
     virtual StagedResult Execute(const GraphRequest &) = 0;
+    // Called on the reference worker, immediately before admission. The
+    // backend must also verify every stamp at the actual import boundary.
+    virtual bool HasResidentPrefix(const GraphRequest &){return false;}
     virtual bool Reset(uint64_t generation) = 0;
     virtual void ReleaseWorkspace() = 0;
     virtual void Shutdown() = 0;

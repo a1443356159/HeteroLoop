@@ -12,6 +12,7 @@ class KvTransaction {
     std::shared_ptr<const int> owner;
     uint64_t serial=0;
     std::atomic<uint64_t> published_version{0};
+    bool awaiting_prefix=false;
     KvTransactionState state=KvTransactionState::Prepared;
     std::optional<GraphRequest> prepared;
     std::weak_ptr<const std::vector<KVSlice>> payload;
@@ -96,7 +97,7 @@ SpanKVVersion KvManager::SpanVersion(unsigned b,unsigned e,unsigned target) cons
     if(v.completed_depth<target){v.exact_dependency=false;v.quality_class=ApproxQualityClass::REUSE_APPROX;}
     v.target_depth=std::max(v.target_depth,v.completed_depth);return v;
 }
-GraphRequest KvManager::PrepareLocked(GraphRequest r,bool token_extension) {
+GraphRequest KvManager::PrepareLocked(GraphRequest r,bool token_extension,bool prefer_resident) {
     if(r.prefill){
         r.snapshot.reference_domain=reference_domain_;
         validate_graph(r);
@@ -125,6 +126,11 @@ GraphRequest KvManager::PrepareLocked(GraphRequest r,bool token_extension) {
         if (r.recovery) r.read_set.push_back({p, r.r_begin, state_.slots[p][r.r_begin-1].version});
         for (unsigned q = (r.token_continuation?0:r.r_begin) + 1; q <= r.r_end; ++q) r.target_set.push_back({p, q, state_.slots[p][q-1].version});
     }
+    if(prefer_resident&&reference_domain_==ReferenceDomain::CUDA&&!cached_rows_.empty()&&!r.read_set.empty()){
+        auto prepared=IssueLocked(std::move(r));
+        prepared.kv_transaction->awaiting_prefix=true;
+        return prepared;
+    }
     if(!cached_rows_.empty()&&!r.read_set.empty())CaptureRows(r);
     else if(capture_ledger_&&!r.read_set.empty()) {
         const auto bytes=uint64_t(r.read_set.size())*planes_.words_per_token()*sizeof(uint16_t);
@@ -141,6 +147,24 @@ GraphRequest KvManager::PrepareLocked(GraphRequest r,bool token_extension) {
         r.snapshot_reservation=std::move(payload);
     }
     return IssueLocked(std::move(r));
+}
+bool KvManager::ResolvePrimary(GraphRequest & r,bool resident){
+    std::lock_guard<std::mutex> lock(mutex_);CheckWriter();
+    const auto & t=r.kv_transaction;
+    if(!t||t->owner!=identity_)return false;
+    if(!t->awaiting_prefix)return true;
+    // Binding the payload later is safe only if the complete original read
+    // set still exists. Never rebase a ticket onto a newer version.
+    if(stats_.closed||!t->prepared||t->state!=KvTransactionState::Prepared||
+       !SameRequest(r,*t->prepared)||state_.prefix_epoch!=r.snapshot.prefix_epoch)return false;
+    for(const auto & s:r.read_set)if(state_.slots[s.position][s.round-1].version!=s.version)return false;
+    if(resident)++stats_.resident_reads;
+    else{
+        ++stats_.resident_misses;
+        CaptureRows(r);t->rows=r.snapshot_rows;
+    }
+    t->awaiting_prefix=false;
+    return true;
 }
 void KvManager::CaptureRows(GraphRequest & r){
     // One charge per physical row. Cache eviction drops only the manager's
@@ -215,7 +239,7 @@ BarrierDecision KvManager::CheckRead(const ReadContract & c,const PolicyConfig &
     if(stats_.closed)return {BarrierAction::Blocked,0,0};
     return DemandDrivenCausalBarrier{p}.Check(state_,c,blocked,hard);
 }
-KvReadView KvManager::AcquireRead(GraphRequest r,const ReadContract & c,const PolicyConfig & p) {
+KvReadView KvManager::AcquireRead(GraphRequest r,const ReadContract & c,const PolicyConfig & p,bool prefer_resident) {
     validate_graph(r,true);
     std::lock_guard<std::mutex> lock(mutex_);
     if(stats_.closed)return {{BarrierAction::Blocked,0,0},{}};
@@ -224,9 +248,9 @@ KvReadView KvManager::AcquireRead(GraphRequest r,const ReadContract & c,const Po
         throw std::invalid_argument("KV read contract does not cover decode");
     const auto decision=DemandDrivenCausalBarrier{p}.Check(state_,c);
     if(decision.action!=BarrierAction::Pass)return {decision,{}};
-    return {decision,PrepareLocked(std::move(r))};
+    return {decision,PrepareLocked(std::move(r),false,prefer_resident)};
 }
-KvReadView KvManager::ContinueToken(GraphRequest r,const StagedResult & previous,const ReadContract & c,const PolicyConfig & p,uint64_t generation) {
+KvReadView KvManager::ContinueToken(GraphRequest r,const StagedResult & previous,const ReadContract & c,const PolicyConfig & p,uint64_t generation,bool prefer_resident) {
     validate_graph(r);
     const auto & old=previous.request;
     if(!r.token_continuation||r.begin!=old.begin||r.end!=old.end||r.r_begin!=old.r_end||
@@ -241,7 +265,7 @@ KvReadView KvManager::ContinueToken(GraphRequest r,const StagedResult & previous
     const auto decision=DemandDrivenCausalBarrier{strict}.Check(state_,contract);
     if(decision.action!=BarrierAction::Pass)return {decision,{}};
     CancelLocked(old.kv_transaction);PruneTransactions();
-    return {decision,PrepareLocked(std::move(r),true)};
+    return {decision,PrepareLocked(std::move(r),true,prefer_resident)};
 }
 void KvManager::PruneTransactions() {
     for(auto i=transactions_.begin();i!=transactions_.end();) {
@@ -290,6 +314,7 @@ CommitStatus KvManager::ValidatePreparedLocked(const StagedResult & result,uint6
     if(!t||t->owner!=identity_)return CommitStatus::Invalid;
     if(t->state==KvTransactionState::Cancelled)return CommitStatus::Cancelled;
     if(t->state!=KvTransactionState::Prepared)return CommitStatus::Conflict;
+    if(t->awaiting_prefix)return CommitStatus::Invalid;
     if(result.request.device_generation!=generation)return CommitStatus::StaleGeneration;
     if(result.request.snapshot.prefix_epoch!=state_.prefix_epoch)return CommitStatus::Conflict;
     if(!SameRequest(result.request,*t->prepared)||!SameOwner(result.request.snapshot_slices,t->payload)||

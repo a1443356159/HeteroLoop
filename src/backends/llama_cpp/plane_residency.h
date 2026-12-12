@@ -11,8 +11,7 @@ class PlaneResidency {
     std::vector<std::array<uint64_t,kRounds>> versions_;
     std::shared_ptr<KvTransaction> pending_;
     unsigned begin_=0,end_=0,first_=0,last_=0;
-public:
-    void Begin(const GraphRequest & r){
+    void Reconcile(const GraphRequest & r){
         if(!r.snapshot.owner||r.snapshot.owner!=owner_||r.snapshot.prefix_epoch!=epoch_||r.device_generation!=generation_){
             owner_=r.snapshot.owner;epoch_=r.snapshot.prefix_epoch;generation_=r.device_generation;
             versions_.assign(r.snapshot.slots.size(),{});
@@ -22,6 +21,16 @@ public:
             for(unsigned p=begin_;p<end_&&p<versions_.size();++p)
                 for(unsigned q=first_;q<last_;++q)versions_[p][q]=version;
         }
+        pending_.reset();
+    }
+public:
+    bool Covers(const GraphRequest & r){
+        Reconcile(r);
+        for(const auto & s:r.read_set)if(s.position>=r.begin||!Hit(s))return false;
+        return true;
+    }
+    void Begin(const GraphRequest & r){
+        Reconcile(r);
         pending_=r.kv_transaction;begin_=r.begin;end_=r.end;first_=r.r_begin;last_=r.r_end;
         for(unsigned p=r.begin;p<r.end&&p<versions_.size();++p)versions_[p]={};
     }

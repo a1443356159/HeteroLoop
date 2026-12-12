@@ -266,6 +266,25 @@ void packed(){
     q.snapshot.reference_domain=ReferenceDomain::HEXAGON;q.end=11;q.tokens.resize(8);
     rejects([&]{validate_graph(q);});
 }
+void resident(){
+    auto ledger=std::make_shared<PhysicalMemoryLedger>();
+    KvManager kv(16,4,ledger,64,ReferenceDomain::CUDA,{},true);
+    auto probe=std::make_shared<MockProbe>();
+    HtpOwner owner(std::make_unique<MockBackend>(profile(),false,probe,4,ReferenceDomain::CUDA,true),kv);
+    GraphRequest r;r.tokens={1};r.device_generation=owner.generation();
+    auto first=owner.Submit(kv.Prepare(r)).get();CHECK(owner.Commit(first).get()==CommitStatus::Committed);
+    r.begin=1;r.end=2;r.tokens={2};ReadContract read;read.end=1;read.round=4;read.prefix_epoch=kv.AcquireSnapshot().prefix_epoch;
+    auto get=[&](){return kv.AcquireRead(r,read,{},true).request.value();};
+    auto pending=get();CHECK(!pending.snapshot_rows&&pending.SnapshotSize()==0);
+    StagedResult fake;fake.request=pending;fake.reference_domain=ReferenceDomain::CUDA;fake.staging_visible=true;
+    CHECK(owner.Commit(fake).get()==CommitStatus::Invalid);
+    pending=get();auto restored=owner.Submit(pending).get();
+    CHECK(restored.request.SnapshotSize()==4&&kv.Stats().resident_misses==1);
+    CHECK(restored.request.SnapshotAt(3).data==kv.ReadSlice(0,4));CHECK(kv.Cancel(pending));
+    pending=get();owner.Control([](KvManager & k){k.InvalidatePrefix(0);}).get();
+    CHECK(owner.Submit(pending).get().status==BackendStatus::STALE_GENERATION);
+    CHECK(kv.Cancel(pending)&&probe->order.size()==2);
+}
 void options(){
     for(const auto target:{CliTarget::Android,CliTarget::Cuda}){
         std::vector<std::string> args={"cli","--mode","agent","--model","m","--prompt-file","p","--ablation","B0"};
@@ -287,6 +306,7 @@ int main(int argc,char ** argv){
         CHECK(argc==2);const std::string t=argv[1];
         if(t=="full")turns(false,true);else if(t=="cold")turns(false,false);else if(t=="joint")turns(true,true);
         else if(t=="prefill")prefill();else if(t=="packed")packed();else if(t=="batch")turns(true,true,64);
+        else if(t=="resident")resident();
         else if(t=="cache")cache();else if(t=="schema")schema();else if(t=="failures")failures();else if(t=="prefix")prefix();
         else if(t=="mirror")mirror();else if(t=="rows")rows();else if(t=="options")options();else throw std::invalid_argument("unknown agent test");
     }catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}

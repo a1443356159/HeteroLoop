@@ -78,6 +78,7 @@ LlamaDeviceBindings binding(const CudaOptions & o,const std::shared_ptr<CudaResi
     LlamaDeviceBindings b;b.model=s->model;b.backend=s->backend;b.planes=s->planes;
     b.gpu_worker=secondary;b.graph_cache_enabled=o.policy.graph_cache_enabled;b.workspace_limit_bytes=o.workspace_bytes;
     b.import_snapshot=[s](const GraphRequest & r){return s->import(r,true);};
+    if(!secondary)b.resident=[s](const GraphRequest & r){return s->residency.Covers(r);};
     auto pool=std::make_shared<TransferPool>();pool->host=memory->host;
     b.transfer_storage=[pool](size_t words){return pool->Acquire(words);};
     b.transfer=[](TransferDirection,TransportMode mode,const GraphRequest &){return mode==TransportMode::STAGING_COPY;};

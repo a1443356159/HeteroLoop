@@ -28,6 +28,10 @@ struct OwnedLlamaState {
     bool import(const GraphRequest & r,bool incremental=false) {
         if(incremental)residency.Begin(r);
         if(r.read_set.empty())return true;
+        if(incremental&&!r.SnapshotSize()){
+            for(const auto & s:r.read_set)if(s.position>=r.begin||!residency.Hit(s))return false;
+            return true;
+        }
         if(r.SnapshotSize()!=r.read_set.size())return false;
         // Validate the complete transaction before touching private backend planes.
         for(size_t i=0;i<r.read_set.size();++i){

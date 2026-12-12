@@ -18,6 +18,7 @@ struct KvManagerStats {
     uint64_t prepared=0, committed=0, conflicts=0, cancelled=0, rejected=0;
     uint64_t invalidated_computed=0,invalidated_copies=0,preserved_replay_slots=0;
     uint64_t snapshot_rows_reused=0,snapshot_rows_copied=0;
+    uint64_t resident_reads=0,resident_misses=0;
     size_t pending=0;
     bool closed=false;
 };
@@ -53,11 +54,11 @@ public:
     SpanKVVersion SpanVersion(unsigned begin,unsigned end,unsigned target=4) const;
     BarrierDecision CheckRead(const ReadContract &,const PolicyConfig & = {},double blocked_ms=0,double hard_ms=1000) const;
     // Barrier evaluation and snapshot capture use the same lock and metadata version.
-    KvReadView AcquireRead(GraphRequest,const ReadContract &,const PolicyConfig & = {});
+    KvReadView AcquireRead(GraphRequest,const ReadContract &,const PolicyConfig & = {},bool prefer_resident=false);
     // Atomically validate a fenced, unpublished token result and extend its
     // transaction. Earlier slices remain private; final Commit publishes all
     // rounds once. A changed dependency blocks extension and requires replay.
-    KvReadView ContinueToken(GraphRequest,const StagedResult &,const ReadContract &,const PolicyConfig &,uint64_t generation);
+    KvReadView ContinueToken(GraphRequest,const StagedResult &,const ReadContract &,const PolicyConfig &,uint64_t generation,bool prefer_resident=false);
     GraphRequest Prepare(GraphRequest);
     GraphRequest PrepareRecovery(GraphRequest,const std::vector<KvResumeBoundary> &);
     CommitStatus Commit(const StagedResult &,uint64_t device_generation);
@@ -85,7 +86,9 @@ public:
     }
     CommitStatus CommitRecovery(const StagedResult & r,uint64_t generation) { return Commit(r,generation); }
 private:
-    GraphRequest PrepareLocked(GraphRequest,bool token_extension=false);
+    friend class HtpOwner;
+    bool ResolvePrimary(GraphRequest &,bool resident);
+    GraphRequest PrepareLocked(GraphRequest,bool token_extension=false,bool prefer_resident=false);
     GraphRequest IssueLocked(GraphRequest);
     CommitStatus CommitModule(const StagedResult &);
     CommitStatus ValidatePreparedLocked(const StagedResult &,uint64_t) const;

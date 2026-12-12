@@ -246,7 +246,7 @@ StepOutput HeteroLoopRuntime::Prefill(const std::vector<int32_t> & inputs){
         auto * l=static_cast<MemoryLease *>(p);mem->Release(*l,true);delete l;
     });
     const auto prep=std::chrono::steady_clock::now();
-    auto view=kv_->AcquireRead(std::move(r),read,strict);
+    auto view=kv_->AcquireRead(std::move(r),read,strict,true);
     const double prepare_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-prep).count();
     if(!view.request)return {StepStatus::Blocked,0,0,{}};
     struct Cancel {KvManager & kv;const GraphRequest & r;~Cancel(){kv.Cancel(r);}} cancel{*kv_,*view.request};
@@ -264,7 +264,7 @@ StepOutput HeteroLoopRuntime::Prefill(const std::vector<int32_t> & inputs){
     const auto publish=std::chrono::steady_clock::now();
     if(htp_->Commit(std::move(payload)).get()!=CommitStatus::Committed)return {StepStatus::Error,0,0,{}};
     x.publish_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-publish).count();
-    x.prepare_ms=prepare_ms;
+    x.prepare_ms+=prepare_ms;
     const auto seq=kv_->Receipt(*view.request).value().commit_seq;
     x.request.snapshot_rows.reset();x.request.snapshot_slices.reset();x.request.snapshot_reservation.reset();
     x.request.kv_transaction.reset();x.host_reservation=std::move(charge);
@@ -692,6 +692,7 @@ RecoveryWork HeteroLoopRuntime::FinishMeasurements(){
         {"invalidated_computed",double(stats.invalidated_computed)},{"invalidated_copies",double(stats.invalidated_copies)},
         {"preserved_replay_slots",double(stats.preserved_replay_slots)},
         {"snapshot_rows_reused",double(stats.snapshot_rows_reused)},{"snapshot_rows_copied",double(stats.snapshot_rows_copied)},
+        {"resident_reads",double(stats.resident_reads)},{"resident_misses",double(stats.resident_misses)},
         {"evicted_checkpoints",double(w.evicted_checkpoints)},{"stale_checkpoints",double(w.stale_checkpoints)},
         {"live_checkpoints",double(checkpoints_.size())},
         {"total_rounds",double(w.foreground+w.catchup+w.background_primary+w.background_secondary)}});

@@ -275,7 +275,7 @@ def main():
                         if controls.setdefault('reference',identity)!=identity:raise RuntimeError('Prefix reuse changed the Full R4 transcript')
                     elif name=='agent-joint' and not any(r['event']=='chunk_plan' for r in rows):raise RuntimeError('Joint chunk path missing')
                     work=next(r for r in rows if r['event']=='kv_work')
-                    if not work['snapshot_rows_reused'] or not work['snapshot_rows_copied']:raise RuntimeError('Missing snapshot reuse')
+                    if not work['resident_reads']:raise RuntimeError('Missing version-checked CUDA prefix reuse')
                 if name=='accuracy-r4':
                     summary=next(r for r in rows if r['event']=='accuracy_summary')
                     if summary['logit_max_abs']!=0 or summary['top1_agreement']!=1:raise RuntimeError('Full R4 self-reference mismatch')
