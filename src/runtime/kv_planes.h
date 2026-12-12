@@ -12,7 +12,11 @@ public:
 // Storage only. Versions, read contracts and asynchronous publication belong to KvManager.
 class ContiguousKVPlaneManager {
 public:
-    explicit ContiguousKVPlaneManager(unsigned capacity = 2048, unsigned words_per_layer = 4096,ModelLayout layout={});
+    explicit ContiguousKVPlaneManager(unsigned capacity = 2048, unsigned words_per_layer = 4096,ModelLayout layout={},bool lazy=false);
+    void AllocateDense();
+    void ReserveHost(unsigned begin,unsigned end);
+    void DropHost(unsigned begin,unsigned end);
+    uint64_t allocated_bytes() const;
     void Write(const KVSlice & slice);
     void WritePacked(unsigned begin,unsigned end,const uint16_t * data,size_t words);
     bool Matches(const KVSlice &) const;
@@ -29,5 +33,8 @@ private:
     ModelLayout layout_;
     unsigned offset(unsigned round) const;
     std::vector<std::vector<uint16_t>> planes_;
+    // Alternative host fallback for device-owned KV. One allocation per
+    // materialized position, in [round][layer][K then V] order.
+    std::vector<std::vector<uint16_t>> fallback_;
 };
 } // namespace heteroloop

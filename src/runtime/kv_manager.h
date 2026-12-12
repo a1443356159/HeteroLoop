@@ -20,6 +20,7 @@ struct KvManagerStats {
     uint64_t snapshot_rows_reused=0,snapshot_rows_copied=0;
     uint64_t resident_reads=0,resident_misses=0;
     uint64_t native_prefill_tokens=0,native_decode_tokens=0,exported_tokens=0;
+    uint64_t host_payload_bytes=0;
     size_t pending=0;
     bool closed=false;
 };

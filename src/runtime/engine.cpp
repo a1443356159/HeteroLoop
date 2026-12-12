@@ -704,6 +704,7 @@ RecoveryWork HeteroLoopRuntime::FinishMeasurements(){
         {"resident_reads",double(stats.resident_reads)},{"resident_misses",double(stats.resident_misses)},
         {"native_prefill_tokens",double(stats.native_prefill_tokens)},{"native_decode_tokens",double(stats.native_decode_tokens)},
         {"exported_tokens",double(stats.exported_tokens)},
+        {"host_kv_payload_bytes",double(stats.host_payload_bytes)},
         {"evicted_checkpoints",double(w.evicted_checkpoints)},{"stale_checkpoints",double(w.stale_checkpoints)},
         {"live_checkpoints",double(checkpoints_.size())},
         {"total_rounds",double(w.foreground+w.catchup+w.background_primary+w.background_secondary)}});

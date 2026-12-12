@@ -295,12 +295,12 @@ void native_kv(){
     LlamaCppHooks h;h.reset=[](uint64_t){return true;};
     h.resident=[&](const GraphRequest & r){return residency.ResidentRows(r);};
     h.native_storage=[&]()->NativeKvExport{
-        return [&](unsigned a,unsigned b)->std::shared_ptr<const uint16_t>{
-            if(fail_export)return {};
+        return [&](unsigned a,unsigned b)->NativeKvSpan{
             ++exports;
             const auto count=size_t(b-a)*96*4;
             std::shared_ptr<uint16_t> data(new uint16_t[count],std::default_delete<uint16_t[]>());
-            std::fill_n(data.get(),count,uint16_t(42));return data;
+            for(size_t i=0;i<count;++i)data.get()[i]=uint16_t(i+1);
+            return {data,fail_export?count-1:count};
         };
     };
     h.run=[&](const GraphRequest & r){
@@ -330,17 +330,20 @@ void native_kv(){
     CHECK(kv.Stats().resident_reads==2&&kv.Stats().snapshot_rows_copied==0);
     owner.Control([](KvManager & k){CHECK(k.RetainPrompt({7,8,9},true)==2);}).get();
     CHECK(owner.Commit(owner.Submit(append(2)).get()).get()==CommitStatus::Committed);
-    CHECK(exports==0);
+    CHECK(exports==0&&kv.Stats().host_payload_bytes==0);
     GraphRequest sec;sec.begin=4;sec.end=5;sec.tokens={9};
     fail_export=true;
     rejects([&]{owner.Control([&](KvManager & k){k.Prepare(sec);}).get();});
     CHECK(kv.Stats().exported_tokens==0);
     fail_export=false;
     owner.Control([&](KvManager & k){
-        auto other=k.Prepare(sec);CHECK(other.SnapshotSize()==16&&other.SnapshotAt(15).data.front()==42);
+        auto other=k.Prepare(sec);CHECK(other.SnapshotSize()==16&&other.SnapshotAt(15).data.front()==1159);
         CHECK(k.Cancel(other));
     }).get();
-    CHECK(exports==1&&kv.Stats().exported_tokens==4&&kv.ReadSlice(0,2).front()==42);
+    CHECK(exports==2&&kv.Stats().exported_tokens==4&&kv.ReadSlice(0,2).front()==385);
+    CHECK(kv.Stats().host_payload_bytes==4*96*4*2);
+    owner.Control([](KvManager & k){CHECK(k.RetainPrompt({1},false)==0);}).get();
+    CHECK(kv.Stats().host_payload_bytes==0);
 }
 void resident(){
     auto ledger=std::make_shared<PhysicalMemoryLedger>();
@@ -385,6 +388,7 @@ void partial(){
 void options(){
     for(const auto target:{CliTarget::Android,CliTarget::Cuda}){
         std::vector<std::string> args={"cli","--mode","agent","--model","m","--prompt-file","p","--ablation","B0"};
+        CHECK(ParseCli(args,target).prefill_batch==(target==CliTarget::Cuda?128u:1u));
         auto pp=args;pp.insert(pp.end(),{"--prefill-batch","4"});CHECK(ParseCli(pp,target).prefill_batch==4);
         pp.back()="128";if(target==CliTarget::Android)rejects([&]{ParseCli(pp,target);});
         pp[2]="throughput";pp.insert(pp.end(),{"--throughput-path","native","--capacity","512"});

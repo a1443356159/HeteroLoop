@@ -251,10 +251,10 @@ def main():
                     path=next(r['path'] for r in rows if r['event']=='throughput_phase')
                     if path in ('runtime','joint','staged'):
                         w=next(r for r in reversed(rows) if r['event']=='kv_work')
-                        record['storage']={k:w[k] for k in ('native_prefill_tokens','native_decode_tokens','exported_tokens')}
+                        record['storage']={k:w[k] for k in ('native_prefill_tokens','native_decode_tokens','exported_tokens','host_kv_payload_bytes')}
                         if path!='staged' and w['native_prefill_tokens']!=512:raise RuntimeError('Expected four native prefills')
-                        if path=='runtime' and (w['native_decode_tokens']!=128 or w['exported_tokens']):raise RuntimeError('Unexpected Full R4 staging')
-                        if path=='staged' and any(record['storage'].values()):raise RuntimeError('Staged control bypassed')
+                        if path=='runtime' and (w['native_decode_tokens']!=128 or w['exported_tokens'] or w['host_kv_payload_bytes']):raise RuntimeError('Unexpected Full R4 staging')
+                        if path=='staged' and (w['native_prefill_tokens'] or w['native_decode_tokens'] or w['exported_tokens']):raise RuntimeError('Staged control bypassed')
                     for phase in ['prefill','decode','mixed']:
                         samples=[r for r in rows if r['event']=='throughput_phase' and not r['warmup'] and r['phase']==phase]
                         if not samples:continue

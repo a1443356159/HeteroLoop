@@ -19,7 +19,7 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         if(!binding->native_storage)return {};
         return [weak=std::weak_ptr<LlamaDeviceBindings>(binding)](unsigned first,unsigned end){
             auto live=weak.lock();
-            return live?live->native_storage(first,end):std::shared_ptr<const uint16_t>{};
+            return live?live->native_storage(first,end):NativeKvSpan{};
         };
     };
     h.run=[binding](const GraphRequest & r){

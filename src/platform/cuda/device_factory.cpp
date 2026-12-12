@@ -84,7 +84,7 @@ LlamaDeviceBindings binding(const CudaOptions & o,const std::shared_ptr<CudaResi
     b.transfer_storage=[pool](size_t words){return pool->Acquire(words);};
     if(!secondary&&o.native_storage){
         b.native_storage=[s,pool,memory,floor=uint64_t(o.policy.mem_floor_mib)*MiB](unsigned begin,unsigned end)
-                ->std::shared_ptr<const uint16_t>{
+                ->NativeKvSpan{
             if(!llama_hl_is_owner(s->backend)||begin>=end||end>s->options.capacity)return {};
             const auto host=ReadAvailableMemory();
             if(!host.mem_known||host.mem_available<floor||!memory->refresh())return {};
@@ -100,7 +100,7 @@ LlamaDeviceBindings binding(const CudaOptions & o,const std::shared_ptr<CudaResi
                 ggml_backend_tensor_get_async(s->backend,p.v,out+words,size_t(begin)*4096,2*words);
             }
             if(!s->fence())return {};
-            return dst;
+            return {std::move(dst),words*2*s->planes.size()};
         };
     }
     b.transfer=[](TransferDirection,TransportMode mode,const GraphRequest &){return mode==TransportMode::STAGING_COPY;};

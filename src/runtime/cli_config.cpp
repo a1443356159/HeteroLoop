@@ -161,6 +161,7 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
     if(c.trace!="A"&&c.trace!="B"&&c.trace!="C")throw std::invalid_argument("trace must be A, B or C");
     if(c.load!="Idle"&&c.load!="Steady-FG"&&c.load!="Burst-FG")throw std::invalid_argument("unknown foreground load");
     if(target!=CliTarget::Replay&&!c.help){
+        if(target==CliTarget::Cuda&&c.mode==DeviceMode::Agent&&!batch_option)c.prefill_batch=128;
         if(batch_option&&c.mode!=DeviceMode::Agent&&c.mode!=DeviceMode::Throughput)throw std::invalid_argument("prefill-batch requires agent or throughput");
         if(c.mode==DeviceMode::Throughput){
             if(target!=CliTarget::Cuda||c.throughput_path.empty()||c.capacity!=512||!batch_option)

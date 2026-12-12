@@ -67,7 +67,8 @@ struct KVSlice {
 class KvTransaction;
 // Owner-only, fenced export of consecutive complete FP16 positions, in
 // [round][layer][K,V][position][width/2] order. Storage has no sequence state.
-using NativeKvExport=std::function<std::shared_ptr<const uint16_t>(unsigned,unsigned)>;
+struct NativeKvSpan {std::shared_ptr<const uint16_t> data;size_t words=0;};
+using NativeKvExport=std::function<NativeKvSpan(unsigned,unsigned)>;
 struct ModuleInputs;
 struct GraphRequest {
     uint64_t id = 0, revision = 1, device_generation = 1;

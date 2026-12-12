@@ -59,7 +59,8 @@ template<class T> bool SameOwner(const std::shared_ptr<T> & a,const std::weak_pt
 }
 }
 KvManager::KvManager(unsigned c,unsigned w,std::shared_ptr<PhysicalMemoryLedger> ledger,size_t max_pending,ReferenceDomain domain,ModelLayout layout,bool reuse_snapshot_rows)
-    :layout_(layout),planes_(c,w,layout),capture_ledger_(std::move(ledger)),max_pending_(max_pending),reference_domain_(domain) {
+    :layout_(layout),planes_(c,w,layout,domain==ReferenceDomain::CUDA&&reuse_snapshot_rows&&bool(ledger)),
+     capture_ledger_(std::move(ledger)),max_pending_(max_pending),reference_domain_(domain) {
     if(!max_pending_)throw std::invalid_argument("KV pending capacity");
     state_.slots.resize(c);
     state_.owner=identity_;
@@ -79,7 +80,9 @@ void KvManager::CheckWriter() const {
 }
 void KvManager::BindNativeStorage(NativeKvExport reader){
     CheckWriter();
-    if(!reader||reference_domain_!=ReferenceDomain::CUDA||cached_rows_.empty()||layout_.segmented())return;
+    if(!reader||reference_domain_!=ReferenceDomain::CUDA||cached_rows_.empty()||layout_.segmented()){
+        planes_.AllocateDense();return;
+    }
     device_versions_.resize(state_.slots.size());
     export_=std::move(reader);
 }
@@ -113,8 +116,8 @@ void KvManager::ExportLocked(unsigned begin,unsigned end){
             ++p;
         }
         auto data=export_(first,p);
-        if(!data)throw std::runtime_error("native KV export unavailable");
-        planes_.WritePacked(first,p,data.get(),size_t(p-first)*kRounds*planes_.words_per_token());
+        if(!data.data)throw std::runtime_error("native KV export unavailable");
+        planes_.WritePacked(first,p,data.data.get(),data.words);
         std::fill(device_versions_.begin()+first,device_versions_.begin()+p,0);
         stats_.exported_tokens+=p-first;
     }
@@ -163,7 +166,7 @@ GraphRequest KvManager::PrepareLocked(GraphRequest r,bool token_extension,bool p
     // A single complete native append never needs rollback storage for its
     // unpublished tail. Continuations, approximate history and repairs stage.
     r.device_append=export_&&prefer_resident&&r.begin==state_.length&&!r.r_begin&&r.r_end==kRounds&&
-        !r.recovery&&!r.fixed_token_replay&&!r.token_continuation&&!r.current_round_features&&
+        !r.recovery&&!r.fixed_token_replay&&!r.token_continuation&&
         r.tokens.size()==r.end-r.begin&&state_.exact_prefix[kRounds-1]==r.begin;
     r.read_set.clear(); r.target_set.clear();
     // Conservative read set: all rounds in the causal prefix plus the resume boundary.
@@ -358,6 +361,7 @@ bool KvManager::IsCancelled(const GraphRequest & r) const {
 }
 KvManagerStats KvManager::Stats() const {
     std::lock_guard<std::mutex> lock(mutex_);auto stats=stats_;
+    stats.host_payload_bytes=planes_.allocated_bytes();
     for(const auto & entry:transactions_)if(auto t=entry.second.lock())
         if(t->state==KvTransactionState::Prepared)++stats.pending;
     return stats;
@@ -448,6 +452,8 @@ CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t gene
     }
     if(!publish)return CommitStatus::Committed;
     if(export_&&!r.device_append)ExportLocked(r.begin,std::min(r.end,state_.length));
+    // Allocate every required host position before altering any committed bytes.
+    if(!r.device_append)planes_.ReserveHost(r.begin,r.end);
     // Derive closure from authoritative provenance, never trust a backend's 'exact' flag.
     // A fused R1..R4 graph reads R4 history only after producing R1..R3.
     // Propagate each stamp to its own round and later rounds, never backwards.
@@ -492,6 +498,7 @@ CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t gene
     }
     // Shadow payload has already been validated in full; host copies cannot partially fail.
     if(r.device_append){
+        planes_.DropHost(r.begin,r.end);
         std::fill(device_versions_.begin()+r.begin,device_versions_.begin()+r.end,seq);
         (r.prefill?stats_.native_prefill_tokens:stats_.native_decode_tokens)+=r.end-r.begin;
         fenced_append_.reset();
@@ -588,6 +595,7 @@ unsigned KvManager::RetainPrompt(const std::vector<int32_t> & prompt,bool reuse)
     if(keep==state_.length)return keep;
     ++state_.prefix_epoch;++state_.commit_seq;
     state_.retained_prefix=keep;
+    planes_.DropHost(keep,state_.length);
     for(unsigned p=0;p<state_.length;++p){
         if(p>=keep){
             if(export_)device_versions_[p]=0;
@@ -606,6 +614,7 @@ void KvManager::InvalidatePrefix(unsigned from) {
     if (from > state_.length) throw std::out_of_range("prefix mutation");
     ++state_.prefix_epoch; ++state_.commit_seq;
     state_.retained_prefix=0;
+    planes_.DropHost(from,state_.length);
     if(export_)std::fill(device_versions_.begin()+from,device_versions_.end(),0);
     if(layout_.segmented())for(unsigned p=from;p<state_.length;++p)state_.modules[p]={};
     for (unsigned p = 0; p < state_.length; ++p) for (auto & s : state_.slots[p]) {
@@ -620,8 +629,8 @@ std::vector<uint16_t> KvManager::ReadSlice(unsigned p,unsigned q) const {
         CheckWriter();
         if(!q||q>kRounds||!state_.slots[p][q-1].valid)throw std::out_of_range("native KV coordinate");
         auto span=export_(p,p+1);
-        if(!span)throw std::runtime_error("native KV read unavailable");
-        const auto * start=span.get()+size_t(q-1)*planes_.words_per_token();
+        if(!span.data||span.words!=size_t(kRounds)*planes_.words_per_token())throw std::runtime_error("native KV read unavailable");
+        const auto * start=span.data.get()+size_t(q-1)*planes_.words_per_token();
         return {start,start+planes_.words_per_token()};
     }
     if(layout_.segmented()&&(p>=state_.length||!q||q>layout_.loops||!state_.slots[p][q-1].valid))
