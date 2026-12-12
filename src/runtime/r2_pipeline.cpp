@@ -29,6 +29,7 @@ R2Pipeline::R2Pipeline(KvManager & kv,HtpOwner & owner,PolicyConfig p,LoopSchedu
 GraphRequest R2Pipeline::Input(const std::vector<int32_t> & ids,unsigned depth,bool prefill){
     GraphRequest r;r.id=++id_;r.begin=position_;r.end=position_+unsigned(ids.size());
     r.r_end=depth;r.tokens=ids;r.prefill=prefill;r.device_generation=owner_.generation();
+    r.snapshot.reference_domain=kv_.reference_domain(); // AcquireRead validates width before capturing the snapshot.
     ConfigureGraph(r,policy_);
     ReadContract read;read.end=position_;read.round=depth;read.prefix_epoch=epoch_;read.mode=ReadMode::STRICT_RECOVERY;
     auto view=kv_.AcquireRead(std::move(r),read,policy_,true);

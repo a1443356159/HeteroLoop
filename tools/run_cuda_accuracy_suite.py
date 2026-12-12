@@ -53,6 +53,8 @@ def verify_events(rows,mode):
     elif mode=='baseline':
         summaries=[r for r in rows if r['event']=='baseline_comparison']
         if len(summaries)!=1 or not summaries[0]['sampled_ids_equal']:raise RuntimeError('Baseline output mismatch')
+    elif mode=='throughput' and any(r['event']=='loop_trial' for r in rows):
+        loop_summary(rows)
     elif mode=='throughput':
         phases=[r for r in rows if r['event']=='throughput_phase']
         native=[r for r in rows if r['event']=='native_context']
@@ -113,11 +115,65 @@ def verify_events(rows,mode):
         if arms!=list(range(6)) or len(summaries)!=6 or not all(r['strict_pass'] for r in summaries):raise RuntimeError('Incomplete/failed six-arm matrix')
     elif not any(r['event']=='device_summary' and r['strict_pass'] for r in rows):raise RuntimeError('Strict did not pass')
 
+def loop_summary(rows):
+    """Validate the six schedules and report fully drained decode rates."""
+    expected={'native':(32,0,0,0,0), 'full':(32,0,0,0,32), 'shallow':(32,0,0,0,32),
+              'serial':(64,0,32,32,64), 'delayed4':(40,0,32,8,40), 'paired':(33,31,32,32,64)}
+    final,=[r for r in rows if r['event']=='loop_summary']
+    inputs,=[r['input_ids'] for r in rows if r['event']=='throughput_inputs']
+    if not final['paired_verified'] or final['pending'] or len(inputs)!=172:
+        raise RuntimeError('Unverified loop run')
+    def table(event):
+        vals=[r for r in rows if r['event']==event]
+        data={(r['ar'],r['trial'],r['path']):r for r in vals}
+        if len(vals)!=len(data) or len(vals)!=(84 if event=='loop_trial' else 42):
+            raise RuntimeError('Missing or repeated loop records')
+        return data
+    trials,kv,outputs=map(table,['loop_trial','loop_kv_check','loop_output_check'])
+    result={}
+    for ar in (False,True):
+        mode=result['greedy' if ar else 'fixed']={}
+        for path,counts in expected.items():
+            series=[trials[ar,t,path] for t in range(7)]
+            for t,r in enumerate(series):
+                if (r['warmup']!=(t==0) or r['steps']!=32 or r['wall_ms']<=r['drain_ms'] or
+                    len(r['output_gaps_ms'])!=32 or len(r['outputs'])!=32 or len(r['inputs'])!=32 or
+                    tuple(r[k] for k in ('graphs','pairs','repaired','repair_batches','commits'))!=counts):
+                    raise RuntimeError('Incorrect loop accounting: '+path)
+                ref=trials[ar,t,'native' if path in ('native','full') else 'shallow']
+                if (r['inputs']!=ref['inputs'] or r['outputs']!=ref['outputs'] or
+                    (ar and r['inputs'][1:]!=r['outputs'][:-1]) or
+                    (not ar and r['inputs']!=inputs[128:160])):
+                    raise RuntimeError('Unexpected token stream: '+path)
+            timed=series[1:]
+            walls=[r['wall_ms'] for r in timed]
+            gaps=sorted(ms for r in timed for ms in r['output_gaps_ms'])
+            stats=mode[path]={k:statistics.median(r[k] for r in timed) for k in
+                              ('prefill_ms','drain_ms','graph_ms','backend_ms','readback_ms','wall_ms')}
+            stats.update(tps=32000/statistics.median(walls),wall_samples_ms=walls,
+                         graphs=counts[0],paired_graphs=counts[1],p95_output_ms=gaps[int(.95*len(gaps))],
+                         repeatable=all(r['outputs']==series[0]['outputs'] for r in timed))
+            if path not in ('serial','delayed4','paired'):continue
+            checks=[kv[ar,t,path] for t in range(7)]
+            out=[outputs[ar,t,path] for t in range(7)]
+            if any(x['kv_fp16']['values']!=32*4*24*4096 or x['probe_fp32']['values']!=49152 or
+                   x['reference_input_ids']!=r['inputs'] or y['r2_logits']['values']!=32*49152 or
+                   not y['same_top1'] for x,y,r in zip(checks,out,series)):
+                raise RuntimeError('Incomplete equivalence check')
+            for field,values in [('kv_fp16',checks),('probe_fp32',checks),('r2_logits',out)]:
+                stats[field]={'values_per_trial':values[0][field]['values'],
+                              'max_changed':max(r[field]['changed'] for r in values),
+                              'max_abs':max(r[field]['max_abs'] for r in values)}
+                if path=='paired' and stats[field]['max_changed']:
+                    raise RuntimeError('Mixed graph drift in '+field)
+    return result
+
+
 def main():
     global GPU
     import fcntl
     parser=argparse.ArgumentParser();parser.add_argument('--label',required=True);parser.add_argument('--build-label',required=True)
-    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed'],default='accuracy')
+    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop'],default='accuracy')
     parser.add_argument('--gpu-uuid',default=GPU)
     args=parser.parse_args()
     if not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',args.gpu_uuid):raise ValueError('Explicit GPU UUID required')
@@ -149,6 +205,10 @@ def main():
         ('baseline-runtime-first','baseline',['--ablation','B0','--config','configs/demo_b0.json','--warmup-tokens','2','--measure-tokens','8','--baseline-order','runtime_first']),
         ('generate-r4','generate',['--ablation','B0','--config','configs/demo_b0.json','--max-new-tokens','8']),
         ('generate-token-confidence','generate',['--experiment','custom','--config','configs/token_adaptive.json','--token-exit-config','experiments/token_exit/experimental_logits.json','--max-new-tokens','8'])]
+    if args.suite=='loop':
+        cases=[('loop-suite','throughput',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json',
+                '--timing-policy','on_demand','--prompt-file','prompts/throughput.txt',
+                '--throughput-path','loop-suite','--prefill-batch','128'])]
     if args.suite=='speed':
         controls={}
         full=['--ablation','B0','--config','configs/demo_b0.json']
@@ -233,7 +293,10 @@ def main():
                 if process.returncode:raise RuntimeError('CUDA CLI failed: '+name)
                 rows=[json.loads(line) for line in (run/'events.jsonl').read_text().splitlines() if line.strip()]
                 verify_events(rows,mode)
-                if mode=='throughput':
+                if args.suite=='loop':
+                    record['loop']=loop_summary(rows)
+                    record['events_sha256']=digest(run/'events.jsonl')
+                elif mode=='throughput':
                     tokens=next(r['input_ids'] for r in rows if r['event']=='throughput_inputs')
                     if controls.setdefault('inputs',tokens)!=tokens:raise RuntimeError('Throughput history changed')
                     graphs=checks=continuations=packed=0
