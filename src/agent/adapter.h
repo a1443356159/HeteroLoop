@@ -16,7 +16,7 @@ struct AgentEvent {
 };
 class AgentRuntimeAdapter {
 public:
-    EventDisposition SubmitAgentEvent(const AgentEvent &);
+    EventDisposition SubmitAgentEvent(const AgentEvent &,double coordinator_ms=0);
     AgentStage stage() const {return stage_;}
     bool early_tool_return() const {return early_return_;}
     bool tool_deadline_known() const {return stage_==AgentStage::TOOL_WAIT&&predicted_return_!=0;}

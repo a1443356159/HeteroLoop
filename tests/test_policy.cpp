@@ -65,6 +65,21 @@ void debt_policy(){
     }
     // Completing optional FP16 work must not silently re-enqueue it on every token.
     SpanDebtQueue q;auto id=q.Register(0,2,4,1,ReadMode::BEST_AVAILABLE,0,100);q.SetDemand(true);q.Transition(id,DebtState::DISPATCHED_GPU);q.Advance(id,1,false);q.SetDemand(true);CHECK(!q.Next(0,1));q.RequireStrict();CHECK(q.Next(0,1));
+    for(bool exact:{false,true}){
+        SpanDebtQueue split;
+        for(unsigned i=0;i<4;++i)split.Register(i,2,4,1,ReadMode::BEST_AVAILABLE,0,100);
+        split.SetDemand(true);const auto job=split.Next(0,1);CHECK(job&&job->end==4);
+        split.Transition(job->id,DebtState::DISPATCHED_GPU);split.Advance(job->id,2,exact);
+        CHECK(split.pending_rounds()==4&&split.Next(0,1)->begin==2);
+        split.RequireStrict();
+        if(exact){
+            CHECK(!split.Next(0,1));
+            Snapshot invalidated;invalidated.length=4;invalidated.exact_prefix={4,4,0,0};
+            split.Reconcile(invalidated);
+        }
+        const auto reopened=split.Next(0,1);
+        CHECK(reopened&&reopened->begin==0&&reopened->end==2&&split.pending_rounds()==8);
+    }
 }
 Snapshot snapshot(){
     Snapshot s;s.length=8;s.slots.resize(8);s.exact_prefix.fill(8);
@@ -73,6 +88,14 @@ Snapshot snapshot(){
 }
 void barrier_policy(){
     auto s=snapshot();s.slots[7][3].computed=false;s.slots[7][3].exact_dependency=false;s.slots[7][3].quality=ApproxQualityClass::REUSE_APPROX;s.slots[7][3].oldest_approx=7;s.slots[7][3].max_round_gap=2;
+    for(auto override_mode:{"best_available","bounded","fixed_lag"}){
+        PolicyConfig policy;policy.barrier_mode_override=override_mode;
+        DemandDrivenCausalBarrier b(policy);ReadContract strict;strict.end=8;
+        CHECK(b.Effective(strict).mode==ReadMode::STRICT_RECOVERY);
+        CHECK(b.Check(snapshot(),strict).action==BarrierAction::Pass);
+        CHECK(b.Check(s,strict,policy.strict_escalation_ms).action==BarrierAction::HtpCatchUp);
+        CHECK(b.Check(s,strict,1000).action==BarrierAction::StrictTimeout);
+    }
     ReadContract c;c.end=8;c.low_risk_calibrated=true;PolicyConfig p;
     CHECK(DemandDrivenCausalBarrier(p).Check(s,c,1).action==BarrierAction::Blocked);p.strict_escalation_ms=1;CHECK(DemandDrivenCausalBarrier(p).Check(s,c,1).action==BarrierAction::HtpCatchUp);
     p=PolicyConfig{};p.barrier_mode_override="best_available";CHECK(DemandDrivenCausalBarrier(p).Check(s,c).action==BarrierAction::Pass);c.low_risk_calibrated=false;CHECK(DemandDrivenCausalBarrier(p).Check(s,c).action==BarrierAction::Blocked);c.low_risk_calibrated=true;
@@ -81,6 +104,9 @@ void barrier_policy(){
     p.bounded_max_debt=0;CHECK(DemandDrivenCausalBarrier(p).Check(s,c).action==BarrierAction::Blocked);p.bounded_escalation_ms=2;CHECK(DemandDrivenCausalBarrier(p).Check(s,c,2).action==BarrierAction::HtpCatchUp);p.bounded_max_debt=1;CHECK(DemandDrivenCausalBarrier(p).Check(s,c).action==BarrierAction::Pass);
     p.barrier_mode_override="fixed_lag";p.periodic_lag=1;s.slots[7][3].oldest_approx=6;CHECK(DemandDrivenCausalBarrier(p).Check(s,c).action==BarrierAction::Blocked);p.periodic_lag=2;CHECK(DemandDrivenCausalBarrier(p).Check(s,c).action==BarrierAction::Pass);
     s=snapshot();s.slots[7][3].numeric=NumericClass::CROSS_BACKEND_FP16;c.mode=ReadMode::STRICT_RECOVERY;c.allow_cross_backend=true;p=PolicyConfig{};
+    auto best=c;best.mode=ReadMode::BEST_AVAILABLE;best.allow_cross_backend=false;
+    CHECK(DemandDrivenCausalBarrier(p).Check(s,best).action==BarrierAction::Blocked);
+    best.allow_cross_backend=true;CHECK(DemandDrivenCausalBarrier(p).Check(s,best).action==BarrierAction::Pass);
     CHECK(DemandDrivenCausalBarrier(p).Check(s,c).action==BarrierAction::Blocked);p.allow_calibrated_gpu_strict=true;CHECK(DemandDrivenCausalBarrier(p).Check(s,c).action==BarrierAction::Pass);
     CHECK(!strict_slot(s.slots[7][3]));c.allow_cross_backend=false;CHECK(DemandDrivenCausalBarrier(p).Check(s,c).action==BarrierAction::Blocked);c.allow_cross_backend=true;c.low_risk_calibrated=false;CHECK(DemandDrivenCausalBarrier(p).Check(s,c).action==BarrierAction::Blocked);
     // Execute a chain of GPU repairs: causal closure may advance, native HTP ancestry may not.

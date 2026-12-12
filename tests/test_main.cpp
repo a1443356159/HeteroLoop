@@ -187,10 +187,21 @@ void preemption_test(){
 }
 void agent_test(){
     AgentRuntimeAdapter a;AgentEvent e{"s","",1,1,100,AgentStage::PLANNING,AgentEventKind::StartRequest};CHECK(a.SubmitAgentEvent(e)==EventDisposition::Accepted);CHECK(a.SubmitAgentEvent(e)==EventDisposition::Duplicate);
+    CHECK(a.SubmitAgentEvent({"s","call",1,2,200,AgentStage::TOOL_CALL,AgentEventKind::ToolIssued})==EventDisposition::Stale);
+    CHECK(a.SubmitAgentEvent({"s","",1,2,200,AgentStage::TOOL_WAIT,AgentEventKind::StageChanged})==EventDisposition::Stale);
     e={"s","call",1,2,200,AgentStage::TOOL_WAIT,AgentEventKind::ToolIssued};CHECK(a.SubmitAgentEvent(e)==EventDisposition::Accepted);a.PredictToolWindow(1200);
+    for(const auto kind:{AgentEventKind::StageChanged,AgentEventKind::ToolReturned})
+        CHECK(a.SubmitAgentEvent({"s","call",1,3,250,AgentStage::FINAL_RESPONSE,kind})==EventDisposition::Stale);
+    CHECK(a.SubmitAgentEvent({"s","other",1,3,250,AgentStage::TOOL_WAIT,AgentEventKind::ToolIssued})==EventDisposition::Stale);
+    CHECK(a.SubmitAgentEvent({"s","",2,1,250,AgentStage::PLANNING,AgentEventKind::StartRequest})==EventDisposition::Stale);
+    CHECK(a.stage()==AgentStage::TOOL_WAIT&&a.tool_deadline_known());
     e={"s","call",1,3,250,AgentStage::RESULT_REASONING,AgentEventKind::ToolReturned};CHECK(a.SubmitAgentEvent(e)==EventDisposition::Accepted);CHECK(a.early_tool_return());CHECK(a.SubmitAgentEvent(e)==EventDisposition::Duplicate);
     e.revision=2;e.monotonic_us=210;CHECK(a.SubmitAgentEvent(e)==EventDisposition::Stale);e.turn_id=0;e.revision=8;CHECK(a.SubmitAgentEvent(e)==EventDisposition::Stale);
     e={"s","missing",1,4,300,AgentStage::RESULT_REASONING,AgentEventKind::ToolReturned};CHECK(a.SubmitAgentEvent(e)==EventDisposition::Stale);
+    CHECK(a.SubmitAgentEvent({"s","other",1,4,300,AgentStage::TOOL_WAIT,AgentEventKind::ToolIssued,500})==EventDisposition::Accepted);
+    CHECK(a.SubmitAgentEvent({"s","call",1,5,350,AgentStage::RESULT_REASONING,AgentEventKind::ToolReturned})==EventDisposition::Stale);
+    CHECK(a.SubmitAgentEvent({"s","",1,5,350,AgentStage::TOOL_WAIT,AgentEventKind::Cancel})==EventDisposition::Accepted);
+    CHECK(!a.tool_deadline_known());
 }
 void debt_test(){
     SpanDebtQueue q;uint64_t id=0;for(unsigned i=0;i<20;++i)id=q.Register(i,2,4,1,ReadMode::STRICT_RECOVERY,0,400);

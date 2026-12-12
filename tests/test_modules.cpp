@@ -228,6 +228,24 @@ void guard(){
     CHECK(r.rt.AdvanceStep(4,{}).status==StepStatus::Blocked&&r.rt.checkpoint_count()==0);
     CHECK(!r.rt.EnsureTargets({{1,2}},1));
 }
+void reader(){
+    for(bool shared:{false,true}){
+        Rig r(profile(3,shared));r.start();r.step(4,1);r.step(4,1);
+        ReadContract first;first.round=3;first.end=1;
+        CHECK(r.rt.EnsureRead(first,0).action==BarrierAction::Blocked);
+        r.rt.FinishMeasurements();
+        CHECK(r.rt.snapshot().exact_prefix[2]==1&&r.rt.snapshot().full_output_prefix==0);
+        // While only coda is outstanding, a queued future hint cannot take
+        // the blocked reader's place, or claim that the read already passed.
+        CHECK(r.rt.QueueTargets({{1,3}},1));r.rt.FinishMeasurements();
+        CHECK(r.rt.snapshot().exact_prefix[2]==1);
+        CHECK(r.rt.EnsureRead(first,120).action==BarrierAction::Pass);
+        CHECK(r.rt.snapshot().full_output_prefix==1);
+        r.rt.Tick(1,true);r.rt.FinishMeasurements();
+        CHECK(r.rt.snapshot().exact_prefix[2]==2&&r.rt.snapshot().full_output_prefix==1);
+        r.strict();CHECK(r.rt.committed_steps()==2&&r.primary->head==2);
+    }
+}
 void generation(){
     auto c=config();c.token_exit.chunk_router=true;c.token_exit.joint_scheduling=true;
     c.token_exit.predicted_tool_window_ms=5;c.policy.timing_policy="demand_aware";
@@ -247,6 +265,6 @@ int main(int argc,char ** argv){
         else if(t=="continuation")continuation();else if(t=="per_loop")equivalent(false);else if(t=="last_loop")equivalent(true);
         else if(t=="checkpoint")checkpoint();else if(t=="transactions")transactions();
         else if(t=="primary")async_lane(false);else if(t=="secondary")async_lane(true);
-        else if(t=="guard")guard();else if(t=="generation")generation();else throw std::invalid_argument("unknown test");
+        else if(t=="guard")guard();else if(t=="generation")generation();else if(t=="reader")reader();else throw std::invalid_argument("unknown test");
     }catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}
 }

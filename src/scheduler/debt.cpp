@@ -59,7 +59,15 @@ void SpanDebtQueue::Advance(uint64_t id,unsigned end,bool exact){
     auto & j=Find(id);
     if((j.state!=DebtState::DISPATCHED_GPU&&j.state!=DebtState::DISPATCHED_HTP)||end<=j.begin||end>j.end)throw std::logic_error("debt completion range");
     if(end==j.end)Transition(id,exact?DebtState::COMPLETED_EXACT:DebtState::COMPLETED_APPROX);
-    else {j.begin=end;Transition(id,DebtState::READY_COALESCED);}
+    else {
+        // Keep the completed prefix addressable. A later Strict barrier can
+        // reopen approximate work, and a source rewrite can invalidate it.
+        auto prefix=j;
+        prefix.id=next_++;prefix.end=end;++prefix.revision;
+        prefix.state=exact?DebtState::COMPLETED_EXACT:DebtState::COMPLETED_APPROX;
+        j.begin=end;Transition(id,DebtState::READY_COALESCED);
+        jobs_.push_back(prefix);
+    }
 }
 void SpanDebtQueue::Reconcile(const Snapshot & s){
     // Split only on changed frontiers. In-flight spans keep their original
@@ -80,7 +88,9 @@ void SpanDebtQueue::Reconcile(const Snapshot & s){
             while(depth<j.target_depth&&s.exact_prefix[depth]>p)++depth;
             if(depth)part.end=std::min(j.end,s.exact_prefix[depth-1]);
             if(depth==j.target_depth)part.state=DebtState::COMPLETED_EXACT;
-            else if(j.state==DebtState::COMPLETED_EXACT)part.state=DebtState::READY_COALESCED;
+            else if(j.state==DebtState::COMPLETED_EXACT||
+                    (j.state==DebtState::COMPLETED_APPROX&&j.policy==ReadMode::STRICT_RECOVERY&&
+                     !policy_.allow_calibrated_gpu_strict))part.state=DebtState::READY_COALESCED;
             if(j.policy==ReadMode::STRICT_RECOVERY||depth>j.current_depth)part.current_depth=depth;
             if(part.begin!=j.begin||part.end!=j.end||part.current_depth!=j.current_depth||part.state!=j.state)++part.revision;
             updated.push_back(part);

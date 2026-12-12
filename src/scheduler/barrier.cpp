@@ -4,8 +4,12 @@
 namespace heteroloop {
 ReadContract DemandDrivenCausalBarrier::Effective(ReadContract c) const {
     if(policy_.barrier_mode_override=="strict")c.mode=ReadMode::STRICT_RECOVERY;
-    else if(policy_.barrier_mode_override=="bounded"||policy_.barrier_mode_override=="fixed_lag")c.mode=ReadMode::BOUNDED_APPROX;
-    else if(policy_.barrier_mode_override=="best_available")c.mode=ReadMode::BEST_AVAILABLE;
+    // Ablations only relax reads with explicit low-risk evidence. An
+    // uncalibrated Strict request must still be able to repair and pass.
+    else if(c.low_risk_calibrated){
+        if(policy_.barrier_mode_override=="bounded"||policy_.barrier_mode_override=="fixed_lag")c.mode=ReadMode::BOUNDED_APPROX;
+        else if(policy_.barrier_mode_override=="best_available")c.mode=ReadMode::BEST_AVAILABLE;
+    }
     // Explicit call-site bounds still work with the V1 default policy.
     if(c.slack==4)c.slack=policy_.bounded_slack;
     if(c.max_debt==16)c.max_debt=policy_.bounded_max_debt;
@@ -29,11 +33,10 @@ BarrierDecision DemandDrivenCausalBarrier::Check(const Snapshot & s,const ReadCo
     const unsigned window=c.slack,old_end=c.end>window?c.end-window:0;
     for(unsigned p=0;p<c.end;++p)for(unsigned q=1;q<=c.round;++q) {
         const auto & slot=s.slots[p][q-1];
-        bool valid=slot.valid&&slot.epoch==c.prefix_epoch;
+        bool valid=slot.valid&&slot.epoch==c.prefix_epoch&&(c.allow_cross_backend||slot.numeric==NumericClass::REFERENCE);
         if(c.mode==ReadMode::STRICT_RECOVERY)valid=valid&&(strict_slot(slot)||
             (policy_.allow_calibrated_gpu_strict&&c.low_risk_calibrated&&c.allow_cross_backend&&closed_slot(slot)));
         else if(c.mode==ReadMode::BOUNDED_APPROX) {
-            valid=valid&&(c.allow_cross_backend||slot.numeric==NumericClass::REFERENCE);
             if(!strict_slot(slot)) {
                 ++debt;
                 valid=valid&&p>=old_end&&slot.oldest_approx>=old_end&&slot.max_round_gap<=c.max_round_gap;

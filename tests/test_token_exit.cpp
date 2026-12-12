@@ -392,6 +392,16 @@ void suspended_conflict(){
     }
 }
 void round_ancestry(){
+    {
+        Rig inherited;inherited.seed(10,1);
+        inherited.owner.Control([](KvManager & kv){CHECK(kv.Materialize(0,1,2)&&kv.Materialize(0,1,3));}).get();
+        GraphRequest r;r.begin=1;r.end=2;r.r_end=3;r.tokens={11};r.device_generation=inherited.owner.generation();
+        auto result=inherited.owner.Submit(inherited.kv.Prepare(r)).get();
+        CHECK(inherited.owner.Commit(result).get()==CommitStatus::Committed);
+        inherited.owner.Control([](KvManager & kv){CHECK(kv.Materialize(1,2,4));}).get();
+        const auto s=inherited.kv.AcquireSnapshot();
+        CHECK(s.slots[1][3].materialized_from==3&&s.slots[1][3].max_round_gap==2&&s.slots[1][3].oldest_approx==0);
+    }
     Rig r;r.seed(10,2);r.owner.Control([](KvManager & kv){CHECK(kv.Materialize(0,1,3)&&kv.Materialize(0,1,4));}).get();
     GraphRequest q;q.begin=1;q.end=2;q.tokens={11};q.device_generation=r.owner.generation();
     auto x=r.owner.Submit(r.kv.Prepare(q)).get();CHECK(r.owner.Commit(x).get()==CommitStatus::Committed);

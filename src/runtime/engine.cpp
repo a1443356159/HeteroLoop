@@ -101,9 +101,13 @@ std::optional<uint64_t> HeteroLoopRuntime::joint_tool_window_us() const {
 EventDisposition HeteroLoopRuntime::SubmitAgentEvent(const AgentEvent & e) {
     CheckCoordinator();
     const auto old_stage=coordinator_.agent.stage();
-    auto status=coordinator_.agent.SubmitAgentEvent(e);if(status!=EventDisposition::Accepted)return status;
+    if(cancelled_&&e.kind==AgentEventKind::StartRequest)return EventDisposition::Stale;
+    auto status=coordinator_.agent.SubmitAgentEvent(e,now_);if(status!=EventDisposition::Accepted)return status;
     session_id_=e.session_id;
     if(old_stage!=e.stage||e.kind==AgentEventKind::StartRequest){
+        // Replan unsent work against the new reader and deadline. A graph
+        // already executing still drains through the normal completion path.
+        if(gate_)gate_->revoked->store(true);
         chunk_={};blocked_target_.reset();read_demand_=read_calibrated_=future_deep_=false;
     }
     if(e.kind==AgentEventKind::Cancel||e.kind==AgentEventKind::Close){Cancel();return status;}
@@ -114,7 +118,7 @@ EventDisposition HeteroLoopRuntime::SubmitAgentEvent(const AgentEvent & e) {
         {"stage",int(e.stage)},{"optional_kv_depth",int(recovery_depth())},
         {"remaining_window_ms",coordinator_.agent.RemainingWindowMs(e.monotonic_us/1000.0)},
         {"early_tool_return",e.kind==AgentEventKind::ToolReturned&&coordinator_.agent.early_tool_return()}});
-    Tick(e.monotonic_us/1000.0,true);return status;
+    Tick(std::max(now_,e.monotonic_us/1000.0),true);return status;
 }
 StagedResult HeteroLoopRuntime::ProbeReference(int32_t token) {
     CheckCoordinator();PollCompletion();StagedResult unavailable;
@@ -193,7 +197,9 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
     if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
     if(config_.flags.profile_only)return {StepStatus::Blocked,0,0,{}};
     if(!device_admission_open_||memory_->urgent()||coordinator_.qos.tier()==QoS::URGENT)return {StepStatus::Blocked,0,0,{}};
-    auto s=kv_->AcquireSnapshot();input.position=s.length;input.stage=coordinator_.agent.stage();input.qos=coordinator_.qos.tier();input.pending_debt=pending_debt();
+    auto s=kv_->AcquireSnapshot();
+    if(s.length>=config_.capacity||coordinator_.agent.stage()==AgentStage::TOOL_WAIT)return {StepStatus::Blocked,0,0,{}};
+    input.position=s.length;input.stage=coordinator_.agent.stage();input.qos=coordinator_.qos.tier();input.pending_debt=pending_debt();
     if(!input.features.valid)input.features=LatestFeatures();
     if(!config_.token_exit.joint_scheduling)
         future_deep_=input.future_demand_probability>=config_.policy.future_demand_threshold;
@@ -204,9 +210,9 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
     auto proposal=chunk_;
     const bool force_full=protected_stage||input.protect_output;
     std::optional<ChunkEstimate> joint;
-    if(guarded&&input.stage!=AgentStage::TOOL_WAIT){
+    if(guarded){
         if(step_policy.joint_scheduling&&input.has_cost_estimate)throw std::invalid_argument("conflicting chunk cost sources");
-        if(step_policy.joint_scheduling&&!force_full&&s.length<config_.capacity&&proposal.AtBoundary(input,config_.policy))
+        if(step_policy.joint_scheduling&&!force_full&&proposal.AtBoundary(input,config_.policy))
             joint=EstimateChunk(s,input);
         step_policy.min_depth=proposal.Plan(input,step_policy.min_depth,config_.policy,joint?&*joint:nullptr,max_depth());
         if(proposal.forecast())input.future_demand_probability=proposal.forecast()->future_demand_probability;
@@ -217,15 +223,15 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
     if(modules){
         decision.target_kv_depth=max_depth();
         decision.target_out_depth=std::min(max_depth(),decision.target_out_depth);
-        if(s.length>=config_.capacity)return {StepStatus::Blocked,0,0,{}};
         // Only the explicitly guarded/fixed path may consume mixed readouts.
         bool require_full=force_full||decision.target_out_depth==max_depth();
         for(unsigned p=0;p<s.length;++p)require_full=require_full||!s.modules[p].output;
         if(require_full&&!EnsureOutputs(s.length,s.prefix_epoch))return {StepStatus::Blocked,0,0,{}};
     }
-    const bool low_risk=!input.protect_output&&input.features.valid&&input.features.calibrated_low_risk&&!input.features.protected_slot&&
+    const bool low_risk=input.stage!=AgentStage::PLANNING&&input.stage!=AgentStage::RESULT_REASONING&&
+        !input.protect_output&&input.features.valid&&input.features.calibrated_low_risk&&!input.features.protected_slot&&
         GuardAllowsShallow(input.features,s.length,config_.policy);
-    const auto mode=low_risk&&input.stage!=AgentStage::PLANNING&&input.stage!=AgentStage::RESULT_REASONING?ReadMode::BEST_AVAILABLE:ReadMode::STRICT_RECOVERY;
+    const auto mode=low_risk?ReadMode::BEST_AVAILABLE:ReadMode::STRICT_RECOVERY;
     bool suspended=false,started=false;
     auto trace=[&](const StagedResult & result,const TokenExitDecision & d){
         if(d.reason!="history_not_ready_or_changed"){
@@ -461,13 +467,26 @@ bool HeteroLoopRuntime::EnsureTargets(const std::vector<KvTarget> & targets,uint
     s=kv_->AcquireSnapshot();
     return s.prefix_epoch==epoch&&KvRecoveryPlanner::Plan(s,targets,limit).spans.empty();
 }
-BarrierDecision HeteroLoopRuntime::EnsureRead(const ReadContract & contract,double blocked_ms,double hard) {
-    CheckCoordinator();PollCompletion();if(cancelled_)return {BarrierAction::Blocked,0,0};auto decision=kv_->CheckRead(contract,config_.policy,blocked_ms,hard);
-    if((!device_admission_open_||coordinator_.qos.tier()==QoS::URGENT)&&decision.action!=BarrierAction::Pass)
-        return {BarrierAction::Blocked,decision.first_gap,decision.debt};
+BarrierDecision HeteroLoopRuntime::EnsureRead(const ReadContract & requested,double blocked_ms,double hard) {
+    CheckCoordinator();PollCompletion();if(cancelled_)return {BarrierAction::Blocked,0,0};
+    auto contract=requested;
+    const auto stage=coordinator_.agent.stage();
+    if(stage==AgentStage::PLANNING||stage==AgentStage::RESULT_REASONING){
+        contract.mode=ReadMode::STRICT_RECOVERY;
+        contract.low_risk_calibrated=contract.allow_cross_backend=false;
+    }
+    auto decision=kv_->CheckRead(contract,config_.policy,blocked_ms,hard);
     if(config_.telemetry)config_.telemetry->Emit("barrier_check",now_,{{"action",int(decision.action)},{"blocked_ms",blocked_ms}});
-    read_demand_=decision.action==BarrierAction::Blocked;read_calibrated_=contract.low_risk_calibrated&&contract.allow_cross_backend;
+    const bool stopped=!device_admission_open_||memory_->urgent()||coordinator_.qos.tier()==QoS::URGENT;
+    const bool waiting=!stopped&&decision.action==BarrierAction::Blocked&&contract.end&&
+        (contract.low_risk_calibrated||coordinator_.barrier.Effective(contract).mode==ReadMode::STRICT_RECOVERY);
+    if(gate_&&gate_->blocked_read&&(!waiting||(blocked_target_&&
+       (blocked_target_->position+1!=contract.end||blocked_target_->round!=contract.round))))
+        gate_->revoked->store(true);
+    read_demand_=waiting;read_calibrated_=waiting&&contract.low_risk_calibrated&&contract.allow_cross_backend;
     blocked_target_.reset();
+    if(stopped&&decision.action==BarrierAction::HtpCatchUp)
+        return {BarrierAction::Blocked,decision.first_gap,decision.debt};
     if(read_demand_&&contract.end&&coordinator_.barrier.Effective(contract).mode==ReadMode::STRICT_RECOVERY&&
        !(read_calibrated_&&config_.policy.allow_calibrated_gpu_strict)){
         blocked_target_=KvTarget{contract.end-1,contract.round};
@@ -514,6 +533,7 @@ void HeteroLoopRuntime::TrimCheckpoints(bool all){
 }
 void HeteroLoopRuntime::ObserveResources(const ResourceSample & sample) {
     CheckCoordinator();
+    if(sample.now_ms<now_)throw std::invalid_argument("stale resource clock");
     const auto detected=std::chrono::steady_clock::now();
     const auto previous=coordinator_.qos.tier();
     const auto tier=coordinator_.qos.Update(sample);
@@ -531,7 +551,7 @@ void HeteroLoopRuntime::ObserveResources(const ResourceSample & sample) {
             ((p.yellow_max_batch_ms&&cost>p.yellow_max_batch_ms)||
              (p.yellow_max_kv_mib&&g.plan.kv_bytes>p.yellow_max_kv_mib*MiB));
         const bool oversized=tier==QoS::YELLOW&&!PolicyGuard::AllowBatch(g.plan.batch,tier,false,false,known);
-        const bool revoke=oversized||over||memory_->urgent()||tier==QoS::URGENT||(tier==QoS::RED&&(secondary||!g.blocked_read))||
+        const bool revoke=oversized||over||memory_->urgent()||tier==QoS::URGENT||(tier==QoS::RED&&(secondary||!g.blocked_read||g.plan.batch!=1))||
             (g.plan.batch==8&&!last_idle_);
         if(revoke&&!g.revoked->exchange(true)&&config_.telemetry)
             config_.telemetry->Emit("recovery_revoke",sample.now_ms,{{"lane",secondary?"secondary":"primary"},
@@ -676,7 +696,9 @@ AdmissionContext HeteroLoopRuntime::ResourceContext(double now,unsigned length) 
     return ctx;
 }
 void HeteroLoopRuntime::Tick(double now,bool event) {
-    CheckCoordinator();now_=now;PollCompletion();ReconcileDebt();if(cancelled_||pending_||htp_pending_||!device_admission_open_||coordinator_.qos.tier()==QoS::URGENT||!coordinator_.EpochDue(now,event))return;
+    CheckCoordinator();
+    if(!std::isfinite(now)||now<now_)throw std::invalid_argument("invalid runtime clock");
+    now_=now;PollCompletion();ReconcileDebt();if(cancelled_||pending_||htp_pending_||!device_admission_open_||coordinator_.qos.tier()==QoS::URGENT||!coordinator_.EpochDue(now,event))return;
     auto s=kv_->AcquireSnapshot();unsigned frontier=s.exact_prefix[3];
     if(config_.policy.allow_calibrated_gpu_strict&&read_calibrated_) {
         frontier=0;
@@ -690,7 +712,10 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
     if(memory_->urgent()||config_.flags.profile_only)return;
     std::optional<RecoveryJob> job;
     if(blocked_target_&&s.exact_prefix[blocked_target_->round-1]>blocked_target_->position){
-        blocked_target_.reset();read_demand_=false;
+        // A strict segmented reader still needs the output block. Reserve
+        // its priority until EnsureOutputs runs at the catch-up boundary.
+        if(s.layout.segmented()&&s.full_output_prefix<=blocked_target_->position)return;
+        blocked_target_.reset();read_demand_=read_calibrated_=false;
     }
     const bool explicit_request=!blocked_target_&&!queued_targets_.empty();
     const unsigned ceiling=read_demand_?max_depth():recovery_depth();
@@ -814,7 +839,9 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
     dispatched();
 }
 void HeteroLoopRuntime::Cancel(){
-    CheckCoordinator();cancelled_=true;kv_->Close();session_->Cancel();if(pending_)gpu_->Cancel(SecondaryId(pending_->job));
+    CheckCoordinator();
+    if(gate_)gate_->revoked->store(true);
+    cancelled_=true;kv_->Close();session_->Cancel();if(pending_)gpu_->Cancel(SecondaryId(pending_->job));
     queued_targets_.clear();blocked_target_.reset();
     for(const auto & c:checkpoints_)pool_->Release(c.second.lease);
     checkpoints_.clear();

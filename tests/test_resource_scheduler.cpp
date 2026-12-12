@@ -183,6 +183,72 @@ void runtime(){
     CHECK(rt.FinishMeasurements().background_primary==2&&rt.snapshot().exact_prefix[3]==1);
     CHECK(memory->reserved()==initial&&memory->peak()>=initial+576);
 }
+void boundaries(){
+    for(auto mode:{"best_available","bounded","fixed_lag"}){
+        RuntimeConfig c;c.capacity=2;c.policy.barrier_mode_override=mode;
+        c.policy.chunk_size=1;c.policy.hysteresis_calm_window=0;c.policy.hetero_repair=false;
+        auto hp=std::make_shared<MockProbe>();
+        HeteroLoopRuntime rt(profile(),std::make_unique<MockHTPBackend>(profile(),hp),
+            std::make_unique<MockAdrenoBackend>(profile(),std::make_shared<MockProbe>()),c);
+        AgentEvent start{"r","",1,1,0,AgentStage::TOOL_CALL,AgentEventKind::StartRequest};
+        CHECK(rt.SubmitAgentEvent(start)==EventDisposition::Accepted);
+        RouterInput in;in.features.valid=in.features.calibrated_low_risk=true;in.overlap=1;in.exit_risk={0,0,0,0};
+        CHECK(rt.AdvanceStep(1,in).result.request.r_end==2);
+        rt.Tick(2.0005,true);
+        CHECK(rt.SubmitAgentEvent(start)==EventDisposition::Duplicate);
+        AgentEvent issued{"r","c",1,2,1000,AgentStage::TOOL_WAIT,AgentEventKind::ToolIssued};
+        CHECK(rt.SubmitAgentEvent(issued)==EventDisposition::Stale);
+        issued.monotonic_us=2000;CHECK(rt.SubmitAgentEvent(issued)==EventDisposition::Accepted);
+        rejects([&]{rt.Tick(NAN,true);});rejects([&]{rt.Tick(1,true);});
+        ResourceSample old;old.now_ms=1;old.low_memory=true;rejects([&]{rt.ObserveResources(old);});
+        CHECK(rt.qos()!=QoS::URGENT);
+        CHECK(rt.SubmitAgentEvent({"r","",1,3,3000,AgentStage::FINAL_RESPONSE,AgentEventKind::StageChanged})==EventDisposition::Stale);
+        CHECK(rt.AdvanceStep(2,in).status==StepStatus::Blocked&&hp->order.size()==1);
+        CHECK(rt.SubmitAgentEvent({"r","c",1,3,3000,AgentStage::RESULT_REASONING,AgentEventKind::ToolReturned})==EventDisposition::Accepted);
+        // A previous low-risk observation cannot authorize shallow copies
+        // for the tool result, even under an approximate diagnostic policy.
+        CHECK(rt.AdvanceStep(2,in).status==StepStatus::Blocked&&hp->order.size()==1);
+        ReadContract read;read.end=1;read.mode=ReadMode::BEST_AVAILABLE;read.low_risk_calibrated=true;
+        CHECK(rt.EnsureRead(read,0).action==BarrierAction::Blocked);
+        CHECK(rt.EnsureRead(read,120).action==BarrierAction::Pass&&rt.snapshot().exact_prefix[3]==1);
+        CHECK(rt.AdvanceStep(2,in).result.request.r_end==4&&rt.committed_steps()==2);
+        CHECK(rt.AdvanceStep(3,in).status==StepStatus::Blocked&&hp->order.size()==3);
+    }
+}
+void expiry(){
+    for(bool timeout:{false,true}){
+        RuntimeConfig c;c.capacity=8;c.policy.fixed_output_depth=2;c.policy.timing_policy="on_demand";
+        auto hp=std::make_shared<MockProbe>();
+        auto primary=std::make_unique<MockHTPBackend>(profile(),hp);
+        std::promise<void> started,release;
+        auto ready=started.get_future(),resume=release.get_future();
+        std::atomic<bool> hold{false};std::atomic<unsigned> clock{0};
+        primary->ConfigureAdmission(std::make_shared<DeviceAdmission>([&](double after){
+            if(hold.exchange(false)){
+                started.set_value();
+                if(resume.wait_for(std::chrono::seconds(3))!=std::future_status::ready)throw std::runtime_error("probe hold timeout");
+            }
+            DeviceSafetySample s;s.complete=true;s.status=0;s.timestamp_ms=after+0.5;
+            s.battery=32;s.skin=33;s.nsp=40;s.mem_available=8*1024*MiB;return s;
+        },[&]{return double(++clock);}),"test");
+        HeteroLoopRuntime rt(profile(),std::move(primary),std::make_unique<MockAdrenoBackend>(profile(),std::make_shared<MockProbe>()),c);
+        CHECK(rt.SubmitAgentEvent({"r","",1,1,0,AgentStage::TOOL_CALL,AgentEventKind::StartRequest})==EventDisposition::Accepted);
+        CHECK(rt.AdvanceStep(1,{}).status==StepStatus::Produced);
+        ResourceSample red;red.now_ms=1;red.scroll_p95_ms=55;rt.ObserveResources(red);
+        CHECK(rt.qos()==QoS::RED);const auto initial=rt.reserved_bytes();
+        hold=true;ReadContract read;read.end=1;
+        CHECK(rt.EnsureRead(read,0).action==BarrierAction::Blocked);
+        CHECK(ready.wait_for(std::chrono::seconds(2))==std::future_status::ready);
+        if(timeout){
+            rt.SetDeviceAdmission(false);
+            CHECK(rt.EnsureRead(read,1000).action==BarrierAction::StrictTimeout);
+            rt.SetDeviceAdmission(true);
+        }else CHECK(rt.SubmitAgentEvent({"r","c",1,2,2000,AgentStage::TOOL_WAIT,AgentEventKind::ToolIssued})==EventDisposition::Accepted);
+        release.set_value();rt.FinishMeasurements();rt.Tick(3,true);
+        CHECK(rt.FinishMeasurements().background_primary==0&&hp->order.size()==1&&rt.reserved_bytes()==initial);
+        CHECK(rt.EnsureRead(read,120).action==BarrierAction::Pass&&rt.snapshot().exact_prefix[3]==1);
+    }
+}
 void revocation(){
     // Hold the selected worker inside the device probe, then change QoS.
     // After the hold clears the old optional graph must never start.
@@ -252,7 +318,7 @@ int main(int argc,char ** argv){
         if(argc!=2)throw std::invalid_argument("test name");
         const std::map<std::string,void(*)()> tests={{"candidates",candidates},{"memory",memory},{"tail",tail},
             {"publisher",publisher},{"inflation",inflation},{"feedback",feedback},{"runtime",runtime},{"revocation",revocation},
-            {"coverage",coverage},{"unknown",unknown}};
+            {"coverage",coverage},{"unknown",unknown},{"boundaries",boundaries},{"expiry",expiry}};
         tests.at(argv[1])();return 0;
     }catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}
 }

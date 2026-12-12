@@ -404,7 +404,8 @@ bool KvManager::Materialize(unsigned b, unsigned e, unsigned target) {
         planes_.Materialize(p, source, target);
         dst = state_.slots[p][source-1]; dst.computed = false; dst.exact_dependency = false;
         dst.materialized_from = source; dst.quality = ApproxQualityClass::REUSE_APPROX;
-        dst.version = seq; dst.oldest_approx = std::min(p, dst.oldest_approx); dst.max_round_gap = target-source;
+        dst.version = seq; dst.oldest_approx = std::min(p, dst.oldest_approx);
+        dst.max_round_gap = std::max(dst.max_round_gap,target-source);
     }
     RecomputeFrontiers(); published_.store(seq,std::memory_order_release); return true;
 }

@@ -26,7 +26,8 @@ ReplaySummary RunReplay(const Profile & profile,const std::string & trace,unsign
     AdrenoWorker gpu(std::make_unique<MockAdrenoBackend>(profile,gp),htp,pool,8,policy);
     InferenceSession session(htp,kv,policy);
     ReplaySummary sum;sum.trace=trace;sum.load=load;sum.ablation=b;double now=0;
-    const auto read_mode=coordinator.barrier.Effective(ReadContract{}).mode;
+    ReadContract simulated_read;simulated_read.low_risk_calibrated=true;
+    const auto read_mode=coordinator.barrier.Effective(simulated_read).mode;
     sum.effective_read_mode=read_mode==ReadMode::STRICT_RECOVERY?"strict":read_mode==ReadMode::BOUNDED_APPROX?"bounded":"best_available";
     auto event=[&](const std::string & name,Json::Object fields={}){if(log){fields["trace"]=trace;fields["load"]=load;fields["ablation"]=int(b);log->Emit(name,now,std::move(fields));}};
     event("request_start");event("policy_config",policy.ToJson().object());
@@ -35,7 +36,7 @@ ReplaySummary RunReplay(const Profile & profile,const std::string & trace,unsign
     const bool deep=trace!="A";const unsigned count=trace=="A"?32:16;
     std::vector<std::vector<float>> hidden(count);std::vector<unsigned> depths(count,4);
     std::vector<KvResumeBoundary> boundaries(count);
-    unsigned gpu_rounds=0;double next_gpu=0;
+    unsigned gpu_rounds=0;double next_gpu=0;uint64_t last_registered=0;
     auto pressure=[&](unsigned pos){
         ResourceSample sample;sample.now_ms=now;
         if(load=="Steady-FG")sample.foreground_active=true;
@@ -110,7 +111,10 @@ ReplaySummary RunReplay(const Profile & profile,const std::string & trace,unsign
         now+=output.result.elapsed_ms;hidden[p]=output.result.hidden;boundaries[p]={p,d,output.commit_seq,1};++sum.tokens;
         event("token_served",{{"position",int(p)},{"depth",int(d)}});
         if(d<4) {
-            coordinator.debt.Register(p,d,4,1,ReadMode::BEST_AVAILABLE,now,now+1000);
+            const auto registered=coordinator.debt.Register(p,d,4,1,ReadMode::BEST_AVAILABLE,now,now+1000);
+            // Count spans at registration, independent of later batch splits.
+            if(registered!=last_registered)++sum.debt_spans;
+            last_registered=registered;
             htp.Control([p,d](KvManager & s){for(unsigned q=d+1;q<=4;++q)s.Materialize(p,p+1,q);}).get();
             sum.peak_debt=std::max(sum.peak_debt,coordinator.debt.pending_rounds());optional_work(p+1,false);
         }
@@ -160,7 +164,6 @@ ReplaySummary RunReplay(const Profile & profile,const std::string & trace,unsign
         now+=out.result.elapsed_ms;++sum.tokens;sum.resume_stall_ms=now-resume_begin;
         event("barrier_release");event("token_served",{{"position",int(count)},{"depth",4}});sum.waste=gpu_rounds;
     }else {sum.waste=sum.repairs;sum.strict_pass=true;coordinator.debt.SetDemand(false);}
-    sum.debt_spans=unsigned(coordinator.debt.jobs().size());
     const auto final=kv.AcquireSnapshot();
     sum.native_strict_pass=!deep||final.exact_prefix[3]>=count;
     for(unsigned p=0;p<count;++p)for(unsigned q=depths[p]+1;q<=4;++q)if(!strict_slot(final.slots[p][q-1]))++sum.final_debt;
