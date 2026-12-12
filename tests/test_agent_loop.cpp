@@ -111,6 +111,23 @@ void turns(bool adaptive,bool reuse,unsigned batch=1){
     if(adaptive&&reuse)CHECK(r.rt.FinishMeasurements().background_secondary>0);
     loop.Close();loop.Close();rejects([&]{loop.Run({1},o);});
 }
+void handoff(){
+    Rig r;r.replies={add,done,done};
+    AgentLoop loop(r.rt,"handoff",r.tools(),r.hooks());
+    AgentOptions options;options.retain_for_next_turn=true;options.reuse_prefix=false;options.max_result_tokens=8;
+    rejects([&]{loop.Run({1,2},options);});
+    options.reuse_prefix=true;
+    auto first=loop.Run({1,2},options);
+    const auto ready=r.rt.snapshot();
+    CHECK(ready.length+1==first.transcript.size()&&ready.exact_prefix[3]==ready.length);
+    CHECK(!r.rt.pending_debt()&&r.executed==1);
+    first.transcript.push_back(28);
+    options.retain_for_next_turn=false;
+    auto last=loop.Run(first.transcript,options);
+    CHECK(last.reused==ready.length&&last.prefilled==2&&r.executed==1);
+    CHECK(r.logs.str().find("agent_handoff")!=std::string::npos);
+    loop.Close();
+}
 void cache(){
     for(unsigned mode=0;mode<3;++mode){
         Rig r(false);
@@ -461,6 +478,13 @@ void options(){
             mixed.back()="3";rejects([&]{ParseCli(mixed,target);});
         }
         CHECK(ParseCli(args,target).reuse_prefix);
+        auto warm=args;warm.insert(warm.end(),{"--agent-handoff","1","--agent-trials","2"});
+        if(target==CliTarget::Android)rejects([&]{ParseCli(warm,target);});
+        else{
+            CHECK(ParseCli(warm,target).agent_handoff&&ParseCli(warm,target).agent_trials==2);
+            warm.back()="1.5";rejects([&]{ParseCli(warm,target);});
+            warm.back()="1";warm.insert(warm.end(),{"--prefix-reuse","0"});rejects([&]{ParseCli(warm,target);});
+        }
         args.insert(args.end(),{"--tool-cache","0"});CHECK(!ParseCli(args,target).reuse_tool_results);
         args.insert(args.end(),{"--prefix-reuse","0"});CHECK(!ParseCli(args,target).reuse_prefix);
         args[2]="generate";rejects([&]{ParseCli(args,target);});
@@ -475,6 +499,7 @@ int main(int argc,char ** argv){
         else if(t=="prefill")prefill();else if(t=="packed")packed();else if(t=="batch")turns(true,true,64);
         else if(t=="resident")resident();else if(t=="partial")partial();else if(t=="native_kv")native_kv();
         else if(t=="loop_pair")loop_pair();
+        else if(t=="handoff")handoff();
         else if(t=="cache")cache();else if(t=="schema")schema();else if(t=="failures")failures();else if(t=="prefix")prefix();
         else if(t=="mirror")mirror();else if(t=="rows")rows();else if(t=="options")options();else throw std::invalid_argument("unknown agent test");
     }catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}

@@ -81,7 +81,8 @@ def verify_events(rows,mode):
         answers=[r for r in rows if r['event']=='agent_answer']
         tools=[r for r in rows if r['event']=='agent_tool']
         requests=[r for r in rows if r['event']=='agent_request']
-        if len(turns)!=2 or len(answers)!=2 or len(requests)!=2:raise RuntimeError('Incomplete agent turns')
+        count=2*max(1,sum(r['event']=='agent_trial' for r in rows))
+        if len(turns)!=count or len(answers)!=count or len(requests)!=count:raise RuntimeError('Incomplete agent turns')
         ids=[]
         for i,(t,q,a) in enumerate(zip(turns,requests,answers),1):
             if not q['min_calls']<=t['calls']<=q['max_calls'] or a['calls']!=t['calls']:raise RuntimeError('Agent call budget')
@@ -352,7 +353,7 @@ def main():
     global GPU
     import fcntl
     parser=argparse.ArgumentParser();parser.add_argument('--label',required=True);parser.add_argument('--build-label',required=True)
-    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead','packing'],default='accuracy')
+    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead','packing','agent-pack'],default='accuracy')
     parser.add_argument('--gpu-uuid',default=GPU)
     args=parser.parse_args()
     if not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',args.gpu_uuid):raise ValueError('Explicit GPU UUID required')
@@ -430,6 +431,20 @@ def main():
             cases.append((path+'-'+str(b),'throughput',opts+(joint if path=='joint' else full)))
         cases.extend([('agent-full','agent',agent+full),('agent-joint','agent',agent+joint),
                       ('e1-primary','e1_equiv',full+['--e1-recovery-lane','primary'])])
+    if args.suite=='agent-pack':
+        controls={}
+        common_agent=['--max-new-tokens','128','--prefill-batch','128','--agent-trials','5']
+        adaptive=['--experiment','custom','--config','configs/token_adaptive.json',
+            '--token-exit-config','experiments/token_exit/experimental_logits.json','--consumer-config','experiments/consumer/lookahead_multi.json']
+        full=['--ablation','B0','--config','configs/demo_b0.json']
+        cases=[]
+        for prompt in ['receipt','math']:
+            for arm,options in [('r4',full),('demand',adaptive+['--timing-policy','on_demand']),
+                                ('one',adaptive+['--max-gpu-batch','1']),('two',adaptive+['--max-gpu-batch','2']),
+                                ('three',adaptive),('replay',adaptive+['--timing-policy','on_demand'])]:
+                if prompt=='math' and arm not in ('r4','two','demand'):continue
+                cases.append((prompt+'-'+arm,'agent',common_agent+['--prompt-file','prompts/agent_'+prompt+'.json',
+                    '--agent-handoff','0' if arm=='replay' else '1']+options))
     if args.suite=='agent':
         agent=['--prompt-file','prompts/agent_math.json','--max-new-tokens','96']
         full=['--ablation','B0','--config','configs/demo_b0.json']
@@ -596,7 +611,7 @@ def main():
                     reused=name!='agent-cold'
                     turns=[r for r in rows if r['event']=='agent_turn']
                     if any(t['prefix_reuse']!=reused or bool(t['reused'])!=(reused and bool(i or t['calls'])) for i,t in enumerate(turns)):raise RuntimeError('Unexpected prefix strategy')
-                    if name!='agent-auto' and [t['calls'] for t in turns]!=[2,1]:raise RuntimeError('Missing required tool chain')
+                    if name!='agent-auto' and [t['calls'] for t in turns]!=[2,1]*(len(turns)//2):raise RuntimeError('Missing required tool chain')
                     record['agent_turns']=turns
                     record['tool_results']=[(r['name'],r['arguments'],r['value']) for r in rows if r['event']=='agent_math']
                     record['answers']=[r['answer'] for r in rows if r['event']=='agent_answer']

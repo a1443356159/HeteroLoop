@@ -25,6 +25,8 @@ struct CliConfig {
     double tool_window_ms=-1,probe_timeout_ms=1000;
     bool matrix=false,help=false,reuse_prefix=true;
     bool reuse_tool_results=true;
+    bool agent_handoff=false;
+    unsigned agent_trials=0;
     unsigned prefill_batch=1;
     std::string throughput_path;
     DeviceMode mode=DeviceMode::Unit;

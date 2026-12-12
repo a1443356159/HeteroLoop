@@ -142,9 +142,9 @@ void AgentLoop::Strict(){
     if(runtime_.EnsureRead(read,runtime_.policy().strict_escalation_ms).action!=BarrierAction::Pass)
         throw std::runtime_error("agent Strict history unavailable");
 }
-StepOutput AgentLoop::Step(int32_t token,bool protect){
+StepOutput AgentLoop::Step(int32_t token,bool protect,bool retain){
     Observe();RouterInput in;in.protect_output=protect;
-    in.future_demand_probability=stage_==AgentStage::FINAL_RESPONSE?0:1;
+    in.future_demand_probability=stage_!=AgentStage::FINAL_RESPONSE||retain?1:0;
     auto step=runtime_.AdvanceStep(token,in);
     if(step.status==StepStatus::Blocked){Strict();step=runtime_.AdvanceStep(token,in);}
     if(step.status!=StepStatus::Produced||(protect&&step.result.request.r_end!=runtime_.max_depth()))
@@ -173,6 +173,7 @@ Json AgentLoop::Execute(const ToolCall & call,const ToolSpec & spec,unsigned tim
 }
 AgentTurn AgentLoop::Run(const AgentTokens & prompt,const AgentOptions & options){
     if(closed_||running_||prompt.empty()||prompt.size()>=runtime_.capacity()||
+       (options.retain_for_next_turn&&!options.reuse_prefix)||
        options.min_calls>options.max_calls||options.max_calls>32||!options.max_action_tokens||
        options.max_action_tokens>kContextLimit||!options.max_result_tokens||options.max_result_tokens>kContextLimit||
        !options.timeout_ms||options.timeout_ms>600000)throw std::invalid_argument("invalid agent turn or budget");
@@ -212,6 +213,8 @@ AgentTurn AgentLoop::Run(const AgentTokens & prompt,const AgentOptions & options
             const bool can_finish=out.calls>=options.min_calls;
             hooks_.begin_action(tools_.Grammar(can_call,can_finish));
             Frame frame;
+            double free_start=0;
+            unsigned free_tokens=0;
             for(unsigned i=0;!frame.complete;++i){
                 if(i>=options.max_action_tokens||out.transcript.size()>=runtime_.capacity())
                     throw std::runtime_error("action budget or context exhausted");
@@ -228,22 +231,41 @@ AgentTurn AgentLoop::Run(const AgentTokens & prompt,const AgentOptions & options
                 ++out.generated;out.protected_predictions+=critical;
                 Trace("agent_sample",{{"position",int(out.transcript.size()-1)},{"depth",int(depth)},
                     {"protected",critical},{"action",int(out.calls)},{"piece_index",int(i)},{"selected_id",int(token)}});
-                if(frame.final()&&stage_!=AgentStage::FINAL_RESPONSE)
+                if(!critical)++free_tokens;
+                if(frame.final()&&stage_!=AgentStage::FINAL_RESPONSE){
                     Event(AgentStage::FINAL_RESPONSE,AgentEventKind::StageChanged);
+                    free_start=Now();
+                }
                 else if(frame.text.rfind("{\"tool\":",0)==0&&stage_!=AgentStage::TOOL_CALL)
                     Event(AgentStage::TOOL_CALL,AgentEventKind::StageChanged);
-                if(!frame.complete)step=Step(token,!frame.final());
+                if(!frame.complete)step=Step(token,!frame.final(),options.retain_for_next_turn);
             }
             if(Utf8Display(frame.text)!=frame.text)throw std::runtime_error("invalid action UTF-8");
             const auto obj=Json::Parse(frame.text).object();
             if(frame.final()){
                 if(!can_finish||obj.size()!=1)throw std::runtime_error("invalid final action");
                 out.answer=obj.at("final").string();
+                const auto answered=Now();
+                if(options.retain_for_next_turn){
+                    Observe();
+                    const auto before=runtime_.snapshot();
+                    Strict();
+                    const auto after=runtime_.snapshot();
+                    const auto full=[](const Snapshot & s){
+                        return s.layout.segmented()?s.full_output_prefix:s.exact_prefix[kRounds-1];
+                    };
+                    if(before.prefix_epoch!=after.prefix_epoch||after.length+1!=out.transcript.size()||
+                       full(after)!=after.length)throw std::runtime_error("incomplete agent handoff");
+                    Trace("agent_handoff",{{"length",int(after.length)},{"pending",int(before.length-full(before))},
+                        {"exact_prefix",int(full(after))},{"elapsed_ms",Now()-answered}});
+                }
                 Trace("agent_turn",{{"calls",int(out.calls)},{"prefilled",int(out.prefilled)},{"reused",int(out.reused)},
                     {"executions",int(out.calls-out.cache_hits)},{"tool_cache_hits",int(out.cache_hits)},
                     {"result_tokens",int(out.result_tokens)},{"generated",int(out.generated)},
                     {"protected_predictions",int(out.protected_predictions)},{"prefix_reuse",options.reuse_prefix},
-                    {"wall_ms",Now()-started},{"last_return_to_answer_ms",returned<0?Json():Json(Now()-returned)}});
+                    {"free_tokens",int(free_tokens)},{"free_ms",answered-free_start},
+                    {"answer_ms",answered-started},{"retain_for_next_turn",options.retain_for_next_turn},
+                    {"wall_ms",Now()-started},{"last_return_to_answer_ms",returned<0?Json():Json(answered-returned)}});
                 running_=false;return out;
             }
             if(!can_call||stage_!=AgentStage::TOOL_CALL||obj.size()!=2)throw std::runtime_error("invalid tool action");

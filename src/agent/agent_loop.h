@@ -33,6 +33,9 @@ struct AgentOptions {
     bool reuse_prefix=true;
     bool reuse_tool_results=true;
     unsigned prefill_batch=1;
+    // An application with a known follow-up can request an exact reusable
+    // prefix. The last sampled token is still an input for the next prefill.
+    bool retain_for_next_turn=false;
 };
 struct AgentHooks {
     std::function<double()> now_ms;
@@ -74,7 +77,7 @@ private:
     void Observe();
     void Trace(const std::string &,Json::Object) const;
     void Strict();
-    StepOutput Step(int32_t,bool protect);
+    StepOutput Step(int32_t,bool protect,bool retain=false);
     Json Execute(const ToolCall &,const ToolSpec &,unsigned timeout_ms);
 };
 } // namespace heteroloop

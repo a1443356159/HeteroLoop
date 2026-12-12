@@ -533,15 +533,45 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
     out.Emit("accuracy_summary",MonotonicMs(),std::move(summary));
 }
 }
+// Only used during the dedicated CUDA warmup. Hash the complete raw output,
+// before grammar masking, and each physical KV row, including resident hits.
+static std::string agent_scores(const std::vector<float> & logits){
+    uint64_t h=1469598103934665603ULL;
+    for(const float & v:logits){
+        if(!std::isfinite(v))throw std::runtime_error("invalid agent logits");
+        uint32_t bits;std::memcpy(&bits,&v,sizeof(bits));h^=bits;h*=1099511628211ULL;
+    }
+    return std::to_string(h);
+}
+static void verify_agent_prefix(HeteroLoopRuntime & rt,const AgentTokens & tokens,TelemetryEmitter & out){
+    const auto before=rt.snapshot();
+    const auto probe=rt.ProbeReference(tokens.back());
+    if(probe.status!=BackendStatus::OK||probe.logits.empty()||before.length+1!=tokens.size()||
+       before.commit_seq!=rt.snapshot().commit_seq||probe.request.SnapshotSize()!=size_t(before.length)*kRounds)
+        throw std::runtime_error("agent probe missing prefix");
+    Json::Array rows;
+    for(size_t i=0;i<probe.request.SnapshotSize();++i){
+        const auto & r=probe.request.SnapshotAt(i);
+        if(r.position!=i/kRounds||r.round!=i%kRounds+1||r.data.size()!=24*4096)
+            throw std::runtime_error("agent probe row mismatch");
+        rows.emplace_back(std::to_string(hash_words(r.data)));
+    }
+    out.Emit("agent_probe",MonotonicMs(),{{"length",int(before.length)},{"kv_hashes",std::move(rows)},
+        {"probe_hash",agent_scores(probe.logits)},{"logits",int(probe.logits.size())},{"probe_token",int(tokens.back())}});
+}
 static void run_agent(const CliConfig & c,const Profile & profile,const PolicyConfig & policy,TelemetryEmitter & out){
     const auto request=Json::ReadFile(c.prompt_file);
     const auto & turns=request.at("turns").array();
-    if(request.object().size()!=1||turns.empty()||turns.size()>32)throw std::invalid_argument("agent turns required");
+    const bool style=request.object().count("answer_style");
+    const auto format=style?request.at("answer_style").string():"number";
+    if(request.object().size()!=1u+style||turns.empty()||turns.size()>32||
+       (format!="number"&&format!="free"))throw std::invalid_argument("invalid agent turns or answer style");
     std::vector<std::pair<std::string,AgentOptions>> tasks;
     for(const auto & turn:turns){
         AgentOptions options;options.reuse_prefix=c.reuse_prefix;options.max_action_tokens=c.max_new_tokens;
         options.reuse_tool_results=c.reuse_tool_results;
         options.prefill_batch=c.prefill_batch;
+        options.retain_for_next_turn=c.agent_handoff&&tasks.size()+1<turns.size();
         for(const auto & item:turn.object()){
             if(item.first=="user")continue;
             const double n=item.second.number();
@@ -572,28 +602,50 @@ static void run_agent(const CliConfig & c,const Profile & profile,const PolicyCo
     bind_probes(c,config,inflation,foreground,out);
     HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
     AgentHooks h;h.now_ms=MonotonicMs;h.telemetry=&out;
-    h.observe=[&]{observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);};
+    unsigned trial=0;
+    h.observe=[&]{
+        // Dedicated CUDA benchmarks use the same scheduling clock and graph
+        // memory checks as the throughput suite. No synthetic mobile samples.
+        if(c.agent_trials)runtime.Tick(MonotonicMs(),true);
+        else observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);
+    };
     h.begin_action=[&](const std::string & grammar){codec.Begin(grammar);};
-    h.select=[&](const std::vector<float> & logits){return codec.Select(logits);};
+    h.select=[&](const std::vector<float> & logits){
+        if(c.agent_trials&&!trial)out.Emit("agent_logits",MonotonicMs(),{
+            {"hash",agent_scores(logits)},{"values",int(logits.size())}});
+        return codec.Select(logits);
+    };
     h.piece=[&](int32_t token){return codec.Piece(token);};
     h.format_result=[&](const ToolCall & call,const Json & value){
         out.Emit("agent_math",MonotonicMs(),{{"call_id",call.id},{"name",call.name},{"arguments",call.arguments},{"value",value}});
         return codec.Result(value);
     };
     const auto instructions="Use the calculator tools for arithmetic. Arguments must be integers between -9999 and 9999.\n"+
-        tools.Instructions()+" Give only the number in the final field.";
+        tools.Instructions()+(format=="number"?" Give only the number in the final field.":" Follow the requested answer format in the final field.");
     AgentLoop loop(runtime,"agent",std::move(tools),std::move(h));
-    AgentTokens history;unsigned total=0,hits=0;
-    for(const auto & task:tasks){
-        out.Emit("agent_request",MonotonicMs(),{{"min_calls",int(task.second.min_calls)},{"max_calls",int(task.second.max_calls)},
-            {"tool_cache",c.reuse_tool_results},
-            {"chat_template",codec.fallback()?"chatml":"model"},{"prefix_reuse",c.reuse_prefix},{"sampling","llama_grammar_greedy"}});
-        auto result=loop.Run(codec.Prompt(history,task.first,instructions),task.second);
-        out.Emit("agent_answer",MonotonicMs(),{{"answer",result.answer},{"calls",int(result.calls)}});
-        total+=result.calls;hits+=result.cache_hits;history=std::move(result.transcript);
+    unsigned total=0,hits=0;
+    for(;trial<=c.agent_trials;++trial){
+        AgentTokens history;
+        if(c.agent_trials){
+            // Drop only the preceding trial's history. Keep model and graph
+            // caches warm and keep ordinary prefix reuse within a dialogue.
+            if(trial)runtime.AlignPrompt("agent",codec.Prompt({},tasks.front().first,instructions),false);
+            out.Emit("agent_trial",MonotonicMs(),{{"trial",int(trial)},{"warmup",!trial},{"dedicated_cuda",true}});
+        }
+        const auto started=MonotonicMs();
+        for(const auto & task:tasks){
+            out.Emit("agent_request",MonotonicMs(),{{"min_calls",int(task.second.min_calls)},{"max_calls",int(task.second.max_calls)},
+                {"tool_cache",c.reuse_tool_results},{"answer_style",format},{"retain_for_next_turn",task.second.retain_for_next_turn},
+                {"chat_template",codec.fallback()?"chatml":"model"},{"prefix_reuse",c.reuse_prefix},{"sampling","llama_grammar_greedy"}});
+            auto result=loop.Run(codec.Prompt(history,task.first,instructions),task.second);
+            out.Emit("agent_answer",MonotonicMs(),{{"answer",result.answer},{"calls",int(result.calls)}});
+            total+=result.calls;hits+=result.cache_hits;history=std::move(result.transcript);
+            if(c.agent_trials&&!trial&&task.second.retain_for_next_turn)verify_agent_prefix(runtime,history,out);
+        }
+        if(c.agent_trials)out.Emit("agent_trial_end",MonotonicMs(),{{"trial",int(trial)},{"wall_ms",MonotonicMs()-started}});
     }
     loop.Close();runtime.FinishMeasurements();
-    out.Emit("agent_summary",MonotonicMs(),{{"turns",int(tasks.size())},{"calls",int(total)},{"prefix_reuse",c.reuse_prefix},
+    out.Emit("agent_summary",MonotonicMs(),{{"turns",int(tasks.size()*trial)},{"calls",int(total)},{"prefix_reuse",c.reuse_prefix},
         {"executions",int(total-hits)},{"tool_cache_hits",int(hits)},
         {"tool_execution","local_math"},{"simulation",false},{"task_accuracy_claimed",false},{"acceptance_signed",false}});
 }

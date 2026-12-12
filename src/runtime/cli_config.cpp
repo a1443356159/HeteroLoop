@@ -94,10 +94,16 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
             if(c.consumer)throw std::invalid_argument("duplicate consumer config");
             c.consumer=KvConsumerPolicy::Parse(Json::ReadFile(v));
         }
-        else if((a=="--prefix-reuse"||a=="--tool-cache")&&target!=CliTarget::Replay){
+        else if(a=="--agent-trials"&&target==CliTarget::Cuda){
+            const auto n=number(v,1,20);
+            if(c.agent_trials||n!=std::floor(n))throw std::invalid_argument("expected one integer agent trial count");
+            agent_option=true;c.agent_trials=unsigned(n);
+        }
+        else if((a=="--prefix-reuse"||a=="--tool-cache"||a=="--agent-handoff")&&target!=CliTarget::Replay){
             if(v!="0"&&v!="1")throw std::invalid_argument(a+" requires 0 or 1");
             agent_option=true;
             if(a=="--prefix-reuse")c.reuse_prefix=v=="1";
+            else if(a=="--agent-handoff")c.agent_handoff=v=="1";
             else c.reuse_tool_results=v=="1";
         }
         else if(a=="--accuracy-kind"&&target!=CliTarget::Replay)c.accuracy_kind=v;
@@ -197,7 +203,9 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
         }else if(!c.throughput_path.empty())throw std::invalid_argument("throughput-path requires throughput");
         if(!c.token_exit_file.empty()&&(c.experiment!="custom"||(c.mode!=DeviceMode::Unit&&c.mode!=DeviceMode::ToolWait&&c.mode!=DeviceMode::Generate&&c.mode!=DeviceMode::Accuracy&&c.mode!=DeviceMode::Agent&&c.mode!=DeviceMode::Throughput)))
             throw std::invalid_argument("token-exit-config requires custom unit/toolwait/generate/accuracy/agent mode");
-        if(agent_option&&c.mode!=DeviceMode::Agent)throw std::invalid_argument("prefix-reuse and tool-cache are agent controls");
+        if(agent_option&&c.mode!=DeviceMode::Agent)throw std::invalid_argument("agent controls require agent mode");
+        if(c.agent_handoff&&!c.reuse_prefix)throw std::invalid_argument("agent handoff requires prefix reuse");
+        if(c.agent_trials&&!c.foreground_socket.empty())throw std::invalid_argument("dedicated CUDA trials cannot use a mobile foreground probe");
         if(c.mode==DeviceMode::Agent&&c.tool_window_ms>=0)throw std::invalid_argument("agent measures actual tool duration");
         if(c.e1_recovery_lane!="primary"&&c.mode!=DeviceMode::Equivalence)throw std::invalid_argument("e1-recovery-lane requires e1_equiv mode");
         if(c.accuracy_kind!="completion"&&c.mode!=DeviceMode::Accuracy)throw std::invalid_argument("accuracy-kind requires accuracy mode");
@@ -223,7 +231,8 @@ std::string CliHelp(CliTarget t) {
     o<<(t==CliTarget::Replay?"heteroloop_replay [--matrix] [--trace A|B|C] [--load Idle|Steady-FG|Burst-FG]":"heteroloop_android_cli --model GGUF --prompt-file FILE --mode unit|e1_equiv|e4_qos|e52_toolwait|e6_matrix|weight_audit|generate|baseline|accuracy [--max-new-tokens 32] [--tool-result-file FILE] [--foreground-socket PATH] [--capacity 2048] [--cl-cache .cl_cache] [--probe-timeout-ms 1000]");
     o<<" [--experiment ablation|custom] [--profile FILE] [--config FILE] [--ablation B0..B5] [--output JSONL] [--tool-window-ms N] [--warmup-tokens 2] [--measure-tokens 8] [--baseline-order reference_first|runtime_first]\nPrecedence: defaults < B arm < JSON files < CLI; B-arm feature flags and deployment safety bounds cannot be overridden. B0 requires R4; matrix fixes B1..B5 at R2. Custom mode has no B label.\n";
     if(t!=CliTarget::Replay)o<<"  accuracy: --dataset-file JSONL [--max-examples 128] [--accuracy-kind completion|repaired_prefix|progressive_prefix|recovery_contract]\n  token adaptive execution: --experiment custom --token-exit-config FILE (optional guarded chunks)\n  generate: --tool-result-file FILE [--tool-call-tokens N]\n  e1_equiv: --e1-recovery-lane primary|secondary\n";
-    if(t!=CliTarget::Replay)o<<"  --mode agent --prompt-file TURNS.json [--prefix-reuse 1|0] [--tool-cache 1|0] [--max-new-tokens N per action] [--prefill-batch N]\n";
+    if(t!=CliTarget::Replay)o<<"  --mode agent --prompt-file TURNS.json [--prefix-reuse 1|0] [--agent-handoff 1|0] [--tool-cache 1|0] [--max-new-tokens N per action] [--prefill-batch N]\n";
+    if(t==CliTarget::Cuda)o<<"  --agent-trials N  dedicated GPU benchmark with one warmup and 1..20 measured conversations\n";
     if(t!=CliTarget::Replay)o<<"  --experiment custom --consumer-config FILE (agent, generate, unit, e52_toolwait, accuracy completion/repaired_prefix)\n";
     if(t==CliTarget::Cuda)o<<"  --mode throughput --throughput-path native|runtime|staged|joint|serial|continuous|loop-suite|recovery --capacity 512 --prefill-batch N\n";
     if(t==CliTarget::Android)o<<"  --htp-baseline FILE (uncontended graph references matched to demo_build.json)\n";

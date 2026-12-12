@@ -1,0 +1,7 @@
+{
+  "answer_style": "free",
+  "turns": [
+    {"user": "I have 7 red apples and 5 green apples per basket. There are 3 baskets. Use add first, then mul. In your final answer explain in two complete sentences how many apples are in each basket and how many apples are in all three baskets. Include both equations.", "min_calls": 2, "max_calls": 2},
+    {"user": "I buy 4 more apples. Add 4 to the previous total using add once. Return only the new total as a number.", "min_calls": 1, "max_calls": 1}
+  ]
+}
