@@ -36,6 +36,8 @@ The [resource scheduling review](docs/RESOURCE_SCHEDULER_REVIEW.md) covers frame
 
 ## CUDA accuracy experiments
 
+[GPU-resident adaptive decode](docs/CUDA_RESIDENT_DECODE.md) keeps the uncommitted CUDA token on the device across loop continuations. The `decode-ablation` suite measures live VRAM checks, native KV publication and device confidence reductions on identical histories. It preserves the safety floors and the distinction between shallow copies and computed rows.
+
 [RTX 4090 decode profiling](docs/CUDA_DECODE_PROFILE.md) compares the native llama.cpp interface, resident and staged Full R4, fixed R2 and confidence-based early exit on the same token histories. The `decode-cold`, `decode-profile`, `decode-controls` and `decode-meter` suites separate graph execution, KV transfers, repeated memory queries and exit decisions.
 
 [Selective lookahead without recursive recovery](docs/CUDA_SELECTED_KV.md) is the CUDA path for dynamic early exit with mixed history. Use `experiments/consumer/selected_r3.json` or `selected_r4.json` to carry scored, possibly noncontiguous H2 rows alongside decode. A deep read accepts a valid same-position fallback without triggering a prefix repair. The `selective` Agent suite and `selective-dedicated` fixed-history suite include a zero-repair control and the earlier Strict policy. `selective-quality` also exercises conservative admission with unknown foreground load.

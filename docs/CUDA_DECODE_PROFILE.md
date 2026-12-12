@@ -1,5 +1,7 @@
 # RTX 4090 上的 Decode 拆解
 
+**[后续优化与复测](CUDA_RESIDENT_DECODE.md)** 已实现动态 KV 设备驻留、实时显存查询优化和 GPU 置信度计算。相同输入下动态复用提升至 202.04 token/s，原生 Full R4 更新为 147.09 token/s。以下保留优化前的诊断数据。
+
 2026-12-12，flint-1058，Ouro-1.4B Q4_0，FP16 KV，容量 512，单会话，逐 token 解码。
 
 **106.04 token/s 可以复现。** [上次实验](CUDA_SELECTED_KV.md)的“只复用”把历史 KV 补齐预算设为零，当前 token 仍会按置信度从 R2 续跑。预热后，动态路径平均每步少花 2.603 ms 执行模型图，却多花 2.745 ms 做图外工作。最终为 106.20 token/s，HeteroLoop Full R4 为 107.83 token/s。这批数据没有显示稳定加速。
