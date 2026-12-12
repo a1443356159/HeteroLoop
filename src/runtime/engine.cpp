@@ -486,7 +486,7 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input,const 
        recovery_depth()==4&&decision.target_out_depth==2&&mode==ReadMode::STRICT_RECOVERY&&
        input.qos<QoS::RED&&remaining_.rounds>=2&&remaining_.service_ms>0&&config_.policy.timing_policy!="on_demand"&&
        (!config_.flags.demand_admission||predicted))
-        launch=[this](const GraphRequest & r){return LaunchLookahead(r);};
+        launch=[this,horizon=input.steps_to_strict](const GraphRequest & r){return LaunchLookahead(r,horizon);};
     auto out=modules?session_->AdvanceModules({session_id_,s.prefix_epoch,s.length},token,decision.target_out_depth,
         force_full?TokenExitPolicy{}:step_policy,trace,admitted,restore):
         token_exit?session_->AdvanceAdaptiveStep({session_id_,s.prefix_epoch,s.length},token,step_policy,!force_full,trace,admitted,restore,launch):
@@ -558,7 +558,7 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input,const 
     if(config_.policy.timing_policy=="immediate"||config_.policy.timing_policy=="periodic"||config_.policy.timing_policy=="fixed_lag")Tick(now_,true);
     return out;
 }
-StagedResult HeteroLoopRuntime::LaunchLookahead(const GraphRequest & current){
+StagedResult HeteroLoopRuntime::LaunchLookahead(const GraphRequest & current,unsigned steps_to_strict){
     const auto solo=[&]{return htp_->Submit(current).get();};
     const auto & s=current.snapshot;
     if(s.reference_domain!=ReferenceDomain::CUDA||!kv_->HasNativeStorage()||gate_||waiting_read_||
@@ -573,7 +573,10 @@ StagedResult HeteroLoopRuntime::LaunchLookahead(const GraphRequest & current){
     }
     // Full closure to hit->position necessarily includes this exact frontier.
     // Never skip a dependency, even when a later position scores much higher.
-    const auto limit=std::min({config_.consumer->lookahead->max_paired_rows,config_.policy.max_gpu_batch,
+    auto ctx=ResourceContext(now_,s.length);
+    if(ctx.qos>=QoS::RED||(ctx.qos==QoS::YELLOW&&!ctx.probe_known&&now_<next_optional_ms_))return solo();
+    const auto resource_cap=ctx.qos==QoS::YELLOW?(ctx.probe_known?2u:1u):kMaxJointRepairs;
+    const auto limit=std::min({resource_cap,config_.consumer->lookahead->max_paired_rows,config_.policy.max_gpu_batch,
         config_.policy.span_coalescing?config_.policy.max_span_len:1u,remaining_.rounds/2});
     const auto span=R2ReadySpan::Inspect(s,hit->position+1,limit,[&](unsigned pos)->std::optional<KvResumeBoundary>{
         const auto i=checkpoints_.find(pos);
@@ -581,10 +584,18 @@ StagedResult HeteroLoopRuntime::LaunchLookahead(const GraphRequest & current){
         const auto & c=i->second;
         return KvResumeBoundary{pos,c.depth,c.version,c.epoch};
     });
-    const unsigned p=span.begin,width=span.Width(limit);
-    if(!width||!config_.policy.TimingReady(p,s.length,false,false,true))return solo();
-    auto ctx=ResourceContext(now_,s.length);
-    if(ctx.qos>=QoS::RED||(ctx.qos==QoS::YELLOW&&!ctx.probe_known&&now_<next_optional_ms_))return solo();
+    const unsigned p=span.begin;
+    if(!span.ready||!config_.policy.TimingReady(p,s.length,false,false,true))return solo();
+    // Consuming every new H2 immediately starves wider batches. Bound
+    // intentional deferral by head age, never by a future token's contents.
+    const bool collect=config_.policy.timing_policy!="immediate"&&s.length-p<limit;
+    const unsigned width=span.Width(limit,steps_to_strict,collect);
+    if(!width){
+        if(config_.telemetry)config_.telemetry->Emit("lookahead_collect",now_,{
+            {"current",int(s.length)},{"frontier",int(p)},{"ready",int(span.ready)},
+            {"limit",int(limit)},{"steps_to_strict",int(steps_to_strict)}});
+        return solo();
+    }
     ctx.strict=true;ctx.secondary_available=false;ctx.resumable_tokens=width;ctx.deep_demand=true;ctx.joint_cuda=true;
     RecoveryJob job;job.begin=p;job.end=p+width;job.prefix_epoch=s.prefix_epoch;job.current_depth=2;job.target_depth=4;
     const auto plan=coordinator_.PlanRecovery(job,ctx);

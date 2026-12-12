@@ -260,7 +260,7 @@ void RunCudaRecoverySuite(const CliConfig & c,const Profile & profile,const Toke
                 if(full)token=control.inputs.at(i);
                 v.inputs.push_back(token);
                 rt.Tick(last,true);
-                RouterInput router;router.future_demand_probability=1; // a known Strict reader follows this segment
+                RouterInput router;router.future_demand_probability=1;router.steps_to_strict=steps-i;
                 auto x=rt.AdvanceStep(token,router);
                 if(x.status!=StepStatus::Produced||x.result.request.r_end!=(full?4u:2u))throw std::runtime_error("live decode failed");
                 token=x.next_token;v.outputs.push_back(token);v.scores.push_back(std::move(x.result.logits));

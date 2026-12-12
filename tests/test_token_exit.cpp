@@ -591,7 +591,9 @@ void lookahead(){
     auto span=R2ReadySpan::Inspect(s,2,3,stamp);
     CHECK(span.Width(3)==2&&span.Width(1)==1&&span.Width(3,3,true)==0&&span.Width(3,2,true)==2);
     CHECK(R2ReadySpan::Inspect(s,1,3,stamp).ready==1);
+    newer.reference_domain=ReferenceDomain::CUDA;
     CHECK(R2ReadySpan::Inspect(newer,2,3,stamp).ready==0);
+    CHECK(!span.Width(3,0,true)&&span.Width(3,0,false)==2&&span.Width(3,1,true)==2);
     ++s.slots[1][1].version;
     CHECK(R2ReadySpan::Inspect(s,2,3,stamp).ready==1);
     s.exact_prefix[2]=1;

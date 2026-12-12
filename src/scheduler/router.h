@@ -16,6 +16,7 @@ struct RouterInput {
     bool allow_r1_exit=false;
     bool protect_output=false; // Current structured field, independent of historical features.
     bool has_cost_estimate=false; // Legacy explicit estimate, mutually exclusive with joint scheduling.
+    unsigned steps_to_strict=0; // Including this input. Zero if no exact horizon is known.
 };
 struct ExitDecision {unsigned target_out_depth=4,target_kv_depth=4;bool chunk_lock=false;bool decode_allowed=true;};
 bool GuardAllowsShallow(const Features &,unsigned position,const PolicyConfig &);

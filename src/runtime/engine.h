@@ -123,7 +123,7 @@ private:
     std::vector<KvTarget> ConsumerTargets(const Snapshot &,unsigned depth,bool background,double probability) const;
     void ReserveOptional(unsigned rounds,double ms,const char * lane);
     void SettleOptional(double predicted,const StagedResult &);
-    StagedResult LaunchLookahead(const GraphRequest &);
+    StagedResult LaunchLookahead(const GraphRequest &,unsigned steps_to_strict);
     ChunkEstimate EstimateChunk(const Snapshot &,const RouterInput &) const;
     void TraceChunk(const ChunkEstimate &,const RouterInput &,unsigned first,unsigned actual) const;
     void TrimCheckpoints(bool all);
