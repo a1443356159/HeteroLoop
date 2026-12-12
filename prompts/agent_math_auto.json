@@ -1,0 +1,6 @@
+{
+  "turns": [
+    {"user": "Compute (7 + 5) times 3. Use tools for arithmetic. Return the number.", "max_calls": 3},
+    {"user": "Add 4 to the previous answer. Use tools for arithmetic. Return the number.", "max_calls": 2}
+  ]
+}

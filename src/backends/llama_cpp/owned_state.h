@@ -28,10 +28,10 @@ struct OwnedLlamaState {
     bool import(const GraphRequest & r,bool incremental=false) {
         if(incremental)residency.Begin(r);
         if(r.read_set.empty())return true;
-        if(!r.snapshot_slices||r.snapshot_slices->size()!=r.read_set.size())return false;
+        if(r.SnapshotSize()!=r.read_set.size())return false;
         // Validate the complete transaction before touching private backend planes.
         for(size_t i=0;i<r.read_set.size();++i){
-            const auto & s=r.snapshot_slices->at(i);
+            const auto & s=r.SnapshotAt(i);
             const auto & stamp=r.read_set[i];
             if(s.position>=options.capacity||s.position>=r.snapshot.slots.size()||s.round<1||s.round>4||
                s.data.size()!=24*4096||s.position!=stamp.position||s.round!=stamp.round||
@@ -41,7 +41,7 @@ struct OwnedLlamaState {
             const auto & stamp=r.read_set[i];
             if(incremental&&residency.Hit(stamp))continue;
             if(incremental)residency.Forget(stamp);
-            const auto & s=r.snapshot_slices->at(i);
+            const auto & s=r.SnapshotAt(i);
             for(unsigned layer=0;layer<24;++layer){
                 auto * p=const_cast<uint16_t *>(s.data.data()+layer*4096);
                 if(!llama_hl_slice_io(planes[(s.round-1)*24+layer],s.position,true,p,p+2048))return false;

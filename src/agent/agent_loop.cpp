@@ -107,7 +107,7 @@ void AgentLoop::Trace(const std::string & kind,Json::Object fields) const {
 void AgentLoop::Event(AgentStage stage,AgentEventKind kind,const std::string & id){
     AgentEvent e{session_,id,turn_,++revision_,uint64_t(Now()*1000),stage,kind};
     if(kind==AgentEventKind::ToolIssued)e.predicted_window_us=runtime_.joint_tool_window_us().value_or(0);
-    if(runtime_.SubmitAgentEvent(e)!=EventDisposition::Accepted)throw std::runtime_error("agent event rejected");
+    if(runtime_.SubmitAgentEvent(e,kind==AgentEventKind::ToolIssued)!=EventDisposition::Accepted)throw std::runtime_error("agent event rejected");
     stage_=stage;
     Trace("agent_event",{{"kind",int(kind)},{"stage",int(stage)},{"revision",double(revision_)},
         {"call_id",id},{"predicted_window_us",double(e.predicted_window_us)}});
@@ -134,18 +134,21 @@ StepOutput AgentLoop::Step(int32_t token,bool protect){
 }
 Json AgentLoop::Execute(const ToolCall & call,const ToolSpec & spec,unsigned timeout_ms){
     using namespace std::chrono;
+    if(hooks_.cancelled&&hooks_.cancelled())throw std::runtime_error("agent cancelled");
     const auto deadline=steady_clock::now()+milliseconds(timeout_ms);
     std::atomic_bool stop{false};
     // Only the handler runs on this thread. All resource sampling, timers and
     // publication remain on the coordinator thread. Join before unwinding.
     auto pending=std::async(std::launch::async,[&]{return spec.execute(call,stop);});
     try{
+        if(pending.wait_for(milliseconds(0))!=std::future_status::ready)runtime_.Tick(Now(),true);
         const auto interval=duration_cast<steady_clock::duration>(duration<double,std::milli>(runtime_.policy().epoch_ms));
         while(pending.wait_until(std::min(deadline,steady_clock::now()+interval))!=std::future_status::ready){
             if(steady_clock::now()>=deadline)throw std::runtime_error("tool timeout");
             Observe();runtime_.Tick(Now(),true);
         }
         if(steady_clock::now()>=deadline)throw std::runtime_error("tool timeout");
+        if(hooks_.cancelled&&hooks_.cancelled())throw std::runtime_error("agent cancelled");
         return pending.get();
     }catch(...){stop.store(true);throw;}
 }
@@ -186,12 +189,13 @@ AgentTurn AgentLoop::Run(const AgentTokens & prompt,const AgentOptions & options
                 const bool critical=!frame.final();
                 const unsigned depth=step.result.request.r_end;
                 if(critical&&depth!=runtime_.max_depth())throw std::logic_error("unprotected action field");
+                if(hooks_.cancelled&&hooks_.cancelled())throw std::runtime_error("agent cancelled");
                 const auto token=hooks_.select(step.result.logits);
                 if(token<0||size_t(token)>=step.result.logits.size())throw std::runtime_error("invalid action token");
                 frame.Append(hooks_.piece(token));out.transcript.push_back(token);
                 ++out.generated;out.protected_predictions+=critical;
                 Trace("agent_sample",{{"position",int(out.transcript.size()-1)},{"depth",int(depth)},
-                    {"protected",critical},{"action",int(out.calls)},{"piece_index",int(i)}});
+                    {"protected",critical},{"action",int(out.calls)},{"piece_index",int(i)},{"selected_id",int(token)}});
                 if(frame.final()&&stage_!=AgentStage::FINAL_RESPONSE)
                     Event(AgentStage::FINAL_RESPONSE,AgentEventKind::StageChanged);
                 else if(frame.text.rfind("{\"tool\":",0)==0&&stage_!=AgentStage::TOOL_CALL)

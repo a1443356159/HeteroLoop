@@ -491,6 +491,7 @@ static void run_agent(const CliConfig & c,const Profile & profile,const PolicyCo
     }
     auto thermal=thermal_monitor(c);auto memory=ledger(policy);auto pair=create_pair(c,policy,memory,&out,thermal);
     RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;
+    config.reuse_snapshot_rows=true;
     config.telemetry=&out;config.physical_memory=memory;config.capture_device_snapshots=true;
     if(!c.token_exit_file.empty())config.token_exit=TokenExitPolicy::Load(c.token_exit_file);
     HtpInflationTracker inflation(profile);ForegroundFrameProbe foreground(c.probe_timeout_ms);ProcMemReader proc;

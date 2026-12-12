@@ -13,6 +13,7 @@ class KvTransaction {
     KvTransactionState state=KvTransactionState::Prepared;
     std::optional<GraphRequest> prepared;
     std::weak_ptr<const std::vector<KVSlice>> payload;
+    std::weak_ptr<const GraphRequest::FrozenRows> rows;
     std::weak_ptr<void> reservation;
     std::optional<KvCommitReceipt> receipt;
 };
@@ -51,16 +52,17 @@ bool SameRequest(const GraphRequest & a,const GraphRequest & b) {
            SameSnapshot(a.snapshot,b.snapshot)&&SameStamps(a.read_set,b.read_set)&&SameStamps(a.target_set,b.target_set);
 }
 template<class T> bool SameOwner(const std::shared_ptr<T> & a,const std::weak_ptr<T> & b) {
-    return !a.owner_before(b)&&!b.owner_before(a);
+    return !a.owner_before(b)&&!b.owner_before(a)&&a.get()==b.lock().get();
 }
 }
-KvManager::KvManager(unsigned c,unsigned w,std::shared_ptr<PhysicalMemoryLedger> ledger,size_t max_pending,ReferenceDomain domain,ModelLayout layout)
+KvManager::KvManager(unsigned c,unsigned w,std::shared_ptr<PhysicalMemoryLedger> ledger,size_t max_pending,ReferenceDomain domain,ModelLayout layout,bool reuse_snapshot_rows)
     :layout_(layout),planes_(c,w,layout),capture_ledger_(std::move(ledger)),max_pending_(max_pending),reference_domain_(domain) {
     if(!max_pending_)throw std::invalid_argument("KV pending capacity");
     state_.slots.resize(c);
     state_.owner=identity_;
     state_.layout=layout;
     if(layout.segmented())state_.modules.resize(c);
+    else if(reuse_snapshot_rows&&capture_ledger_)cached_rows_.resize(c);
     committed_inputs_.resize(c);
     state_.reference_domain=domain;
 }
@@ -103,7 +105,7 @@ GraphRequest KvManager::PrepareLocked(GraphRequest r,bool token_extension) {
     if(r.end>state_.slots.size()||r.begin>=r.end||r.r_begin>=r.r_end||r.r_end>kRounds||
        (r.recovery&&r.r_begin==0)||(!r.recovery&&!r.token_continuation&&r.r_begin!=0))throw std::invalid_argument("KV preparation range");
     // Re-preparing always issues a new ticket and a fresh physical read view.
-    r.kv_transaction.reset();r.snapshot_slices.reset();r.snapshot_reservation.reset();
+    r.kv_transaction.reset();r.snapshot_slices.reset();r.snapshot_rows.reset();r.snapshot_reservation.reset();
     PruneTransactions();
     if(transactions_.size()>=max_pending_)throw std::runtime_error("RESOURCE_EXHAUSTED: KV pending transactions");
     r.snapshot = state_;
@@ -115,7 +117,8 @@ GraphRequest KvManager::PrepareLocked(GraphRequest r,bool token_extension) {
         if (r.recovery) r.read_set.push_back({p, r.r_begin, state_.slots[p][r.r_begin-1].version});
         for (unsigned q = (r.token_continuation?0:r.r_begin) + 1; q <= r.r_end; ++q) r.target_set.push_back({p, q, state_.slots[p][q-1].version});
     }
-    if(capture_ledger_&&!r.read_set.empty()) {
+    if(!cached_rows_.empty()&&!r.read_set.empty())CaptureRows(r);
+    else if(capture_ledger_&&!r.read_set.empty()) {
         const auto bytes=uint64_t(r.read_set.size())*planes_.words_per_token()*sizeof(uint16_t);
         static std::atomic<uint64_t> capture_id{0};
         auto lease=capture_ledger_->Reserve("snapshot."+std::to_string(++capture_id),bytes);
@@ -125,16 +128,57 @@ GraphRequest KvManager::PrepareLocked(GraphRequest r,bool token_extension) {
         struct CapturedPayload {std::shared_ptr<void> charge;std::vector<KVSlice> slices;};
         auto payload=std::make_shared<CapturedPayload>();payload->charge=std::move(charge);payload->slices.reserve(r.read_set.size());
         for(const auto & stamp:r.read_set)payload->slices.push_back({stamp.position,stamp.round,planes_.Read(stamp.position,stamp.round)});
+        stats_.snapshot_rows_copied+=r.read_set.size();
         r.snapshot_slices=std::shared_ptr<const std::vector<KVSlice>>(payload,&payload->slices);
         r.snapshot_reservation=std::move(payload);
     }
     return IssueLocked(std::move(r));
 }
+void KvManager::CaptureRows(GraphRequest & r){
+    // One charge per physical row. Cache eviction drops only the manager's
+    // reference. Worker and result copies pin the old version until drained.
+    struct Charge {
+        std::shared_ptr<PhysicalMemoryLedger> ledger;
+        MemoryLease lease;
+        ~Charge(){if(lease.id)ledger->Release(lease,true);}
+    };
+    struct Row {Charge charge;KVSlice slice;};
+    static std::atomic<uint64_t> serial{0};
+    const auto bytes=uint64_t(planes_.words_per_token())*sizeof(uint16_t);
+    auto rows=std::make_shared<GraphRequest::FrozenRows>();
+    rows->reserve(r.read_set.size());
+    for(const auto & s:r.read_set){
+        auto & entry=cached_rows_.at(s.position).at(s.round-1);
+        if(entry.slice&&entry.version==s.version){
+            ++stats_.snapshot_rows_reused;
+        }else{
+            entry={};
+            auto row=std::make_shared<Row>();
+            row->charge.ledger=capture_ledger_;
+            auto lease=capture_ledger_->Reserve("snapshot.row."+std::to_string(++serial),bytes);
+            if(!lease){
+                for(auto & p:cached_rows_)p={};
+                throw std::runtime_error("RESOURCE_EXHAUSTED: immutable snapshot row");
+            }
+            row->charge.lease=*lease;
+            row->slice={s.position,s.round,planes_.Read(s.position,s.round)};
+            entry={s.version,std::shared_ptr<const KVSlice>(row,&row->slice)};
+            ++stats_.snapshot_rows_copied;
+        }
+        rows->push_back(entry.slice);
+    }
+    r.snapshot_rows=std::move(rows);
+}
+void KvManager::TrimSnapshotCache(){
+    std::lock_guard<std::mutex> lock(mutex_);
+    for(auto & p:cached_rows_)p={};
+}
 GraphRequest KvManager::IssueLocked(GraphRequest r){
     auto ticket=std::make_shared<KvTransaction>();
     ticket->owner=identity_;ticket->serial=++next_transaction_;
     ticket->prepared=r;ticket->payload=r.snapshot_slices;ticket->reservation=r.snapshot_reservation;
-    ticket->prepared->snapshot_slices.reset();ticket->prepared->snapshot_reservation.reset();
+    ticket->rows=r.snapshot_rows;
+    ticket->prepared->snapshot_slices.reset();ticket->prepared->snapshot_rows.reset();ticket->prepared->snapshot_reservation.reset();
     transactions_.emplace(ticket->serial,ticket);r.kv_transaction=std::move(ticket);++stats_.prepared;
     return r;
 }
@@ -213,6 +257,7 @@ size_t KvManager::CancelJob(uint64_t id) {
 }
 void KvManager::Close() {
     std::lock_guard<std::mutex> lock(mutex_);stats_.closed=true;
+    cached_rows_.clear();
     for(const auto & entry:transactions_)CancelLocked(entry.second.lock());
     PruneTransactions();
 }
@@ -240,6 +285,7 @@ CommitStatus KvManager::ValidatePreparedLocked(const StagedResult & result,uint6
     if(result.request.device_generation!=generation)return CommitStatus::StaleGeneration;
     if(result.request.snapshot.prefix_epoch!=state_.prefix_epoch)return CommitStatus::Conflict;
     if(!SameRequest(result.request,*t->prepared)||!SameOwner(result.request.snapshot_slices,t->payload)||
+       !SameOwner(result.request.snapshot_rows,t->rows)||
        !SameOwner(result.request.snapshot_reservation,t->reservation))return CommitStatus::Invalid;
     return CommitStatus::Committed;
 }
@@ -366,6 +412,11 @@ CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t gene
     return CommitStatus::Committed;
 }
 void KvManager::RecomputeFrontiers() {
+    for(size_t p=0;p<cached_rows_.size();++p)for(unsigned q=0;q<kRounds;++q){
+        auto & cached=cached_rows_[p][q];
+        const auto & slot=state_.slots[p][q];
+        if(cached.slice&&(p>=state_.length||!slot.valid||slot.version!=cached.version))cached={};
+    }
     state_.exact_prefix.fill(0);
     if(layout_.segmented()){
         for(unsigned q=0;q<layout_.loops;++q){

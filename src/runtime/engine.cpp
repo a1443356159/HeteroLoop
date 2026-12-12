@@ -49,7 +49,7 @@ HeteroLoopRuntime::HeteroLoopRuntime(Profile p,std::unique_ptr<ExecutionBackend>
             auto lease=memory_->Reserve(entry.first,entry.second);if(!lease)throw std::runtime_error("RESOURCE_EXHAUSTED");resident_.push_back(*lease);
         }
         kv_=std::make_unique<KvManager>(config.capacity,config.words_per_layer,
-            config.capture_device_snapshots||layout.segmented()?memory_:nullptr,64,htp->reference_domain(),layout);
+            config.capture_device_snapshots||layout.segmented()?memory_:nullptr,64,htp->reference_domain(),layout,config.reuse_snapshot_rows);
         pool_=std::make_unique<HiddenStatePool>(config.hidden_pool_bytes,layout.checkpoint_words()*sizeof(float));
         htp_=std::make_unique<HtpOwner>(std::move(htp),*kv_);
         gpu_=std::make_unique<AdrenoWorker>(std::move(gpu),*htp_,*pool_,8,config_.policy);
@@ -115,7 +115,7 @@ unsigned HeteroLoopRuntime::AlignPrompt(const std::string & session,const std::v
     latest_features_.reset();features_epoch_=0;queued_targets_.clear();waiting_read_.reset();future_deep_=false;
     return keep;
 }
-EventDisposition HeteroLoopRuntime::SubmitAgentEvent(const AgentEvent & e) {
+EventDisposition HeteroLoopRuntime::SubmitAgentEvent(const AgentEvent & e,bool defer_tool_tick) {
     CheckCoordinator();
     const auto old_stage=coordinator_.agent.stage();
     if(cancelled_&&e.kind==AgentEventKind::StartRequest)return EventDisposition::Stale;
@@ -135,7 +135,11 @@ EventDisposition HeteroLoopRuntime::SubmitAgentEvent(const AgentEvent & e) {
         {"stage",int(e.stage)},{"optional_kv_depth",int(recovery_depth())},
         {"remaining_window_ms",coordinator_.agent.RemainingWindowMs(e.monotonic_us/1000.0)},
         {"early_tool_return",e.kind==AgentEventKind::ToolReturned&&coordinator_.agent.early_tool_return()}});
-    Tick(std::max(now_,e.monotonic_us/1000.0),true);return status;
+    // Start the actual tool before preparing optional recovery snapshots.
+    const auto at=std::max(now_,e.monotonic_us/1000.0);
+    if(defer_tool_tick&&e.kind==AgentEventKind::ToolIssued)now_=at;
+    else Tick(at,true);
+    return status;
 }
 StagedResult HeteroLoopRuntime::ProbeReference(int32_t token) {
     CheckCoordinator();PollCompletion();StagedResult unavailable;
@@ -585,8 +589,11 @@ void HeteroLoopRuntime::ObserveResources(const ResourceSample & sample) {
     }
     // Workspace leases stay charged until the device fence is observed, including URGENT/cancel.
     if(tier==QoS::URGENT&&pending_)gpu_->Cancel(SecondaryId(pending_->job));
-    if(sample.low_memory||memory_->urgent())TrimCheckpoints(true);
-    else if(sample.mem_available<uint64_t(config_.policy.mem_reopen_mib)*MiB)TrimCheckpoints(false);
+    const bool urgent=sample.low_memory||memory_->urgent();
+    if(urgent||sample.mem_available<uint64_t(config_.policy.mem_reopen_mib)*MiB){
+        if(config_.reuse_snapshot_rows)kv_->TrimSnapshotCache();
+        TrimCheckpoints(urgent);
+    }
     Tick(sample.now_ms,true);
 }
 void HeteroLoopRuntime::RecordRepair(const GraphRequest & r,bool secondary,bool synchronous,bool committed){
@@ -622,6 +629,7 @@ RecoveryWork HeteroLoopRuntime::FinishMeasurements(){
         {"discarded_repair_rounds",double(w.discarded_repair)},{"history_pauses",double(w.paused)},{"history_resumes",double(w.resumed)},
         {"invalidated_computed",double(stats.invalidated_computed)},{"invalidated_copies",double(stats.invalidated_copies)},
         {"preserved_replay_slots",double(stats.preserved_replay_slots)},
+        {"snapshot_rows_reused",double(stats.snapshot_rows_reused)},{"snapshot_rows_copied",double(stats.snapshot_rows_copied)},
         {"evicted_checkpoints",double(w.evicted_checkpoints)},{"stale_checkpoints",double(w.stale_checkpoints)},
         {"live_checkpoints",double(checkpoints_.size())},
         {"total_rounds",double(w.foreground+w.catchup+w.background_primary+w.background_secondary)}});

@@ -24,6 +24,7 @@ struct RuntimeConfig {
     TelemetryEmitter * telemetry=nullptr; // caller retains lifetime; full effective policy emitted at construction
     std::shared_ptr<PhysicalMemoryLedger> physical_memory;
     bool capture_device_snapshots=false;
+    bool reuse_snapshot_rows=false;
     TokenExitPolicy token_exit;
     std::function<void(const StagedResult &,unsigned)> observe_decode; // final result, first attempted depth
     // Pure preview. Can be called again at the same boundary after a blocked step.
@@ -34,7 +35,7 @@ class HeteroLoopRuntime {
 public:
     HeteroLoopRuntime(Profile,std::unique_ptr<ExecutionBackend> htp,std::unique_ptr<ExecutionBackend> gpu,RuntimeConfig={});
     ~HeteroLoopRuntime();
-    EventDisposition SubmitAgentEvent(const AgentEvent &);
+    EventDisposition SubmitAgentEvent(const AgentEvent &,bool defer_tool_tick=false);
     unsigned AlignPrompt(const std::string & session,const std::vector<int32_t> & prompt,bool reuse);
     StepOutput AdvanceStep(int32_t token,RouterInput input);
     // Diagnostic R4 read of the current canonical prefix. Runs the real owner

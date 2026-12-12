@@ -57,15 +57,25 @@ def verify_events(rows,mode):
         math=[r for r in rows if r['event']=='agent_math']
         answers=[r for r in rows if r['event']=='agent_answer']
         tools=[r for r in rows if r['event']=='agent_tool']
-        if len(turns)!=2 or len(answers)!=2 or [r['calls'] for r in turns]!=[2,1]:raise RuntimeError('Incomplete agent turns')
-        if [r['call_id'] for r in math]!=['1-1','1-2','2-1'] or [r['call_id'] for r in tools]!=[r['call_id'] for r in math]:
+        requests=[r for r in rows if r['event']=='agent_request']
+        if len(turns)!=2 or len(answers)!=2 or len(requests)!=2:raise RuntimeError('Incomplete agent turns')
+        ids=[]
+        for i,(t,q,a) in enumerate(zip(turns,requests,answers),1):
+            if not q['min_calls']<=t['calls']<=q['max_calls'] or a['calls']!=t['calls']:raise RuntimeError('Agent call budget')
+            ids.extend(f'{i}-{k+1}' for k in range(t['calls']))
+        if [r['call_id'] for r in math]!=ids or [r['call_id'] for r in tools]!=ids:
             raise RuntimeError('Missing or repeated tool invocation')
         for r in math:
             a,b=r['arguments']['a'],r['arguments']['b']
             if r['name'] not in ('add','mul') or r['value']!=(a+b if r['name']=='add' else a*b):raise RuntimeError('Invalid tool calculation')
         samples=[r for r in rows if r['event']=='agent_sample']
         if not samples or any(r['depth']!=4 for r in samples if r['protected']):raise RuntimeError('Unprotected argument')
-        if sum(r['generated'] for r in turns)!=len(samples) or not all(r['result_tokens']>0 for r in turns):raise RuntimeError('Agent accounting')
+        for r in samples:
+            if r['action']<turns[r['turn']-1]['calls'] and not r['protected']:raise RuntimeError('Tool field bypassed guard')
+        if sum(r['generated'] for r in turns)!=len(samples) or any(bool(r['result_tokens'])!=bool(r['calls']) for r in turns):raise RuntimeError('Agent accounting')
+        prefills=[r for r in rows if r['event']=='agent_prefill' and r['result']]
+        if len(prefills)!=len(tools) or any(p['evaluated']!=t['result_tokens'] for p,t in zip(prefills,tools) if not t['history_rebuilt']):
+            raise RuntimeError('Unexpected result prefill')
         if len([r for r in rows if r['event']=='agent_summary'])!=1:raise RuntimeError('Agent did not close')
     elif mode=='generate':
         if not any(r['event']=='generation_summary' and r['generated_tokens']>0 for r in rows):raise RuntimeError('No generated tokens')
@@ -119,6 +129,7 @@ def main():
             ('agent-cold','agent',agent+full+['--prefix-reuse','0']),
             ('agent-joint','agent',agent+['--experiment','custom','--config','configs/token_adaptive.json',
                 '--token-exit-config','experiments/token_exit/joint_chunk.json']),
+            ('agent-auto','agent',['--prompt-file','prompts/agent_math_auto.json','--max-new-tokens','96']+full),
             ('e1-primary','e1_equiv',['--ablation','B0','--config','configs/demo_b0.json','--e1-recovery-lane','primary'])]
         controls={}
     if args.suite=='system':
@@ -183,15 +194,19 @@ def main():
                 if mode=='agent':
                     reused=name!='agent-cold'
                     turns=[r for r in rows if r['event']=='agent_turn']
-                    if any(bool(t['reused'])!=reused or t['prefix_reuse']!=reused for t in turns):raise RuntimeError('Unexpected prefix strategy')
+                    if any(t['prefix_reuse']!=reused or bool(t['reused'])!=(reused and bool(i or t['calls'])) for i,t in enumerate(turns)):raise RuntimeError('Unexpected prefix strategy')
+                    if name!='agent-auto' and [t['calls'] for t in turns]!=[2,1]:raise RuntimeError('Missing required tool chain')
                     record['agent_turns']=turns
                     record['tool_results']=[(r['name'],r['arguments'],r['value']) for r in rows if r['event']=='agent_math']
                     record['answers']=[r['answer'] for r in rows if r['event']=='agent_answer']
                     record['sample_depths']={str(d):sum(r['event']=='agent_sample' and r['depth']==d for r in rows) for d in range(1,5)}
-                    if name!='agent-joint':
-                        identity=record['tool_results'],record['answers']
+                    record['answers_exact']=record['answers']==['36','40']
+                    if name in ('agent-full','agent-cold'):
+                        identity=record['tool_results'],record['answers'],[r['selected_id'] for r in rows if r['event']=='agent_sample']
                         if controls.setdefault('reference',identity)!=identity:raise RuntimeError('Prefix reuse changed the Full R4 transcript')
-                    elif not any(r['event']=='chunk_plan' for r in rows):raise RuntimeError('Joint chunk path missing')
+                    elif name=='agent-joint' and not any(r['event']=='chunk_plan' for r in rows):raise RuntimeError('Joint chunk path missing')
+                    work=next(r for r in rows if r['event']=='kv_work')
+                    if not work['snapshot_rows_reused'] or not work['snapshot_rows_copied']:raise RuntimeError('Missing snapshot reuse')
                 if name=='accuracy-r4':
                     summary=next(r for r in rows if r['event']=='accuracy_summary')
                     if summary['logit_max_abs']!=0 or summary['top1_agreement']!=1:raise RuntimeError('Full R4 self-reference mismatch')

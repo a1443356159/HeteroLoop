@@ -78,8 +78,8 @@ LlamaDeviceBindings make_binding(const Sm8850Options & o,std::shared_ptr<Physica
         dma->RecordImportVerification(verified);
         hooks.dmabuf_import=[raw](const GraphRequest & r,DmaBufHeapTransport & transport){
             if(r.read_set.empty())return true;
-            if(!r.snapshot_slices||r.snapshot_slices->size()!=r.read_set.size())return false;
-            const size_t count=r.snapshot_slices->size();
+            const size_t count=r.SnapshotSize();
+            if(count!=r.read_set.size())return false;
             const uint64_t bytes=count*24*4096*sizeof(uint16_t);
             auto lease=raw->ledger->Reserve("dma.pending."+std::to_string(r.id),(bytes+4095)&~uint64_t(4095));if(!lease)return false;
             struct Release {std::shared_ptr<PhysicalMemoryLedger> ledger;MemoryLease lease;~Release(){ledger->Release(lease,true);}} release{raw->ledger,*lease};
@@ -89,7 +89,8 @@ LlamaDeviceBindings make_binding(const Sm8850Options & o,std::shared_ptr<Physica
             std::vector<ggml_tensor *> tensors;std::vector<size_t> src,dst,sizes;
             if(!transport.Sync(buffer,true,true))return false;
             auto * mapped=static_cast<unsigned char *>(buffer.data);size_t offset=0;
-            for(const auto & slice:*r.snapshot_slices){
+            for(size_t i=0;i<count;++i){
+                const auto & slice=r.SnapshotAt(i);
                 if(slice.position>=raw->options.capacity||slice.round<1||slice.round>4||slice.data.size()!=24*4096){transport.Sync(buffer,false,true);return false;}
                 for(unsigned layer=0;layer<24;++layer){
                     const auto & plane=raw->planes[(slice.round-1)*24+layer];

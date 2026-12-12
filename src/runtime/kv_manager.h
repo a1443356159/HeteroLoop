@@ -15,6 +15,7 @@ struct KvCommitReceipt { CommitStatus status=CommitStatus::Invalid;uint64_t comm
 struct KvManagerStats {
     uint64_t prepared=0, committed=0, conflicts=0, cancelled=0, rejected=0;
     uint64_t invalidated_computed=0,invalidated_copies=0,preserved_replay_slots=0;
+    uint64_t snapshot_rows_reused=0,snapshot_rows_copied=0;
     size_t pending=0;
     bool closed=false;
 };
@@ -36,7 +37,8 @@ class KvManager {
 public:
     explicit KvManager(unsigned capacity=2048, unsigned words_per_layer=4,
         std::shared_ptr<PhysicalMemoryLedger> capture_ledger={}, size_t max_pending=64,ReferenceDomain domain=ReferenceDomain::HEXAGON,
-        ModelLayout layout={});
+        ModelLayout layout={},bool reuse_snapshot_rows=false);
+    void TrimSnapshotCache();
     ModelLayout layout() const {return layout_;}
     // A missing dependency returns no ticket. Only the original committed input
     // may be replayed. A continuation must still own its unpublished ticket.
@@ -87,6 +89,7 @@ private:
     CommitStatus ValidatePreparedLocked(const StagedResult &,uint64_t) const;
     void CheckWriter() const;
     void RecomputeFrontiers();
+    void CaptureRows(GraphRequest &);
     void PruneTransactions();
     bool CancelLocked(const std::shared_ptr<KvTransaction> &);
     CommitStatus CommitPayload(const StagedResult &,uint64_t generation,bool publish=true);
@@ -98,6 +101,8 @@ private:
     ContiguousKVPlaneManager planes_;
     std::atomic<uint64_t> published_{0};
     std::shared_ptr<PhysicalMemoryLedger> capture_ledger_;
+    struct CachedRow {uint64_t version=0;std::shared_ptr<const KVSlice> slice;};
+    std::vector<std::array<CachedRow,kRounds>> cached_rows_;
     const std::shared_ptr<const int> identity_=std::make_shared<const int>(0);
     std::map<uint64_t,std::weak_ptr<KvTransaction>> transactions_;
     size_t max_pending_;

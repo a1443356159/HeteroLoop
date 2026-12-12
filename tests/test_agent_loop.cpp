@@ -15,6 +15,7 @@ template<class F>void rejects(F f){
 Profile profile(){return Profile::Load(std::string(HL_SOURCE_DIR)+"/profiles/cuda_accuracy.json");}
 RuntimeConfig config(bool adaptive){
     RuntimeConfig c;c.capacity=256;c.hidden_pool_bytes=1024*1024;c.capture_device_snapshots=true;
+    c.reuse_snapshot_rows=true;
     if(adaptive){
         c.token_exit=TokenExitPolicy::Load(std::string(HL_SOURCE_DIR)+"/experiments/token_exit/joint_chunk.json");
         c.policy.affinity_mode="gpu_only";
@@ -118,7 +119,7 @@ void schema(){
     }
 }
 void failures(){
-    for(unsigned i=0;i<7;++i){
+    for(unsigned i=0;i<8;++i){
         Rig r;r.replies={add,done};AgentOptions o;o.max_result_tokens=8;
         auto h=r.hooks();
         if(i==0)o.max_action_tokens=4;
@@ -128,9 +129,10 @@ void failures(){
         if(i==4)r.fail=true;
         if(i==5)o.max_result_tokens=2;
         if(i==6){r.slow=true;h.cancelled=[&]{return r.executed>0;};}
+        if(i==7)h.cancelled=[&]{return !r.events.empty()&&r.events.back().kind==AgentEventKind::ToolIssued;};
         AgentLoop loop(r.rt,"fail",r.tools(),std::move(h));
         rejects([&]{loop.Run({1,2,3},o);});rejects([&]{loop.Run({1,2,3},o);});
-        CHECK(r.executed==(i<3?0u:1u));
+        CHECK(r.executed==(i<3||i==7?0u:1u));
     }
 }
 void prefix(){
@@ -158,6 +160,34 @@ void mirror(){
     m.Fenced(r);++r.snapshot.prefix_epoch;m.Begin(r);CHECK(!m.Hit(r.read_set[0]));
     m.Fenced(r);r.snapshot.owner=std::make_shared<const int>(1);m.Begin(r);CHECK(!m.Hit(r.read_set[0]));
 }
+void rows(){
+    auto ledger=std::make_shared<PhysicalMemoryLedger>();
+    KvManager kv(8,4,ledger,64,ReferenceDomain::HEXAGON,{},true);
+    kv.BindWriter(std::this_thread::get_id());
+    auto make=[&](unsigned p,uint16_t value){
+        GraphRequest r;r.begin=p;r.end=p+1;r.tokens={int32_t(p)};
+        StagedResult out;out.request=kv.Prepare(r);out.staging_visible=true;
+        for(const auto & s:out.request.target_set)out.slices.push_back({s.position,s.round,std::vector<uint16_t>(24*4,value)});
+        return out;
+    };
+    CHECK(kv.Commit(make(0,10),1)==CommitStatus::Committed);
+    CHECK(kv.Commit(make(1,11),1)==CommitStatus::Committed);
+    auto a=make(2,12);const auto held=ledger->reserved();
+    auto b=make(2,12);
+    CHECK(a.request.SnapshotSize()==8&&a.request.snapshot_rows&&held>0&&ledger->reserved()==held);
+    CHECK(&a.request.SnapshotAt(4)==&b.request.SnapshotAt(4)&&kv.Stats().snapshot_rows_copied==8);
+    b.request.snapshot_rows=std::make_shared<GraphRequest::FrozenRows>(*a.request.snapshot_rows);
+    CHECK(kv.Commit(b,1)==CommitStatus::Invalid);b={};
+    kv.InvalidatePrefix(1);
+    CHECK(kv.Commit(a,1)==CommitStatus::Conflict);
+    CHECK(kv.Commit(make(1,99),1)==CommitStatus::Committed);
+    auto fresh=make(2,12);
+    CHECK(a.request.SnapshotAt(4).data.front()==11&&fresh.request.SnapshotAt(4).data.front()==99);
+    CHECK(&a.request.SnapshotAt(0)==&fresh.request.SnapshotAt(0));
+    kv.TrimSnapshotCache();CHECK(ledger->reserved()>held);
+    CHECK(kv.Cancel(fresh.request));fresh={};CHECK(ledger->reserved()==held);
+    a={};CHECK(!ledger->reserved());
+}
 void options(){
     for(const auto target:{CliTarget::Android,CliTarget::Cuda}){
         std::vector<std::string> args={"cli","--mode","agent","--model","m","--prompt-file","p","--ablation","B0"};
@@ -173,6 +203,6 @@ int main(int argc,char ** argv){
         CHECK(argc==2);const std::string t=argv[1];
         if(t=="full")turns(false,true);else if(t=="cold")turns(false,false);else if(t=="joint")turns(true,true);
         else if(t=="schema")schema();else if(t=="failures")failures();else if(t=="prefix")prefix();
-        else if(t=="mirror")mirror();else if(t=="options")options();else throw std::invalid_argument("unknown agent test");
+        else if(t=="mirror")mirror();else if(t=="rows")rows();else if(t=="options")options();else throw std::invalid_argument("unknown agent test");
     }catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}
 }

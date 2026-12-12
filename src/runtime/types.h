@@ -79,6 +79,15 @@ struct GraphRequest {
     // Optional immutable physical payload, captured under the KV store lock.
     // Shared across request/result copies; never reads a later commit's prefix.
     std::shared_ptr<const std::vector<KVSlice>> snapshot_slices;
+    // Agent sessions can pin individual immutable rows across many graphs.
+    using FrozenRows=std::vector<std::shared_ptr<const KVSlice>>;
+    std::shared_ptr<const FrozenRows> snapshot_rows;
+    size_t SnapshotSize() const {
+        return snapshot_rows?snapshot_rows->size():(snapshot_slices?snapshot_slices->size():0);
+    }
+    const KVSlice & SnapshotAt(size_t i) const {
+        return snapshot_rows?*snapshot_rows->at(i):snapshot_slices->at(i);
+    }
     std::shared_ptr<void> snapshot_reservation;
     // Opaque, manager-issued, single-publication ticket shared by request/result copies.
     std::shared_ptr<KvTransaction> kv_transaction;

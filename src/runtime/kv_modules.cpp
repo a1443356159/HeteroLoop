@@ -28,7 +28,7 @@ std::optional<GraphRequest> KvManager::PrepareModule(GraphRequest r,ModuleTask t
     const bool decode=task==ModuleTask::Decode,full=task==ModuleTask::FullRepair;
     if(!layout_.segmented()||pos>=state_.slots.size()||r.end!=pos+1||!d||d>layout_.loops||
        (full&&d!=layout_.loops)||(!decode&&!full&&task!=ModuleTask::CoreRepair)||
-       r.modules||r.kv_transaction||r.snapshot_slices||r.snapshot_reservation||r.r_begin||!r.hidden.empty()||
+       r.modules||r.kv_transaction||r.snapshot_slices||r.snapshot_rows||r.snapshot_reservation||r.r_begin||!r.hidden.empty()||
        (decode?(r.tokens.size()!=1||resume.has_value()):(!r.tokens.empty()||previous)))
         throw std::invalid_argument("invalid segmented request");
     guard.Validate();
