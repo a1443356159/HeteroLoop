@@ -120,9 +120,21 @@ def loop_summary(rows):
     expected={'native':(32,0,0,0,0), 'full':(32,0,0,0,32), 'shallow':(32,0,0,0,32),
               'serial':(64,0,32,32,64), 'delayed4':(40,0,32,8,40), 'paired':(33,31,32,32,64)}
     final,=[r for r in rows if r['event']=='loop_summary']
-    inputs,=[r['input_ids'] for r in rows if r['event']=='throughput_inputs']
-    if not final['paired_verified'] or final['pending'] or len(inputs)!=172:
+    meta,=[r for r in rows if r['event']=='throughput_inputs']
+    inputs=meta['input_ids']
+    if (not final['paired_verified'] or final['pending'] or len(inputs)!=172 or
+        meta['warmup_passes']!=1 or meta['measured_passes']!=6):
         raise RuntimeError('Unverified loop run')
+    boundary=[r for r in rows if r['event']=='loop_boundary']
+    if len(boundary)!=2 or {r['path'] for r in boundary}!={'paired','delayed4'}:
+        raise RuntimeError('Incomplete boundary run')
+    for r in boundary:
+        counts=[r[k]['values'] for k in ('kv_fp16','probe_fp32','r2_logits')]
+        pair=r['path']=='paired'
+        if (counts!=[35*4*24*4096,49152,35*49152] or r['steps']!=35 or
+            r['pending_at_last_output']!=(1 if pair else 3) or r['graphs']!=(36 if pair else 45) or
+            any(r[k]['changed'] for k in ('kv_fp16','probe_fp32','r2_logits'))):
+            raise RuntimeError('Boundary recovery mismatch')
     def table(event):
         vals=[r for r in rows if r['event']==event]
         data={(r['ar'],r['trial'],r['path']):r for r in vals}
@@ -130,13 +142,16 @@ def loop_summary(rows):
             raise RuntimeError('Missing or repeated loop records')
         return data
     trials,kv,outputs=map(table,['loop_trial','loop_kv_check','loop_output_check'])
+    quality=[r for r in rows if r['event']=='loop_depth_gap']
+    if len(quality)!=14:raise RuntimeError('Missing depth comparison')
     result={}
     for ar in (False,True):
         mode=result['greedy' if ar else 'fixed']={}
-        for path,counts in expected.items():
+        for index,(path,counts) in enumerate(expected.items()):
             series=[trials[ar,t,path] for t in range(7)]
             for t,r in enumerate(series):
                 if (r['warmup']!=(t==0) or r['steps']!=32 or r['wall_ms']<=r['drain_ms'] or
+                    r['order']!=(index-t)%6 or r['pending_at_last_output']!={'serial':1,'paired':1,'delayed4':4}.get(path,0) or
                     len(r['output_gaps_ms'])!=32 or len(r['outputs'])!=32 or len(r['inputs'])!=32 or
                     tuple(r[k] for k in ('graphs','pairs','repaired','repair_batches','commits'))!=counts):
                     raise RuntimeError('Incorrect loop accounting: '+path)
@@ -152,7 +167,16 @@ def loop_summary(rows):
                               ('prefill_ms','drain_ms','graph_ms','backend_ms','readback_ms','wall_ms')}
             stats.update(tps=32000/statistics.median(walls),wall_samples_ms=walls,
                          graphs=counts[0],paired_graphs=counts[1],p95_output_ms=gaps[int(.95*len(gaps))],
+                         p50_output_ms=statistics.median(gaps),max_output_ms=gaps[-1],
+                         prefill_decode_tps=32000/statistics.median(r['prefill_ms']+r['wall_ms'] for r in timed),
                          repeatable=all(r['outputs']==series[0]['outputs'] for r in timed))
+            if path=='shallow':
+                for t,r in enumerate(series):
+                    q,=[x for x in quality if x['trial']==t and x['ar']==ar]
+                    if (q['same_history']!=r['inputs'] or len(q['r4_top1'])!=32 or
+                        q['matching_top1']!=sum(a==b for a,b in zip(q['r4_top1'],r['outputs']))):
+                        raise RuntimeError('Different depth comparison history')
+                stats.update(r4_matching_top1=q['matching_top1'],mean_kl_r4_r2=q['mean_kl_r4_r2'])
             if path not in ('serial','delayed4','paired'):continue
             checks=[kv[ar,t,path] for t in range(7)]
             out=[outputs[ar,t,path] for t in range(7)]
@@ -164,7 +188,7 @@ def loop_summary(rows):
                 stats[field]={'values_per_trial':values[0][field]['values'],
                               'max_changed':max(r[field]['changed'] for r in values),
                               'max_abs':max(r[field]['max_abs'] for r in values)}
-                if path=='paired' and stats[field]['max_changed']:
+                if stats[field]['max_changed']:
                     raise RuntimeError('Mixed graph drift in '+field)
     return result
 

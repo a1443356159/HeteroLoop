@@ -3,6 +3,7 @@
 #include "backends/llama_cpp/adapter.h"
 #include "backends/mock/mock_backend.h"
 #include "runtime/cli_config.h"
+#include "runtime/r2_pipeline.h"
 #include <chrono>
 #include <iostream>
 #include <sstream>
@@ -385,6 +386,58 @@ void partial(){
     CHECK(kv.Stats().snapshot_rows_copied==1&&kv.Stats().resident_misses==1);
     CHECK(owner.Commit(x).get()==CommitStatus::Committed);
 }
+void loop_pair(){
+    auto memory=std::make_shared<PhysicalMemoryLedger>();
+    KvManager kv(16,4,memory,64,ReferenceDomain::CUDA,{},true);
+    PlaneResidency residency;
+    LlamaCppHooks hooks;hooks.reset=[](uint64_t){return true;};
+    hooks.native_storage=[]()->NativeKvExport{
+        return [](unsigned,unsigned)->NativeKvSpan{throw std::runtime_error("unexpected export");};
+    };
+    hooks.resident=[&](const GraphRequest & r){return residency.ResidentRows(r);};
+    auto row=[&](const GraphRequest & r){
+        residency.Begin(r);
+        StagedResult x;x.request=r;x.staging_visible=true;x.device_published=r.device_append;
+        if(!r.recovery){x.logits={0,1};x.hidden.assign(2048,float(r.begin));}
+        if(!r.device_append)for(const auto & cell:r.target_set){
+            if(r.recovery)CHECK(r.hidden.at(2048*(cell.position-r.begin))==float(cell.position));
+            x.slices.push_back({cell.position,cell.round,std::vector<uint16_t>(96,uint16_t(cell.position*10+cell.round))});
+        }
+        return x;
+    };
+    bool revoke=false;
+    hooks.run=row;
+    hooks.paired=[&](const GraphRequest & current,StagedResult & previous){
+        CHECK(previous.request.end==current.begin&&previous.request.r_begin==2);
+        previous=row(previous.request);auto front=row(current);
+        residency.RememberPaired(previous.request);
+        if(revoke)CHECK(kv.Cancel(current));
+        return front;
+    };
+    HtpOwner owner(std::make_unique<LlamaCppAdapter>(hooks,false,ReferenceDomain::CUDA),kv);
+    for(auto mode:{LoopSchedule::Paired,LoopSchedule::Serial,LoopSchedule::Delayed4}){
+        owner.Control([](KvManager & store){store.RetainPrompt({1},false);}).get();
+        R2Pipeline pipe(kv,owner,{},mode);
+        pipe.Prefill({7,8});
+        for(int i=0;i<7;++i)pipe.Advance(9+i);
+        CHECK(pipe.pending()==(mode==LoopSchedule::Delayed4?3u:1u));
+        pipe.Drain();
+        CHECK(kv.AcquireSnapshot().exact_prefix[3]==9&&pipe.timing().repair_tokens==7);
+        CHECK(pipe.timing().paired==(mode==LoopSchedule::Paired?6u:0u));
+        CHECK(pipe.timing().graphs==(mode==LoopSchedule::Paired?8u:mode==LoopSchedule::Serial?14u:10u));
+        for(unsigned p=2;p<9;++p)for(unsigned q=1;q<=4;++q)CHECK(kv.ReadSlice(p,q).front()==10*p+q);
+        const auto seq=kv.published_seq();CHECK(pipe.Probe(11).size()==2);
+        CHECK(kv.published_seq()==seq&&!kv.Stats().pending&&!kv.Stats().resident_misses);
+    }
+    R2Pipeline pipe(kv,owner,{},LoopSchedule::Paired);
+    pipe.Advance(15);revoke=true;
+    rejects([&]{pipe.Advance(16);});
+    const auto s=kv.AcquireSnapshot();
+    CHECK(s.length==10&&s.exact_prefix[3]==10&&!kv.Stats().pending);
+    revoke=false;
+    pipe.Advance(16);pipe.Drain();
+    CHECK(kv.AcquireSnapshot().exact_prefix[3]==11);
+}
 void options(){
     for(const auto target:{CliTarget::Android,CliTarget::Cuda}){
         std::vector<std::string> args={"cli","--mode","agent","--model","m","--prompt-file","p","--ablation","B0"};
@@ -417,6 +470,7 @@ int main(int argc,char ** argv){
         if(t=="full")turns(false,true);else if(t=="cold")turns(false,false);else if(t=="joint")turns(true,true);
         else if(t=="prefill")prefill();else if(t=="packed")packed();else if(t=="batch")turns(true,true,64);
         else if(t=="resident")resident();else if(t=="partial")partial();else if(t=="native_kv")native_kv();
+        else if(t=="loop_pair")loop_pair();
         else if(t=="cache")cache();else if(t=="schema")schema();else if(t=="failures")failures();else if(t=="prefix")prefix();
         else if(t=="mirror")mirror();else if(t=="rows")rows();else if(t=="options")options();else throw std::invalid_argument("unknown agent test");
     }catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}

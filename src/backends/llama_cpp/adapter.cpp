@@ -22,9 +22,14 @@ StagedResult LlamaCppAdapter::Execute(const GraphRequest & r){
 }
 StagedResult LlamaCppAdapter::ExecuteWithPrevious(const GraphRequest & r,StagedResult & old){
     AssertOwner();
-    if(gpu_||reference_domain()!=ReferenceDomain::CUDA||!hooks_.paired)
+    if(gpu_||reference_domain()!=ReferenceDomain::CUDA||!hooks_.paired||
+       r.snapshot.reference_domain!=reference_domain()||old.request.snapshot.reference_domain!=reference_domain())
         throw std::logic_error("paired graph requires a CUDA primary");
+    const auto ticket=old.request.kv_transaction;
     auto x=hooks_.paired(r,old);
+    if(x.request.kv_transaction!=r.kv_transaction||old.request.kv_transaction!=ticket||
+       x.request.id!=r.id||x.request.revision!=r.revision||x.request.device_generation!=r.device_generation)
+        x.status=BackendStatus::STALE_GENERATION;
     if(x.status==BackendStatus::OK&&(!x.staging_visible||!old.staging_visible||
        old.status!=BackendStatus::OK||x.slices.size()!=2||old.slices.size()!=2))
         x.status=BackendStatus::SYNC_FAIL;

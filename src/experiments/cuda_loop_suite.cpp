@@ -30,6 +30,18 @@ Json::Array ids(const Tokens & t){
 int32_t top(const StagedResult & x){
     return int32_t(std::max_element(x.logits.begin(),x.logits.end())-x.logits.begin());
 }
+double kl_r4_r2(const std::vector<float> & p,const std::vector<float> & q){
+    if(p.empty()||p.size()!=q.size())throw std::runtime_error("logit shape");
+    auto log_z=[](const std::vector<float> & v){
+        double peak=*std::max_element(v.begin(),v.end()),sum=0;
+        for(float x:v)sum+=std::exp(x-peak);
+        return peak+std::log(sum);
+    };
+    const double a=log_z(p),b=log_z(q);
+    double kl=0;
+    for(size_t i=0;i<p.size();++i)kl+=std::exp(p[i]-a)*((p[i]-a)-(q[i]-b));
+    return kl;
+}
 struct Difference {
     uint64_t count=0,changed=0;
     double max_abs=0;
@@ -69,7 +81,7 @@ void RunCudaLoopSuite(const CliConfig & c,const Tokens & input,TelemetryEmitter 
     HtpOwner owner(std::move(pair.htp),kv);
     const Tokens seed(input.begin(),input.begin()+prompt);
     const Tokens fixed(input.begin()+prompt,input.begin()+prompt+steps);
-    auto run=[&](unsigned arm,bool ar,const Tokens & history,bool capture){
+    auto run=[&](unsigned arm,bool ar,const Tokens & history,unsigned count){
         Run v;v.inputs.reserve(steps);v.outputs.reserve(steps);v.scores.reserve(steps);v.gaps.reserve(steps);
         owner.Control([&](KvManager & store){store.RetainPrompt(seed,false);}).get();
         R2Pipeline pipe(kv,owner,policy,schedules[arm]);
@@ -78,7 +90,7 @@ void RunCudaLoopSuite(const CliConfig & c,const Tokens & input,TelemetryEmitter 
         v.prefill=MonotonicMs()-start;
         const auto before=kv.published_seq();
         double last=MonotonicMs();const auto begin=last;
-        for(unsigned i=0;i<steps;++i){
+        for(unsigned i=0;i<count;++i){
             const auto token=ar?current:history.at(i);
             v.inputs.push_back(token);
             if(arm){
@@ -94,22 +106,24 @@ void RunCudaLoopSuite(const CliConfig & c,const Tokens & input,TelemetryEmitter 
         const auto done=MonotonicMs();
         v.drain=done-last;v.wall=done-begin;v.timing=pipe.timing();
         v.commits=unsigned(kv.published_seq()-before);
-        if(!arm){v.timing.graphs=steps;return v;}
+        if(!arm){v.timing.graphs=count;return v;}
         const auto state=kv.AcquireSnapshot();
-        if(pipe.pending()||kv.Stats().pending||state.length!=prompt+steps||
-           state.exact_prefix[1]!=state.length||state.exact_prefix[3]!=(arm==2?prompt:state.length))
+        const unsigned deep=arm==2?prompt:state.length;
+        if(pipe.pending()||kv.Stats().pending||state.length!=prompt+count||
+           state.exact_prefix[0]!=state.length||state.exact_prefix[1]!=state.length||
+           state.exact_prefix[2]!=deep||state.exact_prefix[3]!=deep)
             throw std::runtime_error("unexpected strict frontier");
-        if(!capture||arm==2)return v;
+        if(arm==2)return v;
         // Compare all newly computed rows, including R1/2. Common R4
         // prefill is outside this count. A fresh probe is never committed.
-        v.kv.reserve(size_t(steps)*4*24*4096);
+        v.kv.reserve(size_t(count)*4*24*4096);
         owner.Control([&](KvManager & store){
-            for(unsigned pos=prompt;pos<prompt+steps;++pos)for(unsigned q=1;q<=4;++q){
+            for(unsigned pos=prompt;pos<prompt+count;++pos)for(unsigned q=1;q<=4;++q){
                 const auto row=store.ReadSlice(pos,q);
                 v.kv.insert(v.kv.end(),row.begin(),row.end());
             }
         }).get();
-        v.probe=pipe.Probe(input.at(prompt+steps));
+        v.probe=pipe.Probe(input.at(prompt+count));
         if(kv.published_seq()!=state.commit_seq||kv.Stats().pending)throw std::runtime_error("probe published");
         return v;
     };
@@ -120,7 +134,7 @@ void RunCudaLoopSuite(const CliConfig & c,const Tokens & input,TelemetryEmitter 
         std::array<Run,6> runs;
         for(unsigned j=0;j<6;++j){
             const unsigned arm=(t+j)%6;
-            auto & v=runs[arm];v=run(arm,ar,fixed,true);
+            auto & v=runs[arm];v=run(arm,ar,fixed,steps);
             const auto & m=v.timing;
             out.Emit("loop_trial",MonotonicMs(),{{"path",names[arm]},{"ar",ar},{"trial",int(t)},{"warmup",!t},
                 {"order",int(j)},{"inputs",ids(v.inputs)},{"outputs",ids(v.outputs)},{"steps",int(steps)},
@@ -142,11 +156,18 @@ void RunCudaLoopSuite(const CliConfig & c,const Tokens & input,TelemetryEmitter 
             if(r.outputs!=shallow.outputs)verified=false;
             out.Emit("loop_output_check",MonotonicMs(),{{"path",names[a]},{"trial",int(t)},{"ar",ar},
                 {"same_top1",r.outputs==shallow.outputs},{"r2_logits",logits.Summary()}});
-            if(a==5&&logits.changed)verified=false;
+            if(logits.changed)verified=false;
         }
         Run forced;
-        if(ar)forced=run(1,false,runs[2].inputs,true);
+        if(ar)forced=run(1,false,runs[2].inputs,steps);
         const auto & ref=ar?forced:runs[1];
+        unsigned matches=0;double kl=0;
+        for(unsigned i=0;i<steps;++i){
+            matches+=runs[2].outputs[i]==ref.outputs[i];
+            kl+=kl_r4_r2(ref.scores[i],runs[2].scores[i]);
+        }
+        out.Emit("loop_depth_gap",MonotonicMs(),{{"trial",int(t)},{"ar",ar},{"r4_top1",ids(ref.outputs)},
+            {"same_history",ids(ref.inputs)},{"matching_top1",int(matches)},{"mean_kl_r4_r2",kl/steps}});
         for(unsigned a=3;a<6;++a){
             const auto & r=runs[a];
             if(ref.inputs!=r.inputs)throw std::runtime_error("unpaired reference");
@@ -155,8 +176,23 @@ void RunCudaLoopSuite(const CliConfig & c,const Tokens & input,TelemetryEmitter 
             out.Emit("loop_kv_check",MonotonicMs(),{{"path",names[a]},{"trial",int(t)},{"ar",ar},
                 {"kv_fp16",words.Summary()},{"probe_fp32",probe.Summary()},{"bitwise_equal",exact},
                 {"probe_input",int(input.at(prompt+steps))},{"reference_input_ids",ids(ref.inputs)}});
-            if(a==5&&!exact)verified=false;
+            if(!exact)verified=false;
         }
+    }
+    // Position 160 and its predecessor have different 32-row attention
+    // extents. Exercise that pair and a non-power-of-two remaining queue.
+    constexpr unsigned tail=35;
+    const Tokens extra(input.begin()+prompt,input.begin()+prompt+tail);
+    const auto ref=run(1,false,extra,tail),shallow=run(2,false,extra,tail);
+    for(unsigned arm:{4u,5u}){
+        const auto v=run(arm,false,extra,tail);
+        Difference words,probe,logits;
+        words.Add(ref.kv,v.kv);probe.Add(ref.probe,v.probe);
+        for(unsigned i=0;i<tail;++i)logits.Add(shallow.scores[i],v.scores[i]);
+        if(words.changed||probe.changed||logits.changed||v.outputs!=shallow.outputs)verified=false;
+        out.Emit("loop_boundary",MonotonicMs(),{{"steps",int(tail)},{"path",names[arm]},
+            {"pending_at_last_output",int(v.pending)},{"graphs",int(v.timing.graphs)},
+            {"kv_fp16",words.Summary()},{"probe_fp32",probe.Summary()},{"r2_logits",logits.Summary()}});
     }
     out.Emit("loop_summary",MonotonicMs(),{{"paired_verified",verified},{"simulated",false},
         {"ledger_peak_bytes",double(mem->peak())},{"pending",int(kv.Stats().pending)}});

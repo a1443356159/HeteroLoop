@@ -337,20 +337,20 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
                         // QKV and the entire post-attention block share weights.
                         // Attention alone splits by logical loop and prefix.
                         auto attend=[&](bool previous){
-                        const auto & p=planes[(q+(previous?2:0))*L+l];
-                        auto * ids=previous?built->previous_row:built->t_row_ids;
-                        auto * mask=previous?built->previous_mask:built->t_causal_mask;
-                        auto select=[&](T * t){
-                            return paired?ggml_view_2d(c,t,D,1,D*sizeof(float),previous?D*sizeof(float):0):t;
-                        };
-                        auto * kw=ggml_set_rows(c,p.k,ggml_reshape_2d(c,select(key),D,n),ids);
-                        auto * vw=ggml_set_rows(c,p.v,select(value),ids);
-                        auto view=[&](T * t){return ggml_permute(c,ggml_view_3d(c,t,HD,H,padded,
-                            ggml_row_size(t->type,HD),ggml_row_size(t->type,D),0),0,2,1,3);};
-                        auto * queries=paired?ggml_reshape_3d(c,select(query),HD,H,1):query;
-                        auto * attn=ggml_flash_attn_ext(c,ggml_permute(c,queries,0,2,1,3),view(kw),view(vw),mask,1.f/std::sqrt(float(HD)),0,0);
-                        ggml_prec_set_acc(attn,GGML_PREC_F32);
-                        return ggml_reshape_2d(c,attn,D,n);
+                            const auto & p=planes[(q+(previous?2:0))*L+l];
+                            auto * ids=previous?built->previous_row:built->t_row_ids;
+                            auto * mask=previous?built->previous_mask:built->t_causal_mask;
+                            auto select=[&](T * t){
+                                return paired?ggml_view_2d(c,t,D,1,D*sizeof(float),previous?D*sizeof(float):0):t;
+                            };
+                            auto * kw=ggml_set_rows(c,p.k,ggml_reshape_2d(c,select(key),D,n),ids);
+                            auto * vw=ggml_set_rows(c,p.v,select(value),ids);
+                            auto view=[&](T * t){return ggml_permute(c,ggml_view_3d(c,t,HD,H,padded,
+                                ggml_row_size(t->type,HD),ggml_row_size(t->type,D),0),0,2,1,3);};
+                            auto * queries=paired?ggml_reshape_3d(c,select(query),HD,H,1):query;
+                            auto * attn=ggml_flash_attn_ext(c,ggml_permute(c,queries,0,2,1,3),view(kw),view(vw),mask,1.f/std::sqrt(float(HD)),0,0);
+                            ggml_prec_set_acc(attn,GGML_PREC_F32);
+                            return ggml_reshape_2d(c,attn,D,n);
                         };
                         auto * joined=attend(false);
                         if(paired)joined=ggml_concat(c,joined,attend(true),1);
