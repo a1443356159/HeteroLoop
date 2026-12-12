@@ -95,12 +95,16 @@ void R2Pipeline::Record(const StagedResult & x){
     timing_.backend_ms+=x.backend_wall_ms;timing_.readback_ms+=x.readback_ms;
 }
 void R2Pipeline::Publish(StagedResult & x){
-    // Keep output vectors on the coordinator. Only the ticket and fenced KV
-    // move to the owner. A rejected foreground ticket never produces a token.
+    // Foreground logits and checkpoints stay on the coordinator. For a partial
+    // drain the owner must validate the entire output matrix before publication.
     StagedResult payload;payload.request=x.request;payload.status=x.status;
     payload.reference_domain=x.reference_domain;payload.numeric=x.numeric;
     payload.slices=std::move(x.slices);payload.staging_visible=x.staging_visible;
     payload.device_published=x.device_published;
+    if(x.request.partial_prefill){
+        payload.hidden=std::move(x.hidden);
+        payload.logits=std::move(x.logits);
+    }
     if(owner_.Commit(std::move(payload)).get()!=CommitStatus::Committed)
         throw std::runtime_error("pipeline KV commit rejected");
     if(x.request.recovery){
