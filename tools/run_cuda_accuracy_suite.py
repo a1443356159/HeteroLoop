@@ -522,12 +522,13 @@ def main():
         two=adaptive_agent('lookahead_two')
         joint=adaptive_agent('lookahead_two','agent_joint')
         demand=['--timing-policy','on_demand']
-        for prompt in ['explain','formula','math','receipt']:
+        # Formula covers the 256-wide FlashAttention dispatch boundary.
+        for prompt in ['formula','explain','math','receipt']:
             for arm,options in [('demand',adaptive+demand),('two',two),('one',adaptive+['--max-gpu-batch','1']),
                                 ('three',adaptive),('r4',full),('replay',adaptive+demand),
                                 ('joint-demand',joint+demand),('joint',joint)]:
                 if prompt in ('math','receipt') and arm not in ('r4','two','demand'):continue
-                if prompt=='formula' and arm in ('one','three','replay'):continue
+                if prompt=='formula' and arm in ('one','replay'):continue
                 if prompt=='explain' and arm.startswith('joint'):continue
                 cases.append((prompt+'-'+arm,'agent',common_agent+['--prompt-file','prompts/agent_'+prompt+'.json',
                     '--agent-handoff','0' if arm=='replay' else '1']+options))

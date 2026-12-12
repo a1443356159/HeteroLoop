@@ -25,6 +25,7 @@ struct llama_hl_request {
     // Row 0 runs R1/2. A contiguous causal group at previous_position
     // resumes R3/4 from its own H2 rows, independent of row 0.
     bool pair_previous_r2=false;
+    bool cuda_recovery=false; // preserve single-query attention dispatch for FP16 cache recovery
     unsigned previous_position=0,previous_count=1;
     bool preview_r3=false,partial_projection=false;
     // Optional CUDA host staging, [round][layer][K,V][round width][2048].

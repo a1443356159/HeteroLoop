@@ -223,6 +223,19 @@ bool llama_hl_model_geometry(const llama_model & model,llama_hl_geometry & out) 
     out={};
     return true;
 }
+// A scalar decode at position p uses the bucket containing that position.
+// On Ada with FP16 KV, CUDA selects vector attention for a single query
+// when the padded extent is a multiple of FATTN_KQ_STRIDE (256 here).
+// At those boundaries preserve scalar attention while still sharing every
+// linear projection and FFN. Never borrow the AR row's larger history.
+static unsigned row_extent(unsigned p){return (p/32+1)*32;}
+static bool separate_queries(const llama_hl_request & r){
+    if(!r.pair_previous_r2&&!r.cuda_recovery)return false;
+    const auto first=r.pair_previous_r2?r.previous_position:r.begin;
+    const auto count=r.pair_previous_r2?r.previous_count:r.batch;
+    const auto padded=row_extent(r.begin+r.batch-1);
+    return row_extent(first)!=padded||(count>1&&padded%256==0);
+}
 std::string llama_hl_graph_key(const llama_hl_request & r) {
     std::ostringstream s;
     s<<"ouro24x4.f16.L"<<((r.begin+r.batch+31)/32*32)<<".B"<<r.batch
@@ -231,6 +244,12 @@ std::string llama_hl_graph_key(const llama_hl_request & r) {
      <<".continuation"<<r.token_continuation<<".current"<<r.current_round_features<<".probe"<<r.export_attention_probe
      <<".paired"<<r.pair_previous_r2;
     if(r.pair_previous_r2)s<<".history"<<r.previous_count;
+    if(separate_queries(r)){
+        const auto first=r.pair_previous_r2?r.previous_position:r.begin;
+        const auto count=r.pair_previous_r2?r.previous_count:r.batch;
+        s<<".scalar";
+        for(unsigned i=0;i<count&&i<8;++i)s<<'.'<<row_extent(first+i);
+    }
     if(r.preview_r3)s<<".r3preview"<<r.partial_projection;
     return s.str();
 }
@@ -353,12 +372,27 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
                             };
                             auto * kw=ggml_set_rows(c,p.k,ggml_reshape_2d(c,select(key),D,width),ids);
                             auto * vw=ggml_set_rows(c,p.v,select(value),ids);
-                            auto view=[&](T * t){return ggml_permute(c,ggml_view_3d(c,t,HD,H,padded,
+                            auto view=[&](T * t,int length){return ggml_permute(c,ggml_view_3d(c,t,HD,H,length,
                                 ggml_row_size(t->type,HD),ggml_row_size(t->type,D),0),0,2,1,3);};
                             auto * queries=paired?ggml_reshape_3d(c,select(query),HD,H,width):query;
-                            auto * attn=ggml_flash_attn_ext(c,ggml_permute(c,queries,0,2,1,3),view(kw),view(vw),mask,1.f/std::sqrt(float(HD)),0,0);
-                            ggml_prec_set_acc(attn,GGML_PREC_F32);
-                            return ggml_reshape_2d(c,attn,D,width);
+                            auto evaluate=[&](T * qs,T * causal,int length,int count){
+                                auto * attn=ggml_flash_attn_ext(c,ggml_permute(c,qs,0,2,1,3),view(kw,length),view(vw,length),
+                                    causal,1.f/std::sqrt(float(HD)),0,0);
+                                ggml_prec_set_acc(attn,GGML_PREC_F32);
+                                return ggml_reshape_2d(c,attn,D,count);
+                            };
+                            if((previous||!paired)&&separate_queries(r)){
+                                T * result=nullptr;
+                                for(int i=0;i<width;++i){
+                                    const int length=int(row_extent((previous?r.previous_position:r.begin)+i));
+                                    auto * qs=ggml_view_3d(c,queries,HD,H,1,queries->nb[1],queries->nb[2],i*queries->nb[2]);
+                                    auto * causal=ggml_view_2d(c,mask,length,1,ggml_row_size(mask->type,length),i*mask->nb[1]);
+                                    auto * row=evaluate(qs,causal,length,1);
+                                    result=result?ggml_concat(c,result,row,1):row;
+                                }
+                                return result;
+                            }
+                            return evaluate(queries,mask,padded,width);
                         };
                         auto * joined=attend(false);
                         if(paired)joined=ggml_concat(c,joined,attend(true),1);

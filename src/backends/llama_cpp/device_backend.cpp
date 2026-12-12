@@ -43,6 +43,7 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         if(previous)binding->remember_paired(previous->request);
         llama_hl_request q;q.begin=r.begin;q.batch=r.end-r.begin;q.r_begin=r.r_begin;q.r_end=r.r_end;
         q.prefill=r.prefill;
+        q.cuda_recovery=r.snapshot.reference_domain==ReferenceDomain::CUDA&&(r.recovery||r.fixed_token_replay);
         q.device_append=r.device_append;
         q.native_prefill=r.prefill&&r.device_append;
         if(q.device_append&&(!binding->native_storage||binding->gpu_worker)){x.status=BackendStatus::INVALID;return x;}
