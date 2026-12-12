@@ -23,6 +23,8 @@ HL_DOUBLE(router_debt_scale, 16.0, 0.001, 1000000)
 HL_DOUBLE(future_demand_threshold, 0.5, 0, 1)
 HL_BOOL(span_coalescing, true)
 HL_UINT(max_span_len, 16, 1, 2048)
+// Synchronous CUDA primary only. Still bounded by span length and live QoS.
+HL_UINT(strict_batch, 32, 1, 32)
 HL_BOOL(monotonic_closure, true)
 HL_STRING(timing_policy, "demand_aware")
 HL_UINT(periodic_lag, 4, 1, 2048)

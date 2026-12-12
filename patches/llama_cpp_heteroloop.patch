@@ -2,7 +2,7 @@ diff --git a/include/llama-heteroloop.h b/include/llama-heteroloop.h
 new file mode 100644
 --- /dev/null
 +++ b/include/llama-heteroloop.h
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,92 @@
 +#pragma once
 +// Internal C++ extension for the inspected llama.cpp fork; no HTP/OpenCL kernel changes.
 +#include "llama.h"
@@ -26,6 +26,7 @@ new file mode 100644
 +    bool skip_tok_embd=false,skip_lm_head=false,export_features=false;
 +    bool graph_cache_enabled=true;
 +    bool prefill=false;
++    bool partial_prefill=false; // CUDA Strict: dense hidden rows, only the missing recurrent rounds
 +    bool native_prefill=false,device_append=false;
 +    // Row 0 runs R1/2. A contiguous causal group at previous_position
 +    // resumes R3/4 from its own H2 rows, independent of row 0.
@@ -98,7 +99,7 @@ diff --git a/src/llama-heteroloop.cpp b/src/llama-heteroloop.cpp
 new file mode 100644
 --- /dev/null
 +++ b/src/llama-heteroloop.cpp
-@@ -0,0 +1,556 @@
+@@ -0,0 +1,575 @@
 +#include "llama-heteroloop.h"
 +#include "llama-model.h"
 +#include "ggml-alloc.h"
@@ -136,7 +137,7 @@ new file mode 100644
 +    Context ctx{nullptr,ggml_free};
 +    Buffer buffer{nullptr,ggml_backend_buffer_free};
 +    std::unique_ptr<ggml_gallocr,decltype(&ggml_gallocr_free)> arena{nullptr,ggml_gallocr_free};
-+    ggml_backend_buffer_t storage() const {return arena?t_tokens->buffer:buffer.get();}
++    ggml_backend_buffer_t storage() const {return arena?(t_tokens?t_tokens:t_hidden_in)->buffer:buffer.get();}
 +    ggml_cgraph * graph=nullptr;
 +    T * t_tokens=nullptr;
 +    T * t_hidden_in=nullptr;
@@ -154,9 +155,10 @@ new file mode 100644
 +    T * t_gate=nullptr;
 +    T * t_probe_q=nullptr;
 +    T * t_probe_k=nullptr;
-+    explicit CachedGraph(bool external) {
++    explicit CachedGraph(bool external,bool wide) {
 +        if(external)return;
-+        const size_t nodes=16384;
++        // Up to 32 single-query attention views per layer at a vector-kernel boundary.
++        const size_t nodes=wide?32768:16384;
 +        ctx.reset(ggml_init({ggml_tensor_overhead()*nodes+ggml_graph_overhead_custom(nodes,false),nullptr,true}));
 +        if(!ctx)throw std::bad_alloc();
 +        graph=ggml_new_graph_custom(ctx.get(),nodes,false);
@@ -343,13 +345,13 @@ new file mode 100644
 +     <<".rounds"<<r.r_begin<<'-'<<r.r_end<<".embedding"<<!r.skip_tok_embd
 +     <<".head"<<!r.skip_lm_head<<".features"<<r.export_features<<".prefill"<<r.prefill<<".native"<<r.native_prefill
 +     <<".continuation"<<r.token_continuation<<".current"<<r.current_round_features<<".probe"<<r.export_attention_probe
-+     <<".paired"<<r.pair_previous_r2;
++     <<".paired"<<r.pair_previous_r2<<".partial"<<r.partial_prefill;
 +    if(r.pair_previous_r2)s<<".history"<<r.previous_count;
 +    if(separate_queries(r)){
 +        const auto first=r.pair_previous_r2?r.previous_position:r.begin;
 +        const auto count=r.pair_previous_r2?r.previous_count:r.batch;
 +        s<<".scalar";
-+        for(unsigned i=0;i<count&&i<8;++i)s<<'.'<<row_extent(first+i);
++        for(unsigned i=0;i<count&&i<32;++i)s<<'.'<<row_extent(first+i);
 +    }
 +    if(r.preview_r3)s<<".r3preview"<<r.partial_projection;
 +    return s.str();
@@ -375,7 +377,10 @@ new file mode 100644
 +    // Shape is fixed per graph. No runtime layer limit or sparse mask reaches HTP kernels.
 +    if(!llama_hl_is_owner(backend)||!r.batch||r.batch>128||r.begin>2048-r.batch||r.r_begin>=r.r_end||r.r_end>R)
 +        return GGML_STATUS_FAILED;
-+    if(r.prefill?(r.r_begin||r.r_end!=R||r.export_features||r.token_continuation||r.skip_lm_head):
++    if(r.partial_prefill){
++        if(!r.cuda_recovery||!r.r_begin||r.batch<2||r.batch>32||r.prefill||!r.tokens.empty()||
++           r.token_continuation||r.pair_previous_r2||!r.skip_lm_head)return GGML_STATUS_FAILED;
++    }else if(r.prefill?(r.r_begin||r.r_end!=R||r.export_features||r.token_continuation||r.skip_lm_head):
 +       (r.batch>8||(r.batch&(r.batch-1))))
 +        return GGML_STATUS_FAILED;
 +    if((r.native_prefill&&!r.prefill)||(r.device_append&&(r.transfer||r.r_begin||r.r_end!=R||r.token_continuation)))
@@ -419,8 +424,8 @@ new file mode 100644
 +            if(it!=bcache.end())g=it->second.get();
 +        }
 +        if(!g) {
-+            auto built=std::make_unique<CachedGraph>(r.native_prefill);
-+            if(r.native_prefill||(r.prefill&&r.batch>4)){
++            auto built=std::make_unique<CachedGraph>(r.native_prefill,r.partial_prefill&&n>16);
++            if(r.native_prefill||r.partial_prefill||(r.prefill&&r.batch>4)){
 +                built->arena.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
 +                if(!built->arena)return GGML_STATUS_ALLOC_FAILED;
 +            }
@@ -451,6 +456,17 @@ new file mode 100644
 +                built->t_causal_mask=built->make_input(GGML_TYPE_F16,padded,n);
 +                T * r1_hidden=nullptr;
 +                const float eps=hp.f_norm_rms_eps;
++                // Keep Q4_0 MMVQ's <=4-column reduction order. Broadcast one
++                // weight matrix over groups in the same launch. Padding exists
++                // only inside the projection, never in RoPE, masks or KV.
++                auto project=[&](T * weight,T * input){
++                    if(!r.partial_prefill||n<=4)return ggml_mul_mat(c,weight,input);
++                    const int groups=(n+3)/4,pad=groups*4-n;
++                    if(pad)input=ggml_pad(c,input,0,pad,0,0);
++                    auto * grouped=ggml_reshape_3d(c,input,input->ne[0],4,groups);
++                    auto * y=ggml_mul_mat(c,weight,grouped);
++                    return ggml_view_2d(c,y,y->ne[0],n,y->nb[1],0);
++                };
 +                for(unsigned q=r.r_begin;q<r.r_end;++q) {
 +                    if(r.current_round_features&&q+1==r.r_end){built->t_hidden_before=h;built->mark_output(h);}
 +                    for(int l=0;l<L;++l) {
@@ -458,9 +474,9 @@ new file mode 100644
 +                        auto * x=norm(c,h,w.attn_norm,eps);
 +                        auto rope=[&](T * t){return ggml_rope_ext(c,ggml_reshape_3d(c,t,HD,H,rows),built->t_pos,nullptr,HD,
 +                            GGML_ROPE_TYPE_NEOX,65536,1e6f,1.f,0.f,1.f,0.f,0.f);};
-+                        auto * query=rope(ggml_mul_mat(c,w.wq,x));
-+                        auto * key=rope(ggml_mul_mat(c,w.wk,x));
-+                        auto * value=ggml_mul_mat(c,w.wv,x);
++                        auto * query=rope(project(w.wq,x));
++                        auto * key=rope(project(w.wk,x));
++                        auto * value=project(w.wv,x);
 +                        // QKV and the entire post-attention block share weights.
 +                        // Attention alone splits by logical loop and prefix.
 +                        auto attend=[&](bool previous){
@@ -482,14 +498,18 @@ new file mode 100644
 +                                ggml_prec_set_acc(attn,GGML_PREC_F32);
 +                                return ggml_reshape_2d(c,attn,D,count);
 +                            };
-+                            if((previous||!paired)&&separate_queries(r)){
++                            if(r.partial_prefill||((previous||!paired)&&separate_queries(r))){
 +                                T * result=nullptr;
-+                                for(int i=0;i<width;++i){
-+                                    const int length=int(row_extent((previous?r.previous_position:r.begin)+i));
-+                                    auto * qs=ggml_view_3d(c,queries,HD,H,1,queries->nb[1],queries->nb[2],i*queries->nb[2]);
-+                                    auto * causal=ggml_view_2d(c,mask,length,1,ggml_row_size(mask->type,length),i*mask->nb[1]);
-+                                    auto * row=evaluate(qs,causal,length,1);
++                                for(int i=0;i<width;){
++                                    const int pos=int(previous?r.previous_position:r.begin)+i;
++                                    const int length=int(row_extent(pos));
++                                    const int count=r.partial_prefill&&length%256?std::min({4,width-i,length-pos}):1;
++                                    auto * qs=ggml_view_3d(c,queries,HD,H,count,queries->nb[1],queries->nb[2],i*queries->nb[2]);
++                                    auto * causal=ggml_view_2d(c,mask,length,count,mask->nb[1],i*mask->nb[1]);
++                                    if(length!=padded)causal=ggml_cont(c,causal);
++                                    auto * row=evaluate(qs,causal,length,count);
 +                                    result=result?ggml_concat(c,result,row,1):row;
++                                    i+=count;
 +                                }
 +                                return result;
 +                            }
@@ -497,11 +517,11 @@ new file mode 100644
 +                        };
 +                        auto * joined=attend(false);
 +                        if(paired)joined=ggml_concat(c,joined,attend(true),1);
-+                        x=ggml_mul_mat(c,w.wo,joined);
++                        x=project(w.wo,joined);
 +                        h=ggml_add(c,h,norm(c,x,w.attn_post_norm,eps));
 +                        x=norm(c,h,w.ffn_norm,eps);
-+                        x=ggml_swiglu_split(c,ggml_mul_mat(c,w.ffn_gate,x),ggml_mul_mat(c,w.ffn_up,x));
-+                        x=ggml_mul_mat(c,w.ffn_down,x);
++                        x=ggml_swiglu_split(c,project(w.ffn_gate,x),project(w.ffn_up,x));
++                        x=project(w.ffn_down,x);
 +                        h=ggml_add(c,h,norm(c,x,w.ffn_post_norm,eps));
 +                        if(r.export_features&&r.export_attention_probe&&(r.current_round_features?q+1==r.r_end:q==0)&&l==0){built->mark_output(query);built->t_probe_q=query;built->t_probe_k=planes[q*L+l].k;}
 +                    }

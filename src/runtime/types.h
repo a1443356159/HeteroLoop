@@ -80,6 +80,7 @@ struct GraphRequest {
     bool preview_r3=false;
     bool fixed_token_replay=false; // Recompute the same committed input after a lost checkpoint.
     bool prefill=false; // Full-depth, contiguous, known inputs. Only the last position produces logits.
+    bool partial_prefill=false; // Strict CUDA recovery from a contiguous matrix of FP32 checkpoints.
     bool device_append=false; // issued only by KvManager for a new strict full-depth tail
     std::string transport_policy = "asymmetric";
     size_t dmabuf_threshold_bytes = 2*1024*1024;
@@ -136,6 +137,15 @@ inline void validate_graph(const GraphRequest & r, bool gpu = false,bool joint_h
     if(r.fixed_token_replay&&(r.recovery||r.token_continuation||r.r_begin))
         throw std::invalid_argument("invalid fixed token replay");
     const unsigned b = r.end - r.begin;
+    if(r.partial_prefill){
+        if(gpu||joint_history||r.snapshot.reference_domain!=ReferenceDomain::CUDA||
+           b<2||b>32||r.end>kContextLimit||!r.r_begin||r.r_begin>=r.r_end||r.r_end>kRounds||
+           !r.recovery||r.prefill||r.device_append||r.allow_b8||r.token_continuation||r.preview_r3||
+           !r.skip_tok_embd||!r.skip_lm_head||!r.export_hidden||r.export_features||r.current_round_features||
+           !r.tokens.empty()||r.hidden.empty()||r.hidden.size()%b)
+            throw std::invalid_argument("invalid partial-loop prefill");
+        return;
+    }
     if(r.preview_r3&&(b!=1||r.r_begin||r.r_end!=2||r.prefill||r.fixed_token_replay||r.recovery||r.token_continuation))
         throw std::invalid_argument("R3 preview requires a new R2 decode");
     if(r.prefill){

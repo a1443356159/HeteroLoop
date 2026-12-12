@@ -280,6 +280,46 @@ def agent_pack_summary(rows,name,controls,repeats):
                 output_logit_vectors=len(logits),probe_logits=probe['logits'],family=family)
 
 
+def partial_summary(rows,name,controls,repeats):
+    prompt,arm,width=name.split('-')
+    width=int(width)
+    info=agent_pack_summary(rows,prompt+'-'+arm,controls,repeats)
+    events=lambda key:[r for r in rows if r['event']==key]
+    policy,=events('policy_config')
+    if policy['strict_batch']!=width or policy['max_span_len']!=32:
+        raise RuntimeError('Wrong strict width or span length')
+    if arm!='replay':
+        final,=events('agent_final_probe')
+        if len(final['kv_hashes'])!=4*final['length'] or final['logits']!=49152:
+            raise RuntimeError('Incomplete second-turn verification')
+        metrics=['position','depth','round_begin','exit','reason','entropy','margin']
+        identity=(final['kv_hashes'],final['probe_hash'],final['probe_token'],
+                  [tuple(r[k] for k in metrics) for r in events('token_exit_decision')])
+        if controls.setdefault((prompt,info['family'],'final'),identity)!=identity:
+            raise RuntimeError('Changed final KV, logits, confidence or continuation')
+        info['final_kv_rows']=len(final['kv_hashes'])
+    for start,end,metrics in zip(events('agent_trial')[1:],events('agent_trial_end')[1:],info['measured']):
+        trial=[r for r in rows if start['event_seq']<r['event_seq']<end['event_seq']]
+        repairs=[r for r in trial if r['event']=='recovery_complete' and r.get('strict_catchup')]
+        if any(r['fixed_token_replay'] or not r['native_exact'] or r['partial_prefill']!=(r['end']-r['begin']>1)
+               or not 1<=r['end']-r['begin']<=width for r in repairs):
+            raise RuntimeError('Invalid Strict graph or missing checkpoint')
+        spans=[[r[k] for k in ('begin','end','round_begin','depth')] for r in repairs]
+        work=[(p,d) for b,e,lo,hi in spans for p in range(b,e) for d in range(lo+1,hi+1)]
+        if controls.setdefault((prompt,arm,'work'),work)!=work:
+            raise RuntimeError('Strict work differs between scalar and batched runs')
+        metrics.update(strict_spans=spans,strict_rounds=len(work),strict_ms=sum(r['wall_ms'] for r in repairs),
+                       strict_graph_ms=sum(r['graph_ms'] for r in repairs))
+        if prompt=='explain' and arm in ('two','demand'):
+            times={r['position']:r['monotonic_ms'] for r in trial if r['event']=='agent_sample'}
+            stall=[r for r in repairs if 345<=r['begin']<374 and r['depth']==3]
+            if ([(p,r['round_begin']) for r in stall for p in range(r['begin'],r['end'])]!=[(p,2) for p in range(345,374)]
+                    or len(stall)!=(29+width-1)//width):
+                raise RuntimeError('Expected exact H2 to H3 catch-up at position 374')
+            metrics.update(gap374_ms=times[375]-times[374],catchup374_ms=sum(r['wall_ms'] for r in stall))
+    return info
+
+
 def live_summary(rows):
     meta,=[r for r in rows if r['event']=='throughput_inputs']
     repeats=meta['measured_passes']
@@ -430,7 +470,7 @@ def main():
     global GPU
     import fcntl
     parser=argparse.ArgumentParser();parser.add_argument('--label',required=True);parser.add_argument('--build-label',required=True)
-    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead','packing','agent-pack'],default='accuracy')
+    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead','packing','agent-pack','partial'],default='accuracy')
     parser.add_argument('--gpu-uuid',default=GPU)
     args=parser.parse_args()
     if not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',args.gpu_uuid):raise ValueError('Explicit GPU UUID required')
@@ -508,7 +548,7 @@ def main():
             cases.append((path+'-'+str(b),'throughput',opts+(joint if path=='joint' else full)))
         cases.extend([('agent-full','agent',agent+full),('agent-joint','agent',agent+joint),
                       ('e1-primary','e1_equiv',full+['--e1-recovery-lane','primary'])])
-    if args.suite=='agent-pack':
+    if args.suite in ('agent-pack','partial'):
         controls={}
         repeats=5
         common_agent=['--max-new-tokens','128','--prefill-batch','128','--agent-trials',str(repeats)]
@@ -532,6 +572,12 @@ def main():
                 if prompt=='explain' and arm.startswith('joint'):continue
                 cases.append((prompt+'-'+arm,'agent',common_agent+['--prompt-file','prompts/agent_'+prompt+'.json',
                     '--agent-handoff','0' if arm=='replay' else '1']+options))
+        if args.suite=='partial':
+            choices=[('explain-demand',1),('explain-demand',32),('explain-two',1),('explain-two',32),
+                     ('explain-r4',32),('explain-replay',32),('formula-demand',1),('formula-demand',32)]
+            base={name:options for name,_,options in cases}
+            cases=[(name+'-'+str(width),'agent',base[name]+['--max-span-len','32','--strict-batch',str(width)])
+                   for name,width in choices]
     if args.suite=='agent':
         agent=['--prompt-file','prompts/agent_math.json','--max-new-tokens','96']
         full=['--ablation','B0','--config','configs/demo_b0.json']
@@ -703,8 +749,9 @@ def main():
                     record['tool_results']=[(r['name'],r['arguments'],r['value']) for r in rows if r['event']=='agent_math']
                     record['answers']=[r['answer'] for r in rows if r['event']=='agent_answer']
                     record['sample_depths']={str(d):sum(r['event']=='agent_sample' and r['depth']==d for r in rows) for d in range(1,5)}
-                    if args.suite=='agent-pack':
-                        info=agent_pack_summary(rows,name,controls,repeats)
+                    if args.suite in ('agent-pack','partial'):
+                        summarize=partial_summary if args.suite=='partial' else agent_pack_summary
+                        info=summarize(rows,name,controls,repeats)
                         record['agent_packing']=info
                         record['events_sha256']=digest(run/'events.jsonl')
                         print(name,round(statistics.median(t['wall_ms'] for t in info['measured']),2),

@@ -108,7 +108,9 @@ void dma_transport(){auto dma=std::make_shared<DmaBufHeapTransport>();check(!dma
     StagedResult result;check(driver.Publish(result)&&result.staging_visible);fence=false;check(!driver.Publish(result)&&!result.staging_visible&&result.status==BackendStatus::SYNC_FAIL);check(!driver.Transfer(TransferDirection::GPU_TO_HTP_WRITEBACK,TransportMode::STAGING_COPY,r));
     PolicyConfig p;p.transport_policy="dmabuf_only";rejects([&]{AsymmetricTransport::Select(TransferDirection::HTP_TO_GPU_PREFIX_MIRROR,2097152,false,p);});p.transport_policy="asymmetric";check(AsymmetricTransport::Select(TransferDirection::HTP_TO_GPU_PREFIX_MIRROR,2097152,false,p)==TransportMode::STAGING_COPY);
 }
-void cli_parity(){const auto schema=PolicyConfig{}.ToJson();check(schema.object().size()==63);
+void cli_parity(){const auto schema=PolicyConfig{}.ToJson();check(schema.object().size()==64);
+    rejects([]{ParseCli({"r","--strict-batch","33"},CliTarget::Replay);});
+    rejects([]{ParseCli({"r","--strict-batch","0"},CliTarget::Replay);});
     check(schema.at("bounded_max_round_gap").number()==3);
     rejects([]{ParseCli({"r","--bounded-max-round-gap","4"},CliTarget::Replay);});
     for(const auto & field:schema.object()){

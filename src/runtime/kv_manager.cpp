@@ -1,5 +1,6 @@
 #include "runtime/kv_manager.h"
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <tuple>
 
@@ -45,7 +46,7 @@ bool SameSnapshot(const Snapshot & a,const Snapshot & b) {
     return true;
 }
 bool SameRequest(const GraphRequest & a,const GraphRequest & b) {
-    if(a.modules!=b.modules||a.prefill!=b.prefill||a.device_append!=b.device_append)return false;
+    if(a.modules!=b.modules||a.prefill!=b.prefill||a.partial_prefill!=b.partial_prefill||a.device_append!=b.device_append)return false;
     return std::tie(a.id,a.revision,a.device_generation,a.begin,a.end,a.r_begin,a.r_end,a.recovery,
                a.skip_tok_embd,a.skip_lm_head,a.export_hidden,a.export_features,a.idle_evidence,a.allow_b8,
                a.graph_cache_enabled,a.token_continuation,a.current_round_features,a.export_attention_probe,a.preview_r3,a.fixed_token_replay,a.transport_policy,a.dmabuf_threshold_bytes,a.tokens,a.hidden)==
@@ -295,16 +296,24 @@ std::optional<GraphRequest> KvManager::PreparePreview(GraphRequest r,uint64_t ep
     return ticket;
 }
 GraphRequest KvManager::PrepareRecovery(GraphRequest r,const std::vector<KvResumeBoundary> & boundaries,bool prefer_resident) {
-    validate_graph(r,true,prefer_resident&&reference_domain_==ReferenceDomain::CUDA&&HasNativeStorage());
+    if(r.partial_prefill){
+        r.snapshot.reference_domain=reference_domain_;
+        validate_graph(r,!prefer_resident);
+    }else validate_graph(r,true,prefer_resident&&reference_domain_==ReferenceDomain::CUDA&&HasNativeStorage());
     std::lock_guard<std::mutex> lock(mutex_);
     if(!r.recovery||r.begin>=r.end||r.end>state_.length||boundaries.size()!=r.end-r.begin)
         throw std::invalid_argument("KV recovery checkpoints");
+    // A strict batch starts exactly at the first missing round. No holes in
+    // the input matrix and no overwriting an already strict intermediate row.
+    if(r.partial_prefill&&(state_.exact_prefix[r.r_begin-1]<r.end||
+       state_.exact_prefix[r.r_begin]!=r.begin||state_.exact_prefix[r.r_end-1]!=r.begin))
+        throw std::runtime_error("STALE_CHECKPOINT: partial prefill frontier");
     for(unsigned p=r.begin;p<r.end;++p) {
         const auto & b=boundaries[p-r.begin];
         if(b.position!=p||!b.round||b.round>kRounds||b.round!=r.r_begin||b.prefix_epoch!=state_.prefix_epoch)
             throw std::runtime_error("STALE_CHECKPOINT: KV epoch or boundary");
         const auto & s=state_.slots[p][b.round-1];
-        if(!s.valid||!s.computed||s.epoch!=b.prefix_epoch||s.version!=b.version)
+        if(!s.valid||!s.computed||s.epoch!=b.prefix_epoch||s.version!=b.version||(r.partial_prefill&&!strict_slot(s)))
             throw std::runtime_error("STALE_CHECKPOINT: KV version");
     }
     return PrepareLocked(std::move(r),false,prefer_resident);
@@ -432,6 +441,9 @@ CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t gene
         return CommitStatus::Conflict;
     const bool packed=bool(result.packed_prefill);
     if(result.device_published!=r.device_append)return CommitStatus::Invalid;
+    if(r.partial_prefill&&(result.numeric!=NumericClass::REFERENCE||result.hidden.size()!=r.hidden.size()||
+       !std::all_of(result.hidden.begin(),result.hidden.end(),[](float x){return std::isfinite(x);})||
+       !result.logits.empty()))return CommitStatus::Invalid;
     if(r.device_append&&(!export_||!publish||r.begin!=state_.length||r.kv_transaction!=fenced_append_.lock()||
        packed||result.packed_words||!result.slices.empty()||result.numeric!=NumericClass::REFERENCE))
         return CommitStatus::Invalid;

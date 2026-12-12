@@ -543,7 +543,7 @@ static std::string agent_scores(const std::vector<float> & logits){
     }
     return std::to_string(h);
 }
-static void verify_agent_prefix(HeteroLoopRuntime & rt,const AgentTokens & tokens,TelemetryEmitter & out){
+static void verify_agent_prefix(HeteroLoopRuntime & rt,const AgentTokens & tokens,TelemetryEmitter & out,bool final=false){
     const auto before=rt.snapshot();
     const auto probe=rt.ProbeReference(tokens.back());
     if(probe.status!=BackendStatus::OK||probe.logits.empty()||before.length+1!=tokens.size()||
@@ -556,7 +556,7 @@ static void verify_agent_prefix(HeteroLoopRuntime & rt,const AgentTokens & token
             throw std::runtime_error("agent probe row mismatch");
         rows.emplace_back(std::to_string(hash_words(r.data)));
     }
-    out.Emit("agent_probe",MonotonicMs(),{{"length",int(before.length)},{"kv_hashes",std::move(rows)},
+    out.Emit(final?"agent_final_probe":"agent_probe",MonotonicMs(),{{"length",int(before.length)},{"kv_hashes",std::move(rows)},
         {"probe_hash",agent_scores(probe.logits)},{"logits",int(probe.logits.size())},{"probe_token",int(tokens.back())}});
 }
 static void run_agent(const CliConfig & c,const Profile & profile,const PolicyConfig & policy,TelemetryEmitter & out){
@@ -643,6 +643,14 @@ static void run_agent(const CliConfig & c,const Profile & profile,const PolicyCo
             if(c.agent_trials&&!trial&&task.second.retain_for_next_turn)verify_agent_prefix(runtime,history,out);
         }
         if(c.agent_trials)out.Emit("agent_trial_end",MonotonicMs(),{{"trial",int(trial)},{"wall_ms",MonotonicMs()-started}});
+        // The last answer has no consumer. Only in CUDA warmup, after timing,
+        // force the remaining H3/H2 checkpoints through a final R4 verifier.
+        if(c.agent_trials&&!trial&&c.agent_handoff){
+            const auto s=runtime.snapshot();
+            if(!s.length||!runtime.EnsureTargets({{s.length-1,kRounds}},s.prefix_epoch))
+                throw std::runtime_error("final Agent verification barrier failed");
+            verify_agent_prefix(runtime,history,out,true);
+        }
     }
     loop.Close();runtime.FinishMeasurements();
     out.Emit("agent_summary",MonotonicMs(),{{"turns",int(tasks.size()*trial)},{"calls",int(total)},{"prefix_reuse",c.reuse_prefix},

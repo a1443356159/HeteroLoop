@@ -725,9 +725,34 @@ bool HeteroLoopRuntime::PrepareFallbacks(unsigned end,unsigned depth,uint64_t ep
         {"end",int(end)},{"depth",int(depth)},{"copies",int(*count)},{"prefix_epoch",double(epoch)}});
     return true;
 }
-bool HeteroLoopRuntime::Repair(unsigned p,unsigned target,KvDependencies dep,std::chrono::steady_clock::time_point wait_started) {
+unsigned HeteroLoopRuntime::StrictWidth(unsigned begin,unsigned end,unsigned ready,unsigned target) const {
+    if(end-begin<2||!ready||config_.policy.strict_batch==1||kv_->reference_domain()!=ReferenceDomain::CUDA||
+       profile_.layout().segmented()||qos()>=QoS::RED)return 1;
+    const auto cap=qos()==QoS::YELLOW?(coordinator_.qos.evidence_known()?2u:1u):32u;
+    auto limit=std::min({cap,config_.policy.strict_batch,end-begin});
+    if(limit<2)return 1;
+    // Earlier commits (especially fixed-input replay) may invalidate a later
+    // checkpoint. Only consume a live homogeneous prefix of the planned span.
+    const auto s=kv_->AcquireSnapshot();
+    if(s.exact_prefix[ready]!=begin||s.exact_prefix[target-1]!=begin||ResumeDepth(s,begin)!=ready)return 1;
+    const auto words=checkpoints_.at(begin).words;
+    const uint64_t slice=uint64_t(kPhysicalLayers)*config_.words_per_layer*sizeof(uint16_t);
+    const uint64_t prefix=config_.capture_device_snapshots?uint64_t(begin)*target*slice:0;
+    const uint64_t row=(target-ready+unsigned(config_.capture_device_snapshots))*slice+2*words*sizeof(float);
+    const auto available=memory_->headroom();
+    while(limit>1&&prefix+row*limit>available)--limit;
+    unsigned n=1;
+    while(n<limit&&ResumeDepth(s,begin+n)==ready&&checkpoints_.at(begin+n).words==words)++n;
+    return n;
+}
+bool HeteroLoopRuntime::Repair(unsigned p,unsigned target,KvDependencies dep,std::chrono::steady_clock::time_point wait_started,unsigned width) {
     if(profile_.layout().segmented())return RepairModule(p,target,false);
-    auto r=RepairRequest(p,p+1,target);
+    const auto started=std::chrono::steady_clock::now();
+    auto r=RepairRequest(p,p+width,target);
+    if(width>1){
+        if(!r.recovery||dep.truncated())return false;
+        r.partial_prefill=true;
+    }
     const bool optional=config_.consumer&&dep.truncated();
     double predicted=0;
     if(optional){
@@ -746,8 +771,8 @@ bool HeteroLoopRuntime::Repair(unsigned p,unsigned target,KvDependencies dep,std
         }
     }
     const uint64_t slice=uint64_t(kPhysicalLayers)*config_.words_per_layer*sizeof(uint16_t);
-    const auto snapshot=config_.capture_device_snapshots?(uint64_t(p)*target+unsigned(r.recovery))*slice:0;
-    const auto staged=(target-r.r_begin)*slice;
+    const auto snapshot=config_.capture_device_snapshots?(uint64_t(p)*target+width*unsigned(r.recovery))*slice:0;
+    const auto staged=width*(target-r.r_begin)*slice+(r.partial_prefill?2*r.hidden.size()*sizeof(float):0);
     if(memory_->headroom()<snapshot+staged)return false;
     auto memory=memory_->Reserve("repair.sync",staged);if(!memory)return false;
     struct Release {PhysicalMemoryLedger & ledger;MemoryLease lease;~Release(){ledger.Release(lease,true);}} release{*memory_,*memory};
@@ -761,13 +786,21 @@ bool HeteroLoopRuntime::Repair(unsigned p,unsigned target,KvDependencies dep,std
     }
     auto result=htp_->Submit(std::move(request)).get();
     if(optional)SettleOptional(predicted,result);
-    if(!dep.truncated()&&result.status==BackendStatus::OK)work_.strict_rounds+=target-result.request.r_begin;
-    const bool committed=htp_->Commit(result).get()==CommitStatus::Committed;
-    if(result.status==BackendStatus::OK)RecordRepair(result.request,false,true,committed);
+    const auto done=result.request;
+    const auto hidden=result.hidden;
+    const auto graph_ms=result.graph_compute_ms;
+    const bool executed=result.status==BackendStatus::OK;
+    if(!dep.truncated()&&executed)work_.strict_rounds+=width*(target-done.r_begin);
+    // Move the large FP16 planes through the owner exactly once. Keep only the
+    // ticket and output hidden matrix for per-position checkpoint promotion.
+    const bool committed=htp_->Commit(std::move(result)).get()==CommitStatus::Committed;
+    if(executed)RecordRepair(done,false,true,committed);
     bool exact=false;
-    if(!committed||!AcceptRepair(result.request,result.hidden,dep,exact))return false;
-    if(config_.telemetry)config_.telemetry->Emit("recovery_complete",now_,{{"lane","primary"},{"begin",int(p)},{"end",int(p+1)},
-        {"round_begin",int(result.request.r_begin)},{"depth",int(target)},{"fixed_token_replay",result.request.fixed_token_replay},
+    if(!committed||!AcceptRepair(done,hidden,dep,exact))return false;
+    if(config_.telemetry)config_.telemetry->Emit("recovery_complete",now_,{{"lane","primary"},{"begin",int(p)},{"end",int(p+width)},
+        {"partial_prefill",done.partial_prefill},{"graph_ms",graph_ms},
+        {"wall_ms",std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count()},
+        {"round_begin",int(done.r_begin)},{"depth",int(target)},{"fixed_token_replay",done.fixed_token_replay},
         {"strict_catchup",!dep.truncated()},{"dependency",dep.name()},{"native_exact",exact},{"reference_domain",ReferenceDomainName(kv_->reference_domain())}});
     return true;
 }
@@ -896,11 +929,13 @@ bool HeteroLoopRuntime::EnsureTargets(const std::vector<KvTarget> & targets,uint
         }
         return s.prefix_epoch==epoch&&KvRecoveryPlanner::Plan(s,targets,1).spans.empty();
     }
-    for(const auto & span:plan.spans)for(unsigned p=span.begin;p<span.end;++p){
-        if(!admitted()||!Repair(p,span.target_depth)){
+    for(const auto & span:plan.spans)for(unsigned p=span.begin;p<span.end;){
+        const auto width=StrictWidth(p,span.end,span.ready_depth,span.target_depth);
+        if(!admitted()||!Repair(p,span.target_depth,dep,started,width)){
             ReconcileDebt();
             return false;
         }
+        p+=width;
     }
     ReconcileDebt();
     s=kv_->AcquireSnapshot();

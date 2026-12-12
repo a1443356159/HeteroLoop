@@ -21,6 +21,7 @@ struct llama_hl_request {
     bool skip_tok_embd=false,skip_lm_head=false,export_features=false;
     bool graph_cache_enabled=true;
     bool prefill=false;
+    bool partial_prefill=false; // CUDA Strict: dense hidden rows, only the missing recurrent rounds
     bool native_prefill=false,device_append=false;
     // Row 0 runs R1/2. A contiguous causal group at previous_position
     // resumes R3/4 from its own H2 rows, independent of row 0.

@@ -128,8 +128,9 @@ private:
     void TraceChunk(const ChunkEstimate &,const RouterInput &,unsigned first,unsigned actual) const;
     void TrimCheckpoints(bool all);
     StagedResult Probe(int32_t token,std::optional<uint64_t> mixed_epoch);
+    unsigned StrictWidth(unsigned begin,unsigned end,unsigned ready,unsigned target) const;
     bool Repair(unsigned position,unsigned target,KvDependencies={},
-                std::chrono::steady_clock::time_point wait_started={});
+                std::chrono::steady_clock::time_point wait_started={},unsigned width=1);
     bool AcceptRepair(const GraphRequest &,const std::vector<float> &,KvDependencies,bool & exact);
     bool EnsureOutputs(unsigned end,uint64_t epoch);
     std::optional<GraphRequest> PrepareModuleRepair(unsigned position,unsigned target,bool full,bool secondary=false);
