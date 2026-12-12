@@ -1,5 +1,6 @@
 #include "runtime/memory_ledger.h"
 #include <algorithm>
+#include <algorithm>
 #include <set>
 
 namespace heteroloop {
@@ -70,6 +71,17 @@ void PhysicalMemoryLedger::ObserveMemAvailable(uint64_t n) {
 }
 uint64_t PhysicalMemoryLedger::reserved() const { std::lock_guard<std::mutex> lock(mutex_); return reserved_; }
 uint64_t PhysicalMemoryLedger::peak() const { std::lock_guard<std::mutex> lock(mutex_); return peak_; }
+uint64_t PhysicalMemoryLedger::headroom() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(!Fits(reserved_))return 0;
+    auto room=std::min(budget_,available_-floor_)-reserved_;
+    if(live_available_){
+        const auto live=*live_available_-floor_;
+        if(reserved_>=sampled_reserved_)room=std::min(room,live-(reserved_-sampled_reserved_));
+        else if(live<room)room=live+std::min(room-live,sampled_reserved_-reserved_);
+    }
+    return room;
+}
 bool PhysicalMemoryLedger::urgent() const { std::lock_guard<std::mutex> lock(mutex_); return !Fits(reserved_); }
 uint64_t PhysicalMemoryLedger::KVBytes(unsigned l,unsigned h,unsigned k,unsigned v) {
     if (!l || l > kContextLimit || !h || h > 128 || !k || k > 1024 || !v || v > 1024) throw std::invalid_argument("model KV geometry");

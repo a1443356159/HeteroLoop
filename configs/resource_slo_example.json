@@ -1,0 +1,8 @@
+{
+  "resource_admission": true,
+  "scroll_p99_red_ms": 33.21,
+  "webgl_p99_red_ms": 44.28,
+  "jank_red_ratio": 0.1,
+  "yellow_max_batch_ms": 100,
+  "yellow_max_kv_mib": 256
+}

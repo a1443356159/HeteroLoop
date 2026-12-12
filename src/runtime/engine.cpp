@@ -184,6 +184,7 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
         htp_->Control([p=s.length,d=actual_depth](KvManager & kv){for(unsigned q=d+1;q<=4;++q)kv.Materialize(p,p+1,q);}).get();
         coordinator_.debt.SetDemand(config_.policy.timing_policy!="demand_aware"||!config_.flags.demand_admission||input.stage!=AgentStage::FINAL_RESPONSE||future_deep_);
     }
+    if(config_.observe_decode)config_.observe_decode(out.result,decision.target_out_depth);
     if(config_.policy.timing_policy=="immediate"||config_.policy.timing_policy=="periodic"||config_.policy.timing_policy=="fixed_lag")Tick(now_,true);
     return out;
 }
@@ -218,7 +219,14 @@ GraphRequest HeteroLoopRuntime::PrepareRequest(GraphRequest r) {
     return kv_->PrepareRecovery(std::move(r),boundaries);
 }
 bool HeteroLoopRuntime::Repair(unsigned p,unsigned target) {
-    auto result=htp_->Submit(PrepareRequest(RepairRequest(p,p+1,target))).get();
+    auto r=RepairRequest(p,p+1,target);
+    const uint64_t slice=uint64_t(kPhysicalLayers)*config_.words_per_layer*sizeof(uint16_t);
+    const auto snapshot=config_.capture_device_snapshots?(uint64_t(p)*target+unsigned(r.recovery))*slice:0;
+    const auto staged=(target-r.r_begin)*slice;
+    if(memory_->headroom()<snapshot+staged)return false;
+    auto memory=memory_->Reserve("repair.sync",staged);if(!memory)return false;
+    struct Release {PhysicalMemoryLedger & ledger;MemoryLease lease;~Release(){ledger.Release(lease,true);}} release{*memory_,*memory};
+    auto result=htp_->Submit(PrepareRequest(std::move(r))).get();
     const bool committed=htp_->Commit(result).get()==CommitStatus::Committed;
     if(result.status==BackendStatus::OK)RecordRepair(result.request,false,true,committed);
     if(!committed||!Promote(result.request,result.hidden))return false;
@@ -335,9 +343,12 @@ void HeteroLoopRuntime::TrimCheckpoints(bool all){
     }
 }
 void HeteroLoopRuntime::ObserveResources(const ResourceSample & sample) {
-    CheckCoordinator();memory_->ObserveMemAvailable(sample.mem_available);
-    last_idle_=!sample.foreground_active&&sample.probe_known;
-    const auto tier=coordinator_.qos.Update(sample);gpu_->SetQoS(tier,last_idle_);
+    CheckCoordinator();
+    const auto tier=coordinator_.qos.Update(sample);
+    memory_->ObserveMemAvailable(sample.mem_available);
+    last_idle_=tier==QoS::GREEN&&!sample.foreground_active&&sample.probe_known;
+    rho_htp_=sample.rho_htp;
+    gpu_->SetQoS(tier,last_idle_);
     // Workspace leases stay charged until the device fence is observed, including URGENT/cancel.
     if(tier==QoS::URGENT&&pending_)gpu_->Cancel(SecondaryId(pending_->job));
     if(sample.low_memory||memory_->urgent())TrimCheckpoints(true);
@@ -403,7 +414,7 @@ void HeteroLoopRuntime::PollCompletion(bool wait) {
                 coordinator_.debt.Advance(h.job,h.end,exact);
                 for(unsigned p=h.begin;p<h.end;++p){auto i=checkpoints_.find(p);if(i!=checkpoints_.end()){pool_->Release(i->second.lease);checkpoints_.erase(i);}}
             }else coordinator_.debt.Transition(h.job,cancelled_?DebtState::CANCELLED_REUSED:DebtState::READY_COALESCED);
-            htp_pending_.reset();
+            memory_->Release(h.memory,true);htp_pending_.reset();
         }
     }
     if(!pending_)return;
@@ -483,15 +494,30 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
     unsigned resumable=0;
     for(unsigned p=job->begin;p<job->end;++p){
         const auto i=checkpoints_.find(p);
-        if(i==checkpoints_.end()||i->second.depth!=job->current_depth)break;
+        if(i==checkpoints_.end()||i->second.depth>=job->target_depth)break;
+        if(!resumable)job->current_depth=i->second.depth;
+        if(i->second.depth!=job->current_depth)break;
         ++resumable;
     }
     ctx.resumable_tokens=resumable;
+    ctx.capture_snapshot=config_.capture_device_snapshots;
+    ctx.headroom_bytes=memory_->headroom();
+    ctx.words_per_layer=config_.words_per_layer;
+    ctx.secondary_available=now>=next_gpu_ms_&&!gpu_->circuit_open();
+    ctx.rho_htp=rho_htp_;
     if(config_.policy.timing_policy!="demand_aware")ctx.deep_demand=true;
     const auto plan=coordinator_.PlanRecovery(*job,ctx);
+    if(config_.telemetry)config_.telemetry->Emit("recovery_admission",now_,{
+        {"begin",int(job->begin)},{"span_end",int(job->end)},{"target_depth",int(job->target_depth)},
+        {"action",int(plan.action)},{"reason",plan.reason},{"resource_qos",int(ctx.qos)},{"qos_reason",qos_reason()},
+        {"blocked_read",ctx.need==RecoveryNeed::BlockedRead},{"remaining_window_ms",ctx.remaining_window_ms},
+        {"batch",plan.staging_bytes?int(plan.batch):0},{"predicted_ms",plan.predicted_ms},{"utility",plan.utility},
+        {"headroom_bytes",double(ctx.headroom_bytes)},{"kv_bytes",double(plan.kv_bytes)},
+        {"snapshot_bytes",double(plan.snapshot_bytes)},{"staging_bytes",double(plan.staging_bytes)},
+        {"memory_rejections",int(plan.memory_rejections)},{"occupancy_rejections",int(plan.occupancy_rejections)},
+        {"traffic_rejections",int(plan.traffic_rejections)},{"deadline_rejections",int(plan.deadline_rejections)}});
     if(plan.action==Affinity::DROP_TO_REUSE){coordinator_.debt.Transition(job->id,DebtState::REUSE_DORMANT);return;}
     if(plan.action==Affinity::DEFER_HOLD)return;
-    if(plan.action==Affinity::GPU_BACKFILL&&now<next_gpu_ms_)return;
     const unsigned end=std::min(job->end,job->begin+plan.batch);
     auto dispatched=[&]{if(config_.telemetry)config_.telemetry->Emit("recovery_dispatch",now_,{
         {"begin",int(job->begin)},{"end",int(end)},{"target_depth",int(job->target_depth)},
@@ -499,19 +525,23 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
         {"blocked_read",ctx.need==RecoveryNeed::BlockedRead},{"tool_deadline_known",coordinator_.agent.tool_deadline_known()},
         {"resource_qos",int(ctx.qos)},{"resumable_tokens",int(resumable)},
         {"remaining_window_ms",ctx.remaining_window_ms},{"lane",plan.action==Affinity::HTP_REPAIR?"primary":"secondary"}});};
+    auto request=RepairRequest(job->begin,end,job->target_depth);
+    const uint64_t staged_bytes=uint64_t(end-job->begin)*kPhysicalLayers*config_.words_per_layer*
+        sizeof(uint16_t)*(request.r_end-request.r_begin);
+    // A changed resume boundary must be replanned with its actual cost.
+    if(staged_bytes!=plan.staging_bytes)return;
+    auto memory=memory_->Reserve("repair.batch."+std::to_string(job->id),staged_bytes);
+    if(!memory)return;
     if(plan.action==Affinity::HTP_REPAIR){
-        auto request=PrepareRequest(RepairRequest(job->begin,end,job->target_depth));
+        try{
+            request=PrepareRequest(std::move(request));
+            memory_->Fence(*memory);
+            htp_pending_=HtpPending{job->id,job->begin,end,htp_->Submit(std::move(request)),{},0,{},{},explicit_request,*memory};
+        }catch(...){memory_->Release(*memory,true);throw;}
         if(job->id)coordinator_.debt.Transition(job->id,DebtState::DISPATCHED_HTP);
-        htp_pending_=HtpPending{job->id,job->begin,end,htp_->Submit(std::move(request)),{},0,{},{},explicit_request};
         dispatched();
         return;
     }
-    auto request=RepairRequest(job->begin,end,job->target_depth);
-    // A lost checkpoint can turn a one-round repair into a full replay.
-    const uint64_t staged_bytes=uint64_t(end-job->begin)*kPhysicalLayers*config_.words_per_layer*
-        sizeof(uint16_t)*(request.r_end-request.r_begin);
-    auto memory=memory_->Reserve("gpu.batch."+std::to_string(job->id),staged_bytes);
-    if(!memory)return;
     std::vector<HiddenLease> hidden;
     try{
         request.id=SecondaryId(job->id);request.idle_evidence=last_idle_;request.allow_b8=config_.allow_b8;

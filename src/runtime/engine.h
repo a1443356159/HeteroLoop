@@ -23,6 +23,7 @@ struct RuntimeConfig {
     std::shared_ptr<PhysicalMemoryLedger> physical_memory;
     bool capture_device_snapshots=false;
     TokenExitPolicy token_exit;
+    std::function<void(const StagedResult &,unsigned)> observe_decode; // final result, first attempted depth
 };
 // Coordinator calls are confined to the creating thread. There are exactly two device worker threads.
 class HeteroLoopRuntime {
@@ -55,6 +56,7 @@ public:
     size_t checkpoint_count() const {CheckCoordinator();return checkpoints_.size();}
     size_t committed_steps() const {return session_->committed_steps();}
     QoS qos() const {return coordinator_.qos.tier();}
+    const char * qos_reason() const {return coordinator_.qos.reason();}
     const PolicyConfig & policy() const {return config_.policy;}
     Features LatestFeatures() const;
     unsigned capacity() const {return config_.capacity;}
@@ -68,6 +70,7 @@ private:
         GraphRequest boundary;
         std::vector<float> hidden;
         bool explicit_targets=false;
+        MemoryLease memory;
     };
     void CheckCoordinator() const;
     static RuntimeConfig Normalize(RuntimeConfig);
@@ -101,6 +104,8 @@ private:
     uint64_t features_epoch_=0;
     std::string session_id_="default";
     bool device_admission_open_=true;
-    bool cancelled_=false,last_idle_=true,read_demand_=false,read_calibrated_=false,future_deep_=false;double now_=0,next_gpu_ms_=0;uint64_t next_job_=1000;
+    bool cancelled_=false,last_idle_=false,read_demand_=false,read_calibrated_=false,future_deep_=false;
+    double now_=0,next_gpu_ms_=0,rho_htp_=1;
+    uint64_t next_job_=1000;
 };
 } // namespace heteroloop

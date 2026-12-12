@@ -66,11 +66,19 @@ public:
     // Only matched, uncontended, single-round reference samples calibrate a bucket.
     bool Calibrate(unsigned length,double base_ms);
     bool Observe(unsigned length,double observed_ms,unsigned rounds=1);
+    // Packaged Android CLI measurements, keyed by actual graph shape.
+    void LoadClean(const Json & baseline,const Json & manifest,unsigned capacity,bool graph_cache);
+    bool ObserveDecode(const StagedResult &,unsigned first_depth,double now_ms,double timeout_ms);
+    double RecentRho(double now_ms,double timeout_ms) const;
     double rho() const;
     bool known() const;
 private:
     Profile profile_;mutable std::mutex mutex_;
     std::map<unsigned,double> calibration_;std::deque<double> ratios_;
+    std::map<std::string,double> clean_;
+    std::string last_shape_;
+    double observed_ms_=-1;
+    bool cache_=true;
 };
 class ForegroundFrameProbe {
 public:
@@ -79,7 +87,7 @@ public:
     ForegroundFrameProbe(const ForegroundFrameProbe &)=delete;
     ForegroundFrameProbe & operator=(const ForegroundFrameProbe &)=delete;
     bool Open(const std::string & path,std::string & error);
-    // One JSON datagram, v=1, monotonic_ms in CLOCK_MONOTONIC milliseconds.
+    // One JSON datagram, v=1 or v=2, monotonic_ms in CLOCK_MONOTONIC milliseconds.
     bool Receive(const std::string & packet,double now_ms);
     void Poll(double now_ms); // bounded drain, MSG_DONTWAIT; no shell commands
     ResourceSample Sample(double now_ms,const ProcMemSample &,const ThermalSample &,const HtpInflationTracker &) const;
@@ -87,6 +95,9 @@ private:
     double timeout_;int fd_=-1;std::string bound_path_;
     mutable std::mutex mutex_;bool valid_=false,active_=false;
     double timestamp_=-1,scroll_=0,webgl_=0;
+    bool tails_=false;
+    double scroll99_=0,webgl99_=0,jank_=0,jank_threshold_=0;
+    unsigned frames_=0;
 };
 // Single-slot mailbox: collector never calls the coordinator or ObserveResources.
 // Drain and deliver from the coordinator thread; old pending samples are coalesced.

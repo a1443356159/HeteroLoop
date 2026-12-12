@@ -26,6 +26,7 @@ add_library(heteroloop STATIC
   src/agent/adapter.cpp src/telemetry/json.cpp src/telemetry/emitter.cpp
   src/runtime/profile.cpp src/runtime/policy.cpp src/runtime/session.cpp src/runtime/replay.cpp src/runtime/engine.cpp
   src/runtime/cli_config.cpp src/runtime/generation.cpp src/runtime/token_exit.cpp src/platform/android/probes.cpp
+  src/platform/android/frame_publisher.cpp
   src/platform/sm8850/device_factory.cpp src/platform/cuda/device_factory.cpp src/platform/sm8850/dmabuf_heap_transport.cpp
   src/platform/sm8850/asymmetric_transfer_driver.cpp src/platform/sm8850/weight_sharing_auditor.cpp)
 target_include_directories(heteroloop PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -97,6 +98,16 @@ if(WIN32)
 endif()
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(heteroloop_resource_tests tests/test_resource_scheduler.cpp)
+  target_link_libraries(heteroloop_resource_tests PRIVATE heteroloop)
+  target_compile_definitions(heteroloop_resource_tests PRIVATE HL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+  if(NOT MSVC)
+    target_compile_options(heteroloop_resource_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  foreach(t candidates memory tail publisher inflation feedback runtime)
+    add_test(NAME resource_${t} COMMAND heteroloop_resource_tests ${t})
+    set_tests_properties(resource_${t} PROPERTIES TIMEOUT 20)
+  endforeach()
   add_executable(heteroloop_token_exit_tests tests/test_token_exit.cpp)
   target_link_libraries(heteroloop_token_exit_tests PRIVATE heteroloop)
   target_compile_definitions(heteroloop_token_exit_tests PRIVATE HL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

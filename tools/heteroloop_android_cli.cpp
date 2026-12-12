@@ -54,6 +54,24 @@ std::shared_ptr<PhysicalMemoryLedger> ledger(const PolicyConfig & p) {
     const auto m=ReadSystemMemory();if(!m.mem_known)throw std::runtime_error("MemAvailable unavailable");
     return std::make_shared<PhysicalMemoryLedger>(m.mem_available,m.mem_available,uint64_t(p.mem_floor_mib)*MiB);
 }
+void bind_probes(const CliConfig & c,RuntimeConfig & config,HtpInflationTracker & inflation,
+    ForegroundFrameProbe & foreground,TelemetryEmitter & out){
+    if(!c.foreground_socket.empty()){
+        std::string error;if(!foreground.Open(c.foreground_socket,error))throw std::runtime_error(error);
+    }
+    if(c.target!=CliTarget::Android)return;
+    if(!c.htp_baseline.empty()){
+        inflation.LoadClean(Json::ReadFile(c.htp_baseline),Json::ReadFile("demo_build.json"),c.capacity,config.policy.graph_cache_enabled);
+    }
+    config.observe_decode=[&inflation,&c,&out](const StagedResult & x,unsigned first){
+        const auto now=MonotonicMs();
+        const bool matched=inflation.ObserveDecode(x,first,now,c.probe_timeout_ms);
+        const auto & r=x.request;
+        out.Emit("htp_decode_observation",now,{{"matched",matched},{"padded_length",int((r.end+31)/32*32)},
+            {"first_depth",int(first)},{"depth",int(r.r_end)},{"graph_compute_ms",x.graph_compute_ms},
+            {"features",!r.export_features?"off":!r.current_round_features?"legacy":r.export_attention_probe?"current_attention":"current"}});
+    };
+}
 void observe_resources(const CliConfig & c,HeteroLoopRuntime & runtime,ForegroundFrameProbe & foreground,ThermalMonitor * thermal,
     ProcMemReader & proc,HtpInflationTracker & inflation,TelemetryEmitter & out) {
     const auto now=MonotonicMs();foreground.Poll(now);const auto m=c.target==CliTarget::Cuda?ReadSystemMemory():proc.Read();const auto t=thermal?thermal->Read():ThermalSample{};
@@ -66,6 +84,11 @@ void observe_resources(const CliConfig & c,HeteroLoopRuntime & runtime,Foregroun
         {"thermal_celsius",std::move(temperatures)},{"mem_available",double(m.mem_available)},
         {"pss",double(m.pss)},{"rss",double(m.rss)},{"private_dirty",double(m.private_dirty)},
         {"foreground_active",sample.foreground_active},{"foreground_timestamp_ms",sample.foreground_timestamp_ms},
+        {"tail_known",sample.tail_known},{"frame_count",int(sample.frame_count)},{"qos_reason",runtime.qos_reason()},
+        {"scroll_p99_ms",sample.tail_known?Json(sample.scroll_p99_ms):Json()},
+        {"webgl_p99_ms",sample.tail_known?Json(sample.webgl_p99_ms):Json()},
+        {"jank_threshold_ms",sample.tail_known?Json(sample.jank_threshold_ms):Json()},
+        {"jank_ratio",sample.tail_known&&sample.frame_count?Json(sample.jank_ratio):Json()},
         {"scroll_p95_ms",std::isfinite(sample.scroll_p95_ms)?Json(sample.scroll_p95_ms):Json()},
         {"webgl_p95_ms",std::isfinite(sample.webgl_p95_ms)?Json(sample.webgl_p95_ms):Json()},{"qos",int(runtime.qos())}});
 }
@@ -75,9 +98,9 @@ void run_runtime(const CliConfig & c,const Profile & profile,const std::vector<l
     RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;config.telemetry=&out;
     if(!c.token_exit_file.empty())config.token_exit=TokenExitPolicy::Load(c.token_exit_file);
     config.physical_memory=memory;config.capture_device_snapshots=true;
-    HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
     HtpInflationTracker inflation(profile);ForegroundFrameProbe foreground(c.probe_timeout_ms);ProcMemReader proc;
-    if(!c.foreground_socket.empty()){std::string error;if(!foreground.Open(c.foreground_socket,error))throw std::runtime_error(error);}
+    bind_probes(c,config,inflation,foreground,out);
+    HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
     uint64_t revision=0;
     auto event=[&](AgentStage stage,AgentEventKind kind,std::string call={}){
         AgentEvent e;e.session_id="android";e.turn_id=1;e.revision=++revision;e.monotonic_us=uint64_t(MonotonicMs()*1000);e.stage=stage;e.kind=kind;e.call_id=std::move(call);
@@ -98,9 +121,6 @@ void run_runtime(const CliConfig & c,const Profile & profile,const std::vector<l
         }
         if(step.status!=StepStatus::Produced)throw std::runtime_error("device step failed: step="+std::to_string(int(step.status))+" backend="+std::to_string(int(step.result.status))+" reserved="+std::to_string(memory->reserved()));
         next_token=step.next_token;
-        // Observations cannot self-calibrate under foreground contention. The
-        // tracker intentionally remains unknown until explicit reference calibration.
-        inflation.Observe(unsigned(i+1),step.result.elapsed_ms,step.result.request.r_end);
         out.Emit("device_token",MonotonicMs(),{{"position",int(i)},{"next_token",step.next_token},{"elapsed_ms",step.result.elapsed_ms},{"output_depth",int(step.result.request.r_end)},
             {"graph_compute_ms",step.result.graph_compute_ms},{"backend_wall_ms",step.result.backend_wall_ms},{"admission_wait_ms",step.result.admission_wait_ms}});
     }
@@ -202,9 +222,9 @@ void run_generation(const CliConfig & c,const Profile & profile,const std::vecto
     RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;
     config.telemetry=&out;config.physical_memory=memory;config.capture_device_snapshots=true;
     if(!c.token_exit_file.empty())config.token_exit=TokenExitPolicy::Load(c.token_exit_file);
-    HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
     ForegroundFrameProbe foreground(c.probe_timeout_ms);HtpInflationTracker inflation(profile);ProcMemReader proc;
-    if(!c.foreground_socket.empty()){std::string error;if(!foreground.Open(c.foreground_socket,error))throw std::runtime_error(error);}
+    bind_probes(c,config,inflation,foreground,out);
+    HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
     std::string text,bytes_hex;Json::Array token_ids;
     GenerationHooks hooks;hooks.now_ms=MonotonicMs;
     hooks.tool_call_tokens=c.tool_call_tokens;
@@ -335,8 +355,9 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
             RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;
             config.physical_memory=memory;config.capture_device_snapshots=true;config.telemetry=&out;
             if(!baseline&&!c.token_exit_file.empty())config.token_exit=TokenExitPolicy::Load(c.token_exit_file);
-            HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
             HtpInflationTracker inflation(profile);ForegroundFrameProbe foreground(c.probe_timeout_ms);ProcMemReader proc;
+            bind_probes(c,config,inflation,foreground,out);
+            HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
             AgentEvent event;event.session_id="accuracy-"+row.id;event.turn_id=1;event.revision=1;
             event.monotonic_us=uint64_t(MonotonicMs()*1000);event.stage=AgentStage::TOOL_CALL;event.kind=AgentEventKind::StartRequest;
             if(runtime.SubmitAgentEvent(event)!=EventDisposition::Accepted)throw std::runtime_error("accuracy start rejected");

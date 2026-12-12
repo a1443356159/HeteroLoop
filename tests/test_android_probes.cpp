@@ -108,7 +108,7 @@ void dma_transport(){auto dma=std::make_shared<DmaBufHeapTransport>();check(!dma
     StagedResult result;check(driver.Publish(result)&&result.staging_visible);fence=false;check(!driver.Publish(result)&&!result.staging_visible&&result.status==BackendStatus::SYNC_FAIL);check(!driver.Transfer(TransferDirection::GPU_TO_HTP_WRITEBACK,TransportMode::STAGING_COPY,r));
     PolicyConfig p;p.transport_policy="dmabuf_only";rejects([&]{AsymmetricTransport::Select(TransferDirection::HTP_TO_GPU_PREFIX_MIRROR,2097152,false,p);});p.transport_policy="asymmetric";check(AsymmetricTransport::Select(TransferDirection::HTP_TO_GPU_PREFIX_MIRROR,2097152,false,p)==TransportMode::STAGING_COPY);
 }
-void cli_parity(){const auto schema=PolicyConfig{}.ToJson();check(schema.object().size()==57);
+void cli_parity(){const auto schema=PolicyConfig{}.ToJson();check(schema.object().size()==62);
     for(const auto & field:schema.object()){
         std::string key=field.first;std::replace(key.begin(),key.end(),'_','-');const auto dump=field.second.Dump();const auto val=dump.front()=='"'?field.second.string():dump;
         std::vector<std::string> args={"runner","--experiment","custom","--"+key,val};const auto replay=ParseCli(args,CliTarget::Replay);args.insert(args.end(),{"--model","m.gguf","--prompt-file","p.txt"});const auto android=ParseCli(args,CliTarget::Android);check(replay.Effective(5).ToJson().Dump()==android.Effective(5).ToJson().Dump());

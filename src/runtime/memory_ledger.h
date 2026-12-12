@@ -23,6 +23,7 @@ public:
     void ObserveMemAvailable(uint64_t bytes);
     uint64_t reserved() const;
     uint64_t peak() const;
+    uint64_t headroom() const; // Read-only estimate. Reserve still decides admission.
     bool urgent() const;
     static constexpr uint64_t safety_floor = 1536*MiB;
     static uint64_t KVBytes(unsigned context, unsigned kv_heads = 16, unsigned head_k = 128, unsigned head_v = 128);

@@ -1,6 +1,7 @@
 #include "scheduler/coordinator.h"
 #include "runtime/transport.h"
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace heteroloop {
@@ -19,27 +20,45 @@ ExitDecision Coordinator::PlanStep(const RouterInput & in,bool commit){
     return result;
 }
 Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext & c) const {
-    if(flags_.profile_only)return {};
-    if(c.qos==QoS::URGENT)return {Affinity::DEFER_HOLD,1,0};
+    Admission best;
+    auto hold=[&](const char * reason){best.reason=reason;return best;};
+    if(flags_.profile_only)return hold("profile_only");
+    if(c.qos==QoS::URGENT)return hold("resource_stop");
     const bool blocking=c.need==RecoveryNeed::BlockedRead;
-    if(c.qos==QoS::RED)return blocking?Admission{Affinity::HTP_REPAIR,1,0}:Admission{};
-    if(flags_.demand_admission&&!blocking&&!c.deep_demand&&!c.strict)return {Affinity::DROP_TO_REUSE,1,0};
+    if(c.qos==QoS::RED&&!blocking)return hold("red_optional");
+    if(flags_.demand_admission&&!blocking&&!c.deep_demand&&!c.strict){
+        best.action=Affinity::DROP_TO_REUSE;best.reason="no_demand";return best;
+    }
+    if(j.begin>=j.end||j.end>kContextLimit||j.current_depth>=j.target_depth||j.target_depth>kRounds||
+       !c.words_per_layer||c.words_per_layer>4096||!std::isfinite(c.remaining_window_ms)||c.remaining_window_ms<0)
+        return hold("invalid_geometry_or_window");
     const unsigned query_len=std::min(kContextLimit,std::max({c.context_length,j.end,1u}));
     // A same-implementation secondary lane (CUDA/CUDA) can produce canonical
     // reference KV. Adreno/Hexagon still needs its separate calibrated contract.
     const bool gpu_strict=c.strict&&(secondary_reference_||(c.calibrated_strict&&policy_.allow_calibrated_gpu_strict));
-    if((c.strict&&!gpu_strict)||!flags_.hetero_repair)return {Affinity::HTP_REPAIR,1,j.expected_gain-profile_.HtpRound(query_len)};
-    Admission best;best.utility=-std::numeric_limits<double>::infinity();
-    bool found=false;
+    const bool native_only=(c.strict&&!gpu_strict)||!flags_.hetero_repair||c.qos==QoS::RED||
+        (blocking&&!c.secondary_available);
+    const bool yellow=flags_.resource_admission&&c.qos==QoS::YELLOW;
+    const uint64_t slice_bytes=uint64_t(c.words_per_layer)*kPhysicalLayers*sizeof(uint16_t);
+    const double inflation=std::isfinite(c.rho_htp)?std::max(1.0,c.rho_htp):1.0;
+    bool found=false,best_late=false;
     const std::string b8_key=std::string("gpu_B8_per_token_L")+(query_len<=512?"512":"2048");
     const bool has_b8_profile=profile_.GetProfile(b8_key).has_value();
     for(unsigned b:{1u,2u,4u,8u}) {
-        if(b>j.end-j.begin)continue;
-        const double rounds=c.resumable_tokens&&b>*c.resumable_tokens?j.target_depth:j.target_depth-j.current_depth;
-        const double htp=profile_.HtpRound(query_len)*b*rounds;
+        if(b>j.end-j.begin||(native_only&&b!=1))continue;
+        const bool resume=j.current_depth&&(!c.resumable_tokens||b<=*c.resumable_tokens);
+        const unsigned rounds=j.target_depth-(resume?j.current_depth:0);
+        // Mirror KvManager::PrepareLocked's read set, including resume stamps.
+        const auto read_bytes=(uint64_t(j.begin)*j.target_depth+(resume?b:0))*slice_bytes;
+        const auto snapshot=c.capture_snapshot?read_bytes:0;
+        const auto staged=b*rounds*slice_bytes;
+        const auto traffic=read_bytes+staged;
+        const double htp=profile_.HtpRound(query_len)*b*rounds*inflation;
         for(auto a:{Affinity::GPU_BACKFILL,Affinity::HTP_REPAIR}) {
-            if((a==Affinity::GPU_BACKFILL&&policy_.affinity_mode=="htp_only")||(a==Affinity::HTP_REPAIR&&policy_.affinity_mode=="gpu_only"))continue;
+            if(!native_only&&((a==Affinity::GPU_BACKFILL&&policy_.affinity_mode=="htp_only")||
+                (a==Affinity::HTP_REPAIR&&policy_.affinity_mode=="gpu_only")))continue;
             if(a==Affinity::GPU_BACKFILL) {
+                if(native_only||!c.secondary_available)continue;
                 // Legacy callers explicitly admitting B8 keep their contract.
                 const unsigned cap=legacy_batch_override_&&c.allow_b8&&policy_.max_gpu_batch==4?8:policy_.max_gpu_batch;
                 if(b>cap||!PolicyGuard::AllowBatch(b,c.qos,c.idle,c.allow_b8||policy_.allow_b8))continue;
@@ -48,17 +67,27 @@ Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext
                 continue;
             }
             const double cost=a==Affinity::GPU_BACKFILL?(profile_.GpuBatch(query_len,b)*rounds+profile_.staging_ms()):htp;
-            // A late return must still make progress. Limit non-preemptible
-            // work to a single position if no larger batch fits the hint.
-            if(c.need==RecoveryNeed::ToolDeadline&&b>1&&cost>c.remaining_window_ms)continue;
+            if(snapshot+staged>c.headroom_bytes){++best.memory_rejections;continue;}
+            if(yellow&&!blocking){
+                if(policy_.yellow_max_batch_ms&&cost>policy_.yellow_max_batch_ms){++best.occupancy_rejections;continue;}
+                if(policy_.yellow_max_kv_mib&&traffic>policy_.yellow_max_kv_mib*MiB){++best.traffic_rejections;continue;}
+            }
+            const bool late=c.need==RecoveryNeed::ToolDeadline&&cost>c.remaining_window_ms;
+            if(late&&b>1){++best.deadline_rejections;continue;}
             const double exposed=std::max(0.0,cost-c.remaining_window_ms);
-            const double fg=flags_.resource_admission&&c.qos==QoS::YELLOW?(a==Affinity::GPU_BACKFILL?b*policy_.yellow_gpu_penalty:b*policy_.yellow_htp_penalty):0;
+            const double fg=yellow?(a==Affinity::GPU_BACKFILL?b*policy_.yellow_gpu_penalty:b*policy_.yellow_htp_penalty):0;
             const double busy=a==Affinity::HTP_REPAIR&&c.htp_busy?cost:0;
             const double u=j.expected_gain*b-exposed*policy_.utility_stall_weight-cost/(b*policy_.utility_cost_scale)-fg-busy;
-            if(!found||u>best.utility){best={a,b,u};found=true;}
+            if(!found||(best_late&&!late)||(best_late==late&&u>best.utility)){
+                best.action=a;best.batch=b;best.utility=u;best.predicted_ms=cost;
+                best.kv_bytes=traffic;best.snapshot_bytes=snapshot;best.staging_bytes=staged;
+                best.reason=late?"single_after_window":native_only?"required_primary":"feasible";
+                found=true;best_late=late;
+            }
         }
     }
-    if(!found)return {Affinity::DEFER_HOLD,1,0};
+    if(!found)return hold(best.memory_rejections?"memory_budget":best.occupancy_rejections?"occupancy_budget":
+        best.traffic_rejections?"kv_budget":!c.secondary_available?"secondary_unavailable":"no_candidate");
     return best;
 }
 bool Coordinator::EpochDue(double t,bool event){if(t<last_epoch_)throw std::invalid_argument("epoch clock");if(event||t-last_epoch_>=policy_.epoch_ms){last_epoch_=t;return true;}return false;}

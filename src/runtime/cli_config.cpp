@@ -98,6 +98,7 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
         else if(a=="--max-new-tokens"&&target!=CliTarget::Replay){const auto n=number(v,1,2048);if(std::floor(n)!=n)throw std::invalid_argument("integer token count required");c.max_new_tokens=unsigned(n);}
         else if((a=="--warmup-tokens"||a=="--measure-tokens")&&target!=CliTarget::Replay){const auto n=number(v,a=="--warmup-tokens"?0:1,2048);if(std::floor(n)!=n)throw std::invalid_argument("integer token count required");if(a=="--warmup-tokens")c.warmup_tokens=unsigned(n);else c.measure_tokens=unsigned(n);}
         else if(a=="--foreground-socket"&&target!=CliTarget::Replay)c.foreground_socket=v;
+        else if(a=="--htp-baseline"&&target==CliTarget::Android)c.htp_baseline=v;
         else if(a=="--cl-cache"&&target==CliTarget::Android)c.cl_cache=v;
         else if(a=="--probe-timeout-ms"&&target!=CliTarget::Replay)c.probe_timeout_ms=number(v,1,60000);
         else if(a=="--capacity"&&target!=CliTarget::Replay){const auto n=number(v,1,2048);if(std::floor(n)!=n)throw std::invalid_argument("integer capacity required");c.capacity=unsigned(n);}
@@ -154,6 +155,9 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
         if(c.model.empty())throw std::invalid_argument("--model required");
         if(c.mode!=DeviceMode::WeightAudit&&c.mode!=DeviceMode::Accuracy&&c.prompt_file.empty())throw std::invalid_argument("--prompt-file required");
         if(c.mode==DeviceMode::QoS&&c.foreground_socket.empty())throw std::invalid_argument("e4_qos requires --foreground-socket");
+        if(!c.htp_baseline.empty()&&(c.mode==DeviceMode::Baseline||c.mode==DeviceMode::Equivalence||
+            c.mode==DeviceMode::WeightAudit||c.model!="ouro-q4.gguf"))
+            throw std::invalid_argument("HTP reference requires packaged Android runtime mode and ouro-q4.gguf");
         if(c.mode==DeviceMode::Baseline&&(!c.Effective(c.ablation).htp_full||c.warmup_tokens+c.measure_tokens>c.capacity))throw std::invalid_argument("baseline requires B0/R4 and warmup+measure <=capacity");
     }
     return c;
@@ -163,6 +167,7 @@ std::string CliHelp(CliTarget t) {
     o<<(t==CliTarget::Replay?"heteroloop_replay [--matrix] [--trace A|B|C] [--load Idle|Steady-FG|Burst-FG]":"heteroloop_android_cli --model GGUF --prompt-file FILE --mode unit|e1_equiv|e4_qos|e52_toolwait|e6_matrix|weight_audit|generate|baseline|accuracy [--max-new-tokens 32] [--tool-result-file FILE] [--foreground-socket PATH] [--capacity 2048] [--cl-cache .cl_cache] [--probe-timeout-ms 1000]");
     o<<" [--experiment ablation|custom] [--profile FILE] [--config FILE] [--ablation B0..B5] [--output JSONL] [--tool-window-ms N] [--warmup-tokens 2] [--measure-tokens 8] [--baseline-order reference_first|runtime_first]\nPrecedence: defaults < B arm < JSON files < CLI; B-arm feature flags and deployment safety bounds cannot be overridden. B0 requires R4; matrix fixes B1..B5 at R2. Custom mode has no B label.\n";
     if(t!=CliTarget::Replay)o<<"  accuracy: --dataset-file JSONL [--max-examples 128] [--accuracy-kind completion|repaired_prefix|progressive_prefix]\n  token adaptive execution: --experiment custom --token-exit-config FILE (optional guarded chunks)\n  generate: --tool-result-file FILE [--tool-call-tokens N]\n  e1_equiv: --e1-recovery-lane primary|secondary\n";
+    if(t==CliTarget::Android)o<<"  --htp-baseline FILE (uncontended graph references matched to demo_build.json)\n";
     if(t==CliTarget::Cuda)o<<"  CUDA: --cuda-device 0 --cuda-vram-floor-mib 512 (both lanes use this physical GPU)\n"
         <<"  Isolated CUDA probe: --mode accuracy --accuracy-kind kv_invalidation --experiment custom --fixed-output-depth 1|2|3\n";
     const auto schema=PolicyConfig{}.ToJson();

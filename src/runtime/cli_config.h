@@ -7,7 +7,7 @@ struct CliConfig {
     CliTarget target=CliTarget::Replay;
     std::string profile="profiles/plk110_sm8850_ouro14_q4.json",trace="B",load="Idle",output;
     std::string model,prompt_file,foreground_socket,cl_cache=".cl_cache";
-    std::string tool_result_file;
+    std::string tool_result_file,htp_baseline;
     unsigned max_new_tokens=32,tool_call_tokens=0;
     unsigned warmup_tokens=2,measure_tokens=8;
     unsigned cuda_device=0,cuda_vram_floor_mib=512,max_examples=128;

@@ -104,7 +104,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=['probe', 'stage', 'run', 'inventory', 'cleanup'])
     parser.add_argument('--label', default='initial')
-    parser.add_argument('--mode', default='unit', choices=['weight_audit', 'unit', 'e1_equiv', 'e52_toolwait', 'e6_matrix', 'generate', 'baseline', 'accuracy'])
+    parser.add_argument('--mode', default='unit', choices=['weight_audit', 'unit', 'e1_equiv', 'e4_qos', 'e52_toolwait', 'e6_matrix', 'generate', 'baseline', 'accuracy'])
     parser.add_argument('--prompt-file', default='prompts/smoke.txt')
     parser.add_argument('--extra', nargs=argparse.REMAINDER, default=[])
     args = parser.parse_args()
@@ -113,12 +113,19 @@ def main():
     if not re.fullmatch(r'prompts/[A-Za-z0-9_-]+\.txt', args.prompt_file):
         raise ValueError('Prompt file must be inside prompts/*.txt')
     allowed = {'--ablation', '--experiment', '--config', '--fixed-output-depth', '--tool-window-ms', '--max-new-tokens', '--tool-result-file', '--warmup-tokens', '--measure-tokens', '--baseline-order', '--dataset-file', '--max-examples', '--accuracy-kind', '--token-exit-config', '--e1-recovery-lane'}
-    allowed.add('--tool-call-tokens')
+    allowed.update({'--tool-call-tokens', '--htp-baseline', '--foreground-socket'})
+    baseline = None
     if len(args.extra) % 2:
         raise ValueError('Expected flag/value pairs')
     for flag, value in zip(args.extra[::2], args.extra[1::2]):
         if flag not in allowed:
             raise ValueError('Unsupported bring-up override: ' + flag)
+        if flag == '--foreground-socket' and value != 'fg.sock':
+            raise ValueError('Use the dedicated fg.sock inside the device directory')
+        if flag == '--htp-baseline':
+            if baseline or not re.fullmatch(r'profiles/htp_clean_[A-Za-z0-9_-]+\.json', value):
+                raise ValueError('Expected a single packaged HTP reference')
+            baseline = value
         if flag == '--tool-call-tokens' and (not re.fullmatch(r'[1-9][0-9]{0,3}',value) or int(value)>2048):
             raise ValueError('Invalid tool call budget')
         if flag == '--config' and not re.fullmatch(r'configs/[A-Za-z0-9_-]+\.json', value):
@@ -180,6 +187,20 @@ def main():
                     'test ! -e ' + PHONE + ' && echo REMOVED'))
                 return
             import shlex
+            if baseline:
+                package = ROOT / 'package'
+                manifest = json.loads((package / 'demo_build.json').read_text())
+                names = ['heteroloop_android_cli', 'ouro-q4.gguf', 'lib/libggml-htp-v81.so']
+                expected = {name: manifest['package_sha256'][name] for name in names}
+                for name in [baseline, 'demo_build.json']:
+                    expected[name] = hashlib.sha256((package / name).read_bytes()).hexdigest()
+                raw = adb('shell', 'cd ' + PHONE + ' && sha256sum ' + shlex.join(list(expected)))
+                verify_inventory(raw, expected)
+                directory.joinpath('baseline.sha256').write_text(raw)
+                record, processes = snapshot('after-baseline-verification', directory)
+                foreign(processes)
+                if not safe(record):
+                    raise RuntimeError('Unsafe or unknown conditions after HTP reference verification')
             command = ['./heteroloop_android_cli', '--model', 'ouro-q4.gguf', '--profile',
                        'profiles/plk110_sm8850_ouro14_q4.json', '--mode', args.mode,
                        '--capacity', '512', '--prompt-file', args.prompt_file, '--output',

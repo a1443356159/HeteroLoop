@@ -223,9 +223,74 @@ bool HtpInflationTracker::Observe(unsigned l,double observed,unsigned rounds) {
     if(it==calibration_.end()){ratios_.clear();return false;}
     ratios_.push_back(observed/(profile_.HtpRound(l)*it->second*rounds));if(ratios_.size()>5)ratios_.pop_front();return true;
 }
+namespace {
+std::string graph_shape(unsigned padded,unsigned first,unsigned depth,const std::string & mode){
+    return std::to_string(padded)+"/"+std::to_string(first)+"/"+std::to_string(depth)+"/"+mode;
+}
+double median(std::vector<double> v){
+    if(v.empty())return std::numeric_limits<double>::quiet_NaN();
+    std::sort(v.begin(),v.end());return (v[(v.size()-1)/2]+v[v.size()/2])/2;
+}
+}
+void HtpInflationTracker::LoadClean(const Json & b,const Json & manifest,unsigned capacity,bool graph_cache){
+    if(b.object().size()!=8||b.at("schema_version").number()!=1||b.at("device").string()!="PLK110"||
+        b.at("capacity").number()!=capacity||!capacity||capacity%32||capacity>kContextLimit||
+        b.at("graph_cache_enabled").boolean()!=graph_cache||!b.at("uncontended").boolean()||
+        b.at("metric").string()!="graph_compute_ms"||manifest.at("status").string()!="pass")
+        throw std::invalid_argument("incompatible clean HTP reference");
+    const auto & hashes=b.at("sha256");
+    for(const auto * name:{"ouro-q4.gguf","heteroloop_android_cli","lib/libggml-htp-v81.so"}){
+        const auto & value=hashes.at(name).string();
+        if(value.size()!=64||value.find_first_not_of("0123456789abcdef")!=std::string::npos||
+           value!=manifest.at("package_sha256").at(name).string())throw std::invalid_argument("HTP reference identity mismatch");
+    }
+    std::map<std::string,double> table;
+    for(const auto & row:b.at("shapes").array()){
+        const double length=row.at("padded_length").number(),first=row.at("first_depth").number(),depth=row.at("depth").number();
+        const auto & mode=row.at("features").string();
+        if(row.object().size()!=5||!std::isfinite(length)||length<32||length>capacity||std::fmod(length,32)!=0||
+           !std::isfinite(first)||!std::isfinite(depth)||first!=std::floor(first)||depth!=std::floor(depth)||first<1||first>depth||depth>4||
+           (mode!="off"&&mode!="legacy"&&mode!="current"&&mode!="current_attention")||
+           (first!=depth&&(mode=="off"||mode=="legacy")))throw std::invalid_argument("invalid decode graph shape");
+        std::vector<double> values;
+        for(const auto & sample:row.at("samples_ms").array()){
+            const auto value=sample.number();
+            if(!std::isfinite(value)||value<=0||value>60000)throw std::invalid_argument("invalid HTP sample");
+            values.push_back(value);
+        }
+        if(values.size()<5||!table.emplace(graph_shape(unsigned(length),unsigned(first),unsigned(depth),mode),median(values)).second)
+            throw std::invalid_argument("insufficient or duplicate HTP reference");
+    }
+    if(table.empty())throw std::invalid_argument("empty HTP reference");
+    std::lock_guard<std::mutex> lock(mutex_);
+    clean_=std::move(table);cache_=graph_cache;ratios_.clear();last_shape_.clear();observed_ms_=-1;
+}
+bool HtpInflationTracker::ObserveDecode(const StagedResult & result,unsigned first,double now,double timeout){
+    const auto & r=result.request;
+    const auto mode=!r.export_features?"off":!r.current_round_features?"legacy":r.export_attention_probe?"current_attention":"current";
+    const auto key=graph_shape((r.end+31)/32*32,first,r.r_end,mode);
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto found=clean_.find(key);
+    if(found==clean_.end()||result.reference_domain!=ReferenceDomain::HEXAGON||result.status!=BackendStatus::OK||
+        r.end!=r.begin+1||r.recovery||r.fixed_token_replay||r.graph_cache_enabled!=cache_||
+        !std::isfinite(result.graph_compute_ms)||result.graph_compute_ms<=0||!std::isfinite(now)||now<0||
+        now<observed_ms_||!std::isfinite(timeout)||timeout<=0){
+        ratios_.clear();observed_ms_=-1;return false;
+    }
+    if(last_shape_!=key||now-observed_ms_>timeout)ratios_.clear();
+    last_shape_=key;observed_ms_=now;
+    ratios_.push_back(result.graph_compute_ms/found->second);
+    if(ratios_.size()>5)ratios_.pop_front();
+    return true;
+}
+double HtpInflationTracker::RecentRho(double now,double timeout) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(!clean_.empty()&&(observed_ms_<0||!std::isfinite(now)||now<observed_ms_||now-observed_ms_>timeout))
+        return std::numeric_limits<double>::quiet_NaN();
+    return median({ratios_.begin(),ratios_.end()});
+}
 double HtpInflationTracker::rho() const {
-    std::lock_guard<std::mutex> lock(mutex_);if(ratios_.empty())return std::numeric_limits<double>::quiet_NaN();
-    auto v=std::vector<double>(ratios_.begin(),ratios_.end());std::sort(v.begin(),v.end());return v[v.size()/2];
+    std::lock_guard<std::mutex> lock(mutex_);return median({ratios_.begin(),ratios_.end()});
 }
 bool HtpInflationTracker::known() const {return std::isfinite(rho());}
 ForegroundFrameProbe::ForegroundFrameProbe(double t):timeout_(t){if(!std::isfinite(t)||t<=0)throw std::invalid_argument("probe timeout");}
@@ -255,11 +320,21 @@ bool ForegroundFrameProbe::Receive(const std::string & packet,double now) {
     try{
         if(packet.size()>4096||!std::isfinite(now)||now<0)throw std::invalid_argument("packet bounds");
         const auto j=Json::Parse(packet);
-        if(j.object().size()!=5||j.at("v").number()!=1)throw std::invalid_argument("frame protocol version");
+        const auto v=j.at("v").number();
+        if(!((j.object().size()==5&&v==1)||(j.object().size()==10&&v==2)))throw std::invalid_argument("frame protocol version");
         const double ts=j.at("monotonic_ms").number(),a=j.at("scroll_p95_ms").number(),b=j.at("webgl_p95_ms").number();
         const bool active=j.at("foreground_active").boolean();
         if(!std::isfinite(ts)||!std::isfinite(a)||!std::isfinite(b)||ts<0||ts>now||now-ts>timeout_||ts<timestamp_||a<0||b<0||a>60000||b>60000)throw std::invalid_argument("invalid or stale frame packet");
-        timestamp_=ts;scroll_=a;webgl_=b;active_=active;valid_=true;return true;
+        if(v==2){
+            const double x=j.at("scroll_p99_ms").number(),y=j.at("webgl_p99_ms").number();
+            const double n=j.at("frame_count").number(),k=j.at("jank_count").number(),budget=j.at("jank_threshold_ms").number();
+            if(!std::isfinite(x)||!std::isfinite(y)||x<a||y<b||x>60000||y>60000||
+                !std::isfinite(n)||!std::isfinite(k)||n!=std::floor(n)||k!=std::floor(k)||n>1024||k>n||k<0||
+                (n==0&&(active||x||y))||(n>0&&!a&&!b)||!std::isfinite(budget)||budget<=0||budget>60000)
+                throw std::invalid_argument("invalid frame tail data");
+            scroll99_=x;webgl99_=y;frames_=unsigned(n);jank_=n?k/n:0;jank_threshold_=budget;
+        }
+        tails_=v==2;timestamp_=ts;scroll_=a;webgl_=b;active_=active;valid_=true;return true;
     }catch(const std::exception &){valid_=false;return false;}
 }
 void ForegroundFrameProbe::Poll(double now) {
@@ -274,10 +349,14 @@ void ForegroundFrameProbe::Poll(double now) {
 #endif
 }
 ResourceSample ForegroundFrameProbe::Sample(double now,const ProcMemSample & m,const ThermalSample & t,const HtpInflationTracker & h) const {
-    ResourceSample s;s.now_ms=now;s.mem_available=m.mem_available;s.low_memory=!m.mem_known;s.thermal=t.level;s.rho_htp=h.rho();
+    ResourceSample s;s.now_ms=now;s.mem_available=m.mem_available;s.low_memory=!m.mem_known;s.thermal=t.level;s.rho_htp=h.RecentRho(now,timeout_);
     std::lock_guard<std::mutex> lock(mutex_);const bool fresh=valid_&&std::isfinite(now)&&now>=timestamp_&&now-timestamp_<=timeout_;
     s.probe_known=fresh&&m.mem_known&&t.known&&t.sensor_complete&&std::isfinite(s.rho_htp);
     s.scroll_p95_ms=fresh?scroll_:std::numeric_limits<double>::quiet_NaN();s.webgl_p95_ms=fresh?webgl_:std::numeric_limits<double>::quiet_NaN();
+    if(fresh&&tails_){
+        s.tail_known=true;s.scroll_p99_ms=scroll99_;s.webgl_p99_ms=webgl99_;
+        s.frame_count=frames_;s.jank_ratio=jank_;s.jank_threshold_ms=jank_threshold_;
+    }
     s.foreground_active=fresh&&active_;s.foreground_timestamp_ms=timestamp_;return s;
 }
 ProbeSamplerThread::ProbeSamplerThread(double epoch,std::function<ResourceSample()> collect) {

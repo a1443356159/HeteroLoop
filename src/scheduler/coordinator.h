@@ -10,7 +10,14 @@ namespace heteroloop {
 enum class Affinity { GPU_BACKFILL, HTP_REPAIR, DEFER_HOLD, DROP_TO_REUSE };
 // A read can be urgent while resource pressure is GREEN, RED or a hard stop.
 enum class RecoveryNeed { Optional, ToolDeadline, BlockedRead };
-struct Admission {Affinity action=Affinity::DEFER_HOLD;unsigned batch=1;double utility=0;};
+struct Admission {
+    Affinity action=Affinity::DEFER_HOLD;
+    unsigned batch=1;
+    double utility=0,predicted_ms=0;
+    uint64_t kv_bytes=0,snapshot_bytes=0,staging_bytes=0;
+    const char * reason="no_candidate";
+    unsigned memory_rejections=0,occupancy_rejections=0,traffic_rejections=0,deadline_rejections=0;
+};
 struct AdmissionContext {
     QoS qos=QoS::GREEN;bool strict=false,tool_wait=false,deep_demand=true,htp_busy=false,idle=true,allow_b8=false;
     bool calibrated_strict=false;
@@ -18,6 +25,10 @@ struct AdmissionContext {
     double now_ms=0,remaining_window_ms=0;
     RecoveryNeed need=RecoveryNeed::Optional;
     std::optional<unsigned> resumable_tokens; // otherwise estimate from job metadata
+    uint64_t headroom_bytes=std::numeric_limits<uint64_t>::max();
+    unsigned words_per_layer=4096;
+    bool capture_snapshot=false,secondary_available=true;
+    double rho_htp=1;
 };
 class Coordinator {
 public:
