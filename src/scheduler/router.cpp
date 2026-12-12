@@ -9,6 +9,8 @@ bool GuardAllowsShallow(const Features & f,unsigned position,const PolicyConfig 
     return f.valid&&f.computed_depth&&f.computed_depth<=4&&f.observed_position<=position&&
         position-f.observed_position<=p.feature_max_age&&std::isfinite(f.logits_entropy)&&
         std::isfinite(f.top1_top2_margin)&&std::isfinite(f.exit_gate_prob)&&std::isfinite(f.far_attention_mass)&&
+        f.logits_entropy>=0&&f.top1_top2_margin>=0&&f.exit_gate_prob>=0&&f.exit_gate_prob<=1&&
+        f.far_attention_mass>=0&&f.far_attention_mass<=1&&
         f.top1_top2_margin>=p.guard_min_margin&&f.logits_entropy<=p.guard_max_entropy&&
         f.exit_gate_prob>=p.guard_min_exit_prob&&f.far_attention_mass<=p.guard_max_far_attn&&!f.protected_slot;
 }

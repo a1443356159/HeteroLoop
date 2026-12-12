@@ -108,7 +108,7 @@ EventDisposition HeteroLoopRuntime::SubmitAgentEvent(const AgentEvent & e) {
         // Replan unsent work against the new reader and deadline. A graph
         // already executing still drains through the normal completion path.
         if(gate_)gate_->revoked->store(true);
-        chunk_={};blocked_target_.reset();read_demand_=read_calibrated_=future_deep_=false;
+        chunk_={};waiting_read_.reset();future_deep_=false;
     }
     if(e.kind==AgentEventKind::Cancel||e.kind==AgentEventKind::Close){Cancel();return status;}
     const bool deep=e.stage==AgentStage::PLANNING||e.stage==AgentStage::RESULT_REASONING||e.stage==AgentStage::TOOL_WAIT;
@@ -158,7 +158,7 @@ ChunkEstimate HeteroLoopRuntime::EstimateChunk(const Snapshot & s,const RouterIn
         if(input.stage==AgentStage::TOOL_CALL)
             ctx.forecast.predicted_tool_window_ms=config_.token_exit.predicted_tool_window_ms;
     }
-    ctx.recovery_busy=gate_||read_demand_||blocked_target_||!queued_targets_.empty();
+    ctx.recovery_busy=gate_||waiting_read_||!queued_targets_.empty();
     ctx.full_history_on_gap=config_.token_exit.history_repair!="incremental";
     ctx.resources.secondary_available=!gpu_->circuit_open();
     ctx.secondary_delay_ms=std::max(0.0,next_gpu_ms_-now_);
@@ -478,22 +478,22 @@ BarrierDecision HeteroLoopRuntime::EnsureRead(const ReadContract & requested,dou
     auto decision=kv_->CheckRead(contract,config_.policy,blocked_ms,hard);
     if(config_.telemetry)config_.telemetry->Emit("barrier_check",now_,{{"action",int(decision.action)},{"blocked_ms",blocked_ms}});
     const bool stopped=!device_admission_open_||memory_->urgent()||coordinator_.qos.tier()==QoS::URGENT;
+    const auto mode=coordinator_.barrier.Effective(contract).mode;
     const bool waiting=!stopped&&decision.action==BarrierAction::Blocked&&contract.end&&
-        (contract.low_risk_calibrated||coordinator_.barrier.Effective(contract).mode==ReadMode::STRICT_RECOVERY);
-    if(gate_&&gate_->blocked_read&&(!waiting||(blocked_target_&&
-       (blocked_target_->position+1!=contract.end||blocked_target_->round!=contract.round))))
-        gate_->revoked->store(true);
-    read_demand_=waiting;read_calibrated_=waiting&&contract.low_risk_calibrated&&contract.allow_cross_backend;
-    blocked_target_.reset();
+        (mode==ReadMode::STRICT_RECOVERY?contract.hidden_reference:contract.low_risk_calibrated);
+    const bool same=waiting&&waiting_read_&&waiting_read_->contract.end==contract.end&&
+        waiting_read_->contract.round==contract.round&&waiting_read_->contract.prefix_epoch==contract.prefix_epoch&&
+        waiting_read_->contract.allow_cross_backend==contract.allow_cross_backend&&
+        waiting_read_->contract.low_risk_calibrated==contract.low_risk_calibrated&&
+        coordinator_.barrier.Effective(waiting_read_->contract).mode==mode;
+    if(!same&&gate_&&gate_->blocked_read)gate_->revoked->store(true);
+    if(waiting){
+        const double until=now_+(hard-blocked_ms);
+        waiting_read_=WaitingRead{contract,same?std::min(until,waiting_read_->expires_ms):until};
+        Tick(now_,true);
+    }else waiting_read_.reset();
     if(stopped&&decision.action==BarrierAction::HtpCatchUp)
         return {BarrierAction::Blocked,decision.first_gap,decision.debt};
-    if(read_demand_&&contract.end&&coordinator_.barrier.Effective(contract).mode==ReadMode::STRICT_RECOVERY&&
-       !(read_calibrated_&&config_.policy.allow_calibrated_gpu_strict)){
-        blocked_target_=KvTarget{contract.end-1,contract.round};
-        Tick(now_,true);
-    }else if(read_demand_&&contract.round==kRounds&&config_.policy.timing_policy=="on_demand"){
-        coordinator_.debt.SetDemand(true);coordinator_.debt.RequireStrict();Tick(now_,true);
-    }
     if(decision.action!=BarrierAction::HtpCatchUp)return decision;
     if(contract.end&&!(profile_.layout().segmented()?EnsureOutputs(contract.end,contract.prefix_epoch):
          EnsureTargets({{contract.end-1,contract.round}},contract.prefix_epoch)))
@@ -698,30 +698,41 @@ AdmissionContext HeteroLoopRuntime::ResourceContext(double now,unsigned length) 
 void HeteroLoopRuntime::Tick(double now,bool event) {
     CheckCoordinator();
     if(!std::isfinite(now)||now<now_)throw std::invalid_argument("invalid runtime clock");
-    now_=now;PollCompletion();ReconcileDebt();if(cancelled_||pending_||htp_pending_||!device_admission_open_||coordinator_.qos.tier()==QoS::URGENT||!coordinator_.EpochDue(now,event))return;
-    auto s=kv_->AcquireSnapshot();unsigned frontier=s.exact_prefix[3];
-    if(config_.policy.allow_calibrated_gpu_strict&&read_calibrated_) {
-        frontier=0;
-        while(frontier<s.length) {
-            bool closed=true;for(const auto & slot:s.slots[frontier])closed=closed&&closed_slot(slot);
-            if(!closed)break;
-            ++frontier;
-        }
+    now_=now;
+    if(waiting_read_&&now>=waiting_read_->expires_ms){
+        if(gate_&&gate_->blocked_read)gate_->revoked->store(true);
+        waiting_read_.reset();
     }
+    PollCompletion();ReconcileDebt();
+    if(cancelled_||pending_||htp_pending_||!device_admission_open_||coordinator_.qos.tier()==QoS::URGENT||!coordinator_.EpochDue(now,event))return;
     if(!config_.flags.hetero_repair)return; // No optional background work in B1; Strict still catches up.
     if(memory_->urgent()||config_.flags.profile_only)return;
+    auto s=kv_->AcquireSnapshot();
     std::optional<RecoveryJob> job;
-    if(blocked_target_&&s.exact_prefix[blocked_target_->round-1]>blocked_target_->position){
-        // A strict segmented reader still needs the output block. Reserve
-        // its priority until EnsureOutputs runs at the catch-up boundary.
-        if(s.layout.segmented()&&s.full_output_prefix<=blocked_target_->position)return;
-        blocked_target_.reset();read_demand_=read_calibrated_=false;
+    std::optional<KvTarget> reader;
+    bool calibrated=false;
+    if(waiting_read_){
+        // Recheck the whole contract, including bounded ancestry and coda.
+        const auto & c=waiting_read_->contract;
+        const auto check=coordinator_.barrier.Check(s,c);
+        if(check.action==BarrierAction::Pass||check.action==BarrierAction::Conflict)waiting_read_.reset();
+        else{
+            reader=KvTarget{c.end-1,c.round};
+            calibrated=config_.policy.allow_calibrated_gpu_strict&&c.low_risk_calibrated&&c.allow_cross_backend&&
+                coordinator_.barrier.Effective(c).mode==ReadMode::STRICT_RECOVERY;
+            // Extend only this local planning view. The authoritative native
+            // frontier is never advanced by a calibrated cross-backend slot.
+            if(calibrated)for(unsigned q=0;q<c.round;++q){
+                auto & n=s.exact_prefix[q];
+                while(n<c.end&&closed_slot(s.slots[n][q])&&s.slots[n][q].epoch==c.prefix_epoch)++n;
+            }
+        }
     }
-    const bool explicit_request=!blocked_target_&&!queued_targets_.empty();
-    const unsigned ceiling=read_demand_?max_depth():recovery_depth();
-    if(blocked_target_||explicit_request||((ceiling<max_depth()||s.layout.segmented())&&s.length)){
+    const bool explicit_request=!reader&&!queued_targets_.empty();
+    const unsigned ceiling=recovery_depth();
+    if(reader||explicit_request||((ceiling<max_depth()||s.layout.segmented())&&s.length)){
         const auto plan=KvRecoveryPlanner::Plan(s,explicit_request?queued_targets_:
-            std::vector<KvTarget>{blocked_target_.value_or(KvTarget{s.length-1,ceiling})},
+            std::vector<KvTarget>{reader.value_or(KvTarget{s.length-1,ceiling})},
             config_.policy.span_coalescing?config_.policy.max_span_len:1u);
         if(plan.spans.empty()){
             if(explicit_request)queued_targets_.clear();
@@ -733,20 +744,20 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
         job.emplace();job->prefix_epoch=s.prefix_epoch;job->begin=span.begin;job->end=span.end;
         job->current_depth=span.ready_depth;job->target_depth=span.target_depth;
         if(s.layout.segmented())job->end=job->begin+1;
-    }else job=coordinator_.debt.Next(frontier,now);
+    }else job=coordinator_.debt.Next(s.exact_prefix[max_depth()-1],now);
     if(!job)return;
     const auto stage=coordinator_.agent.stage();
-    const bool deep_read=explicit_request||read_demand_||stage==AgentStage::PLANNING||stage==AgentStage::RESULT_REASONING;
+    const bool deep_read=explicit_request||reader||stage==AgentStage::PLANNING||stage==AgentStage::RESULT_REASONING;
     const bool wait=stage==AgentStage::TOOL_WAIT;
     const bool predicted=wait||stage==AgentStage::TOOL_CALL||future_deep_;
     if(!config_.policy.TimingReady(job->begin,s.length,wait,deep_read,predicted))return;
     auto ctx=ResourceContext(now,s.length);
     ctx.strict=job->policy==ReadMode::STRICT_RECOVERY;
-    ctx.calibrated_strict=job->id&&read_calibrated_;
+    ctx.calibrated_strict=calibrated;
     ctx.tool_wait=coordinator_.agent.stage()==AgentStage::TOOL_WAIT;ctx.htp_busy=!ctx.tool_wait;ctx.deep_demand=ctx.tool_wait||coordinator_.agent.stage()==AgentStage::RESULT_REASONING||coordinator_.agent.stage()==AgentStage::TOOL_CALL;
-    ctx.deep_demand=ctx.deep_demand||future_deep_||read_demand_||explicit_request;
+    ctx.deep_demand=ctx.deep_demand||future_deep_||reader||explicit_request;
     ctx.remaining_window_ms=coordinator_.agent.RemainingWindowMs(now);
-    ctx.need=read_demand_?RecoveryNeed::BlockedRead:
+    ctx.need=reader?RecoveryNeed::BlockedRead:
         coordinator_.agent.tool_deadline_known()?RecoveryNeed::ToolDeadline:RecoveryNeed::Optional;
     // A batch with a missing boundary is replayed in full. Cost each
     // candidate with the same prefix of compatible checkpoints as RepairRequest.
@@ -759,7 +770,7 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
         ++resumable;
     }
     ctx.resumable_tokens=resumable;
-    if(!ctx.probe_known&&ctx.qos==QoS::YELLOW&&!read_demand_&&now<next_optional_ms_)return;
+    if(!ctx.probe_known&&ctx.qos==QoS::YELLOW&&!reader&&now<next_optional_ms_)return;
     if(config_.policy.timing_policy!="demand_aware")ctx.deep_demand=true;
     const auto plan=coordinator_.PlanRecovery(*job,ctx);
     if(config_.telemetry)config_.telemetry->Emit("recovery_admission",now_,{
@@ -777,7 +788,7 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
     const unsigned end=std::min(job->end,job->begin+plan.batch);
     auto dispatched=[&]{if(config_.telemetry)config_.telemetry->Emit("recovery_dispatch",now_,{
         {"begin",int(job->begin)},{"end",int(end)},{"target_depth",int(job->target_depth)},
-        {"source",blocked_target_?"reader":explicit_request?"explicit":job->id?"debt":"stage"},
+        {"source",reader?"reader":explicit_request?"explicit":job->id?"debt":"stage"},
         {"blocked_read",ctx.need==RecoveryNeed::BlockedRead},{"tool_deadline_known",coordinator_.agent.tool_deadline_known()},
         {"resource_qos",int(ctx.qos)},{"resumable_tokens",int(resumable)},
         {"remaining_window_ms",ctx.remaining_window_ms},{"lane",plan.action==Affinity::HTP_REPAIR?"primary":"secondary"}});};
@@ -842,7 +853,7 @@ void HeteroLoopRuntime::Cancel(){
     CheckCoordinator();
     if(gate_)gate_->revoked->store(true);
     cancelled_=true;kv_->Close();session_->Cancel();if(pending_)gpu_->Cancel(SecondaryId(pending_->job));
-    queued_targets_.clear();blocked_target_.reset();
+    queued_targets_.clear();waiting_read_.reset();
     for(const auto & c:checkpoints_)pool_->Release(c.second.lease);
     checkpoints_.clear();
     for(const auto & j:coordinator_.debt.jobs())if(j.state==DebtState::REGISTERED||j.state==DebtState::READY_COALESCED||j.state==DebtState::REUSE_DORMANT)coordinator_.debt.Transition(j.id,DebtState::CANCELLED_REUSED);
@@ -850,8 +861,8 @@ void HeteroLoopRuntime::Cancel(){
 bool HeteroLoopRuntime::ResetBackend(){
     CheckCoordinator();if(pending_)gpu_->Cancel(SecondaryId(pending_->job));PollCompletion(true);
     if(!htp_->Reset().get())return false;
-    latest_features_.reset();features_epoch_=0;queued_targets_.clear();blocked_target_.reset();chunk_={};
-    read_demand_=read_calibrated_=future_deep_=false;
+    latest_features_.reset();features_epoch_=0;queued_targets_.clear();waiting_read_.reset();chunk_={};
+    future_deep_=false;
     coordinator_.debt.InvalidatePrefix(kv_->AcquireSnapshot().prefix_epoch);
     for(const auto & c:checkpoints_)pool_->Release(c.second.lease);
     checkpoints_.clear();

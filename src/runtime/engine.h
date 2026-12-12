@@ -115,7 +115,9 @@ private:
     std::map<unsigned,Checkpoint> checkpoints_;
     std::vector<int32_t> tokens_;
     std::vector<KvTarget> queued_targets_;
-    std::optional<KvTarget> blocked_target_; // reader priority never replaces caller hints
+    // Only this read can authorize urgent recovery. Caller hints survive it.
+    struct WaitingRead {ReadContract contract;double expires_ms;};
+    std::optional<WaitingRead> waiting_read_;
     std::optional<Pending> pending_;
     std::optional<HtpPending> htp_pending_;
     // Exactly one speculative batch can be in flight across both lanes.
@@ -131,7 +133,7 @@ private:
     uint64_t features_epoch_=0;
     std::string session_id_="default";
     bool device_admission_open_=true;
-    bool cancelled_=false,last_idle_=false,read_demand_=false,read_calibrated_=false,future_deep_=false;
+    bool cancelled_=false,last_idle_=false,future_deep_=false;
     double now_=0,next_gpu_ms_=0,next_optional_ms_=0,rho_htp_=1;
     uint64_t next_job_=1000;
 };

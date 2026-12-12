@@ -1,5 +1,6 @@
 #include "scheduler/barrier.h"
 #include <algorithm>
+#include <cmath>
 
 namespace heteroloop {
 ReadContract DemandDrivenCausalBarrier::Effective(ReadContract c) const {
@@ -17,6 +18,8 @@ ReadContract DemandDrivenCausalBarrier::Effective(ReadContract c) const {
     return c;
 }
 BarrierDecision DemandDrivenCausalBarrier::Check(const Snapshot & s,const ReadContract & requested,double wait,double hard) const {
+    if(!std::isfinite(wait)||!std::isfinite(hard)||wait<0||hard<0)
+        throw std::invalid_argument("invalid barrier timing");
     const auto c=Effective(requested);
     if(!c.round||c.round>4||c.end>s.length||s.prefix_epoch!=c.prefix_epoch||s.commit_seq<c.min_commit_seq)return {BarrierAction::Conflict,0,0};
     if(s.layout.segmented()){
@@ -28,7 +31,8 @@ BarrierDecision DemandDrivenCausalBarrier::Check(const Snapshot & s,const ReadCo
             wait>=policy_.strict_escalation_ms?BarrierAction::HtpCatchUp:BarrierAction::Blocked;
         return {action,s.full_output_prefix,c.end-s.full_output_prefix};
     }
-    if(c.mode!=ReadMode::STRICT_RECOVERY&&!c.low_risk_calibrated)return {BarrierAction::Blocked,0,0};
+    if(c.mode!=ReadMode::STRICT_RECOVERY&&!c.low_risk_calibrated)
+        return {wait>=hard?BarrierAction::StrictTimeout:BarrierAction::Blocked,0,0};
     unsigned first=c.end,debt=0;bool ok=c.hidden_reference||c.mode!=ReadMode::STRICT_RECOVERY;
     const unsigned window=c.slack,old_end=c.end>window?c.end-window:0;
     for(unsigned p=0;p<c.end;++p)for(unsigned q=1;q<=c.round;++q) {

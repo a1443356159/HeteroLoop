@@ -27,6 +27,8 @@ void signals(){
     p.signals="gate_and_logits";f.exit_gate_prob=NAN;CHECK(EvaluateTokenExit(p,f,0,1).reason=="missing_gate");
     p.signals="logits";p.max_hidden_delta=0.2;f.hidden_delta=0.3;CHECK(!EvaluateTokenExit(p,f,0,1).exit);f.hidden_delta=0.1;CHECK(EvaluateTokenExit(p,f,0,1).exit);
     p.max_far_attention=0.5;f.far_attention_mass=NAN;CHECK(!EvaluateTokenExit(p,f,0,1).exit);
+    f.far_attention_mass=-0.01;CHECK(!EvaluateTokenExit(p,f,0,1).exit);
+    f.far_attention_mass=0;f.hidden_delta=-0.01;CHECK(!EvaluateTokenExit(p,f,0,1).exit);
     CHECK(EvaluateTokenExit(p,f,0,4).exit);p.min_depth=0;Throws([&]{p.Validate();});
     const auto loaded=TokenExitPolicy::Load(std::string(HL_SOURCE_DIR)+"/experiments/token_exit/experimental_logits.json");CHECK(loaded.enabled&&loaded.min_depth==2&&!loaded.ToJson().at("quality_calibrated").boolean());
 }
@@ -211,6 +213,27 @@ void stage_recovery(){
     CHECK(agent.SubmitAgentEvent(issued)==EventDisposition::Duplicate);
     ++issued.predicted_window_us;CHECK(agent.SubmitAgentEvent(issued)==EventDisposition::Stale);
     CHECK(agent.SubmitAgentEvent(returned)==EventDisposition::Accepted&&agent.early_tool_return()&&agent.RemainingWindowMs(103)==0);
+}
+void bounded_priority(){
+    auto c=chunk_config();
+    HeteroLoopRuntime rt(profile(),backend(false,std::make_shared<MockProbe>()),backend(true,std::make_shared<MockProbe>()),c);
+    CHECK(rt.SubmitAgentEvent({"r","",1,1,0,AgentStage::TOOL_CALL,AgentEventKind::StartRequest})==EventDisposition::Accepted);
+    for(int t:{10,11,12})CHECK(rt.AdvanceStep(t,{}).result.request.r_end==2);
+    ResourceSample s;s.now_ms=1;s.scroll_p95_ms=50;rt.ObserveResources(s);
+    CHECK(rt.qos()==QoS::RED&&rt.QueueTargets({{2,4}},1));
+    ReadContract read;read.end=2;read.round=3;read.mode=ReadMode::BOUNDED_APPROX;
+    read.low_risk_calibrated=true;read.slack=0;
+    Throws([&]{rt.EnsureRead(read,NAN);});Throws([&]{rt.EnsureRead(read,0,-1);});
+    CHECK(rt.EnsureRead(read,0,5).action==BarrierAction::Blocked);
+    CHECK(rt.FinishMeasurements().background_primary==1);
+    CHECK(rt.snapshot().exact_prefix[2]==1&&rt.snapshot().exact_prefix[3]==0);
+    // No second poll from the application. The expired reader cannot grant
+    // RED priority to its remaining work or to the unrelated R4 hint.
+    rt.Tick(6,true);CHECK(rt.FinishMeasurements().background_primary==1);
+    CHECK(rt.EnsureRead(read,5,5).action==BarrierAction::StrictTimeout);
+    CHECK(rt.EnsureRead(read,c.policy.bounded_escalation_ms).action==BarrierAction::Pass);
+    CHECK(rt.snapshot().exact_prefix[2]==2&&rt.snapshot().exact_prefix[3]==0);
+    rt.Tick(7,true);CHECK(rt.FinishMeasurements().background_primary==1);
 }
 void reader_priority(){
     auto c=chunk_config();c.policy.affinity_mode="gpu_only";
@@ -421,6 +444,7 @@ int main(int argc,char ** argv){try{if(argc!=2)throw std::invalid_argument("test
     else if(s=="cancellation")cancellation();else if(s=="contracts")contracts();else if(s=="mixed_rebuild")mixed_rebuild();else if(s=="runtime"){runtime();result_residency();}
     else if(s=="demand_resume")demand_resume();else if(s=="sparse_targets")sparse_targets();else if(s=="async_targets")async_targets();else if(s=="lost_boundary")lost_boundary();
     else if(s=="suspended_conflict")suspended_conflict();else if(s=="round_ancestry")round_ancestry();
+    else if(s=="bounded_priority")bounded_priority();
     else if(s=="guarded_chunks")guarded_chunks();else if(s=="stage_recovery")stage_recovery();
     else if(s=="reader_priority")reader_priority();
     else if(s=="tool_handler")tool_handler();

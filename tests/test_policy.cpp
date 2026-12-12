@@ -31,6 +31,9 @@ void router_policy(){
         for(unsigned i=0;i<=32;++i)if(r.Decide(safe(i)).target_out_depth<4&&first==99)first=i;
         CHECK(first==((c.hysteresis_calm_window-1+chunk-1)/chunk)*chunk);
     }
+    auto invalid=safe();invalid.features.exit_gate_prob=1.1;CHECK(depth(fast(),invalid)==4);
+    invalid=safe();invalid.features.logits_entropy=-0.01;CHECK(depth(fast(),invalid)==4);
+    invalid=safe();invalid.features.far_attention_mass=-0.01;CHECK(depth(fast(),invalid)==4);
     p=fast();p.hysteresis_calm_window=4;DebtAwareChunkRouter calm(p);for(unsigned i=0;i<3;++i)CHECK(calm.Decide(safe(i)).target_out_depth==4);CHECK(calm.Decide(safe(3)).target_out_depth==2);
     for(const auto & field:{"guard_min_margin","guard_max_entropy","guard_min_exit_prob","guard_max_far_attn"}){
         auto c=fast();auto in=safe();in.features.far_attention_mass=0.2;

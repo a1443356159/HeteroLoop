@@ -78,8 +78,8 @@ TokenExitDecision CheckTokenConfidence(const TokenExitPolicy & p,const Features 
         if(f.exit_gate_prob<0||f.exit_gate_prob>1)return {false,"invalid_gate"};
         if(f.exit_gate_prob<p.min_exit_prob)return {false,"gate_low"};
     }
-    if(p.max_hidden_delta&&(!std::isfinite(f.hidden_delta)||f.hidden_delta>*p.max_hidden_delta))return {false,"hidden_unstable_or_missing"};
-    if(p.max_far_attention&&(!std::isfinite(f.far_attention_mass)||f.far_attention_mass>*p.max_far_attention))return {false,"far_attention_high_or_missing"};
+    if(p.max_hidden_delta&&(!std::isfinite(f.hidden_delta)||f.hidden_delta<0||f.hidden_delta>*p.max_hidden_delta))return {false,"hidden_unstable_or_missing"};
+    if(p.max_far_attention&&(!std::isfinite(f.far_attention_mass)||f.far_attention_mass<0||f.far_attention_mass>*p.max_far_attention))return {false,"far_attention_high_or_missing"};
     return {true,"confidence_thresholds"};
 }
 }
