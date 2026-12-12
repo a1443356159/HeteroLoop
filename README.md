@@ -36,6 +36,8 @@ The [resource scheduling review](docs/RESOURCE_SCHEDULER_REVIEW.md) covers frame
 
 ## CUDA accuracy experiments
 
+[Selective lookahead without recursive recovery](docs/CUDA_SELECTED_KV.md) is the CUDA path for dynamic early exit with mixed history. Use `experiments/consumer/selected_r3.json` or `selected_r4.json` to carry scored, possibly noncontiguous H2 rows alongside decode. A deep read accepts a valid same-position fallback without triggering a prefix repair. The `selective` Agent suite and `selective-dedicated` fixed-history suite include a zero-repair control and the earlier Strict policy. `selective-quality` also exercises conservative admission with unknown foreground load.
+
 [Consumer scheduling and recovery budgets](docs/KV_CONSUMER_RUNTIME.md) connects Agent turns, guarded chunks and resource admission through one optional policy. Use `--suite consumer` for the RTX 4090 functional checks or pass `--consumer-config` to a custom live run.
 
 [Predictive KV recovery](docs/KV_LOOKAHEAD.md) uses R2 projections to decide when to fill a history slot alongside CUDA decode. The opt-in `--suite lookahead` checks non-adjacent repairs and adaptive token continuation. Edge dispatch requires a reference-capable secondary backend.
