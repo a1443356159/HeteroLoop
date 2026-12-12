@@ -467,7 +467,10 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input,const 
     auto admitted=[this]{return !cancelled_&&device_admission_open_&&!memory_->urgent()&&coordinator_.qos.tier()!=QoS::URGENT;};
     InferenceSession::R2Launch launch;
     const bool predicted=input.stage==AgentStage::TOOL_CALL||input.future_demand_probability>=config_.policy.future_demand_threshold;
-    if(config_.consumer&&config_.consumer->lookahead&&config_.flags.hetero_repair&&
+    const bool can_preview=config_.consumer&&config_.consumer->lookahead&&(s.reference_domain==ReferenceDomain::CUDA?
+        kv_->HasNativeStorage()&&config_.policy.affinity_mode!="gpu_only":
+        gpu_->produces_reference()&&config_.policy.affinity_mode!="htp_only");
+    if(can_preview&&config_.flags.hetero_repair&&
        (!demand||automatic)&&!force_full&&input.stage!=AgentStage::PLANNING&&input.stage!=AgentStage::RESULT_REASONING&&
        recovery_depth()==4&&decision.target_out_depth==2&&mode==ReadMode::STRICT_RECOVERY&&
        input.qos<QoS::RED&&remaining_.rounds>=2&&remaining_.service_ms>0&&config_.policy.timing_policy!="on_demand"&&

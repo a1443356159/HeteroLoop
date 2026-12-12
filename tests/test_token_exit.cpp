@@ -585,6 +585,34 @@ void lookahead(){
     k[0]=std::numeric_limits<float>::quiet_NaN();predictor.Observe(a,1,1,2,q,k);
     CHECK(!predictor.Predict(a,s));
 }
+void lookahead_edge(){
+    for(int option=0;option<4;++option){
+        auto cfg=causal_config();cfg.consumer=consumer_policy("lookahead");
+        cfg.policy.timing_policy="demand_aware";cfg.policy.affinity_mode="gpu_only";
+        cfg.policy.max_gpu_batch=1;
+        if(option==2)cfg.consumer->budget.rounds=1;
+        auto hp=std::make_shared<MockProbe>(),gp=std::make_shared<MockProbe>();
+        hp->transform_result=[&](const GraphRequest & r,StagedResult & x){
+            if(!r.preview_r3||option==3)return;
+            x.preview_q.assign(256,0);x.preview_k.assign(256,0);
+            x.preview_q[63]=x.preview_q[191]=10;
+            if(r.begin==1)x.preview_k=x.preview_q;
+        };
+        HeteroLoopRuntime rt(profile(),std::make_unique<MockHTPBackend>(profile(),hp),
+            std::make_unique<MockBackend>(profile(),true,gp,4,ReferenceDomain::HEXAGON,option!=1),cfg);
+        CHECK(rt.SubmitAgentEvent({"read","",1,1,0,AgentStage::TOOL_CALL,AgentEventKind::StartRequest})==EventDisposition::Accepted);
+        for(int i=0;i<2;++i){
+            auto step=rt.AdvanceStep(i,{});
+            CHECK(step.status==StepStatus::Produced&&step.result.request.r_end==2);
+            CHECK(step.result.request.preview_r3==(option==0||option==3));
+        }
+        const auto w=rt.FinishMeasurements();
+        CHECK(!w.background_primary&&w.background_secondary==(option==0?2u:0u));
+        CHECK(w.background_secondary==w.optional_reserved&&rt.snapshot().exact_prefix[3]==(option==0?1u:0u));
+        ReadContract r;r.end=2;
+        CHECK(rt.EnsureRead(r,120).action==BarrierAction::Pass&&rt.snapshot().exact_prefix[3]==2);
+    }
+}
 void consumer_auto(){
     for(unsigned test=0;test<6;++test){
         RuntimeConfig c;c.capacity=16;c.hidden_pool_bytes=16*8192;c.policy.timing_policy="on_demand";
@@ -754,6 +782,7 @@ int main(int argc,char ** argv){try{if(argc!=2)throw std::invalid_argument("test
     else if(s=="consumer_limits")consumer_limits();else if(s=="consumer_router")consumer_router();
     else if(s=="consumer_config")consumer_config();
     else if(s=="lookahead")lookahead();
+    else if(s=="lookahead_edge")lookahead_edge();
     else if(s=="bounded_priority")bounded_priority();
     else if(s=="guarded_chunks")guarded_chunks();else if(s=="stage_recovery")stage_recovery();
     else if(s=="reader_priority")reader_priority();

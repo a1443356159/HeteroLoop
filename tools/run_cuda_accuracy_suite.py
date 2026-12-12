@@ -325,11 +325,11 @@ def main():
         ('generate-token-confidence','generate',['--experiment','custom','--config','configs/token_adaptive.json','--token-exit-config','experiments/token_exit/experimental_logits.json','--max-new-tokens','8'])]
     if args.suite=='lookahead':
         controls={}
-        common=['--experiment','custom','--consumer-config','experiments/consumer/lookahead.json',
+        lookahead_args=['--experiment','custom','--consumer-config','experiments/consumer/lookahead.json',
                 '--affinity-mode','bidirectional','--dataset-file','prompts/kv_invalidation.jsonl','--max-examples','1']
         fixed=['--config','configs/cuda_accuracy_r2_async.json','--accuracy-kind','repaired_prefix','--tool-window-ms','0']
         guard=['--config','configs/token_adaptive.json','--token-exit-config','experiments/token_exit/experimental_logits.json']
-        cases=[('lookahead-'+key+'-'+timing,'accuracy',common+extra+['--timing-policy',timing])
+        cases=[('lookahead-'+key+'-'+timing,'accuracy',lookahead_args+extra+['--timing-policy',timing])
                for key,extra in [('fixed',fixed),('guard',guard)] for timing in ('on_demand','demand_aware')]
     if args.suite=='consumer':
         def consumer(key):
