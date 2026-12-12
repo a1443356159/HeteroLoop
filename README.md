@@ -42,6 +42,8 @@ See [CUDA build, E1 recovery and dataset accuracy instructions](docs/CUDA_ACCURA
 
 The opt-in [joint chunk policy](experiments/token_exit/joint_chunk.json) prices a native KV closure and the part of a predicted tool wait that the resource scheduler can use. It sets the first round to check. Each token still has to pass its own confidence guard. [Decision flow and logging](docs/JOINT_CHUNK_ROUTING.md) describes the shared Android and CUDA path and the limits of the cost estimates.
 
+The [segmented recurrence path](docs/SEGMENTED_RECURRENCE.md) supports separate Prelude, Core and Coda states, latent stopping, and per-loop or last-loop KV. Deterministic operator tests use Dory geometry. The device CLI still requires the Ouro llama.cpp bridge.
+
 ## Replay
 
 ```powershell

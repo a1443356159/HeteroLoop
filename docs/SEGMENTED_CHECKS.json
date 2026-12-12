@@ -1,0 +1,51 @@
+{
+  "source_commit": "9773b97975dd290e8ed0caa023c7d4de0a247421",
+  "source_archive_sha256": "d119dec3b14a21ee9b5fb4550ea479d1a942be6f98c31c891b9f075a36d28e0d",
+  "scope": "Remote builds and deterministic operator regressions. No Dory weights, device inference, accuracy testing or timing calibration.",
+  "cuda": {
+    "host": "flint-1058",
+    "preset": "cuda-accuracy",
+    "status": "pass",
+    "binary_sha256": "a3412671d6c1d76bfdf34fd539c85f48e1f7822ae417da5b5be5cc7d6287a2c7",
+    "regression_summary": [
+      "100% tests passed, 0 tests failed out of 127",
+      "Total Test time (real) =  17.47 sec"
+    ],
+    "selected_cases": [
+      " 28/127 Test  #11: modules_guard ....................   Passed    0.07 sec",
+      " 30/127 Test  #12: modules_generation ...............   Passed    0.06 sec",
+      " 31/127 Test   #2: modules_planes ...................   Passed    0.06 sec",
+      " 32/127 Test   #8: modules_transactions .............   Passed    0.06 sec",
+      " 35/127 Test   #6: modules_last_loop ................   Passed    0.07 sec",
+      " 36/127 Test   #4: modules_continuation .............   Passed    0.06 sec",
+      " 46/127 Test  #10: modules_secondary ................   Passed    0.06 sec",
+      " 48/127 Test   #9: modules_primary ..................   Passed    0.06 sec",
+      " 67/127 Test   #7: modules_checkpoint ...............   Passed    0.06 sec",
+      " 71/127 Test   #1: modules_layout ...................   Passed    0.06 sec",
+      "107/127 Test   #5: modules_per_loop .................   Passed    0.06 sec",
+      "120/127 Test   #3: modules_latent ...................   Passed    0.07 sec"
+    ],
+    "repeat_until_fail_passes": {
+      "modules_primary": 20,
+      "modules_secondary": 20,
+      "modules_generation": 20,
+      "modules_transactions": 20
+    }
+  },
+  "android": {
+    "host": "flint-1063",
+    "toolchain": "cmake/android_sm8850.cmake",
+    "status": "pass",
+    "targets": [
+      "heteroloop",
+      "heteroloop_replay",
+      "heteroloop_android_cli",
+      "htp-v81"
+    ],
+    "package_files_sha256": {
+      "heteroloop_android_cli": "975b17fcd37c6e4569ec53319d38a9e12e89bf41ab47a3132fe17a96fb0a59b1",
+      "heteroloop_replay": "600698e47c4f7386d8e14d768da2176dac4c24a25317e3e7bcbed8724b42ef02",
+      "lib/libggml-htp-v81.so": "db38e12c3924626c374361bd838f4be4526fb0d4b46284f9842143afecb0e8d8"
+    }
+  }
+}
