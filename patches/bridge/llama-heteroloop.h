@@ -22,6 +22,9 @@ struct llama_hl_request {
     bool graph_cache_enabled=true;
     bool prefill=false;
     bool native_prefill=false,device_append=false;
+    // One graph, two independent rows per physical layer. Row 0 at begin
+    // runs R1/2 from token input, row 1 at begin-1 runs R3/4 from hidden.
+    bool pair_previous_r2=false;
     // Optional CUDA host staging, [round][layer][K,V][batch][2048].
     // Caller owns storage through the synchronization below.
     uint16_t * transfer=nullptr;

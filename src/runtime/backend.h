@@ -20,12 +20,15 @@ public:
         admission_=std::move(admission);admission_backend_=std::move(backend);
     }
 protected:
-    StagedResult ExecuteAdmitted(const GraphRequest &,const std::function<bool()> & cancelled);
+    StagedResult ExecuteAdmitted(const GraphRequest &,const std::function<bool()> & cancelled,StagedResult * previous=nullptr);
     virtual void BindOwner(std::thread::id id) = 0;
     // Synchronous device boundary: all submitted work must be drained before
     // returning or unwinding, including failure paths. Visibility is a separate
     // publication condition; cancellation never implies mid-kernel preemption.
     virtual StagedResult Execute(const GraphRequest &) = 0;
+    virtual StagedResult ExecuteWithPrevious(const GraphRequest &,StagedResult &){
+        throw std::logic_error("paired CUDA execution unsupported");
+    }
     // Called on the reference worker, immediately before admission. The
     // backend must also verify every stamp at the actual import boundary.
     virtual std::vector<uint8_t> ResidentRows(const GraphRequest &){return {};}

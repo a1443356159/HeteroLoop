@@ -11,6 +11,7 @@ struct LlamaCppHooks {
     std::function<void()> release_workspace,shutdown;
     std::function<std::vector<uint8_t>(const GraphRequest &)> resident;
     std::function<NativeKvExport()> native_storage;
+    std::function<StagedResult(const GraphRequest &,StagedResult &)> paired;
 };
 class LlamaCppAdapter final : public ExecutionBackend {
 public:
@@ -18,6 +19,7 @@ public:
 protected:
     void BindOwner(std::thread::id) override;
     StagedResult Execute(const GraphRequest &) override;
+    StagedResult ExecuteWithPrevious(const GraphRequest &,StagedResult &) override;
     NativeKvExport NativeStorage() override {
         AssertOwner();return !gpu_&&hooks_.native_storage?hooks_.native_storage():NativeKvExport{};
     }

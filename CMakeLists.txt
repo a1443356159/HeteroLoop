@@ -19,7 +19,7 @@ add_library(heteroloop STATIC
   src/runtime/backend.cpp src/runtime/device_admission.cpp src/runtime/recurrent_adapter.cpp
   src/runtime/kv_planes.cpp src/runtime/kv_manager.cpp src/runtime/kv_modules.cpp src/runtime/checkpoint_pool.cpp
   src/runtime/memory_ledger.cpp src/runtime/transport.cpp
-  src/runtime/htp_owner.cpp src/runtime/adreno_worker.cpp
+  src/runtime/htp_owner.cpp src/runtime/adreno_worker.cpp src/runtime/r2_pipeline.cpp
   src/backends/mock/mock_backend.cpp src/backends/llama_cpp/adapter.cpp
   src/scheduler/router.cpp src/scheduler/debt.cpp src/scheduler/barrier.cpp src/scheduler/kv_recovery_planner.cpp
   src/scheduler/qos.cpp src/scheduler/coordinator.cpp src/scheduler/chunk_cost.cpp
@@ -75,7 +75,7 @@ if(HETEROLOOP_LLAMA)
     target_link_libraries(heteroloop PUBLIC ggml-cuda)
     target_compile_definitions(heteroloop PRIVATE HETEROLOOP_CUDA_BACKEND=1)
     # Same source and runtime as the Android CLI; only platform wiring differs.
-    add_executable(heteroloop_cuda_cli tools/heteroloop_android_cli.cpp src/experiments/cuda_throughput.cpp)
+    add_executable(heteroloop_cuda_cli tools/heteroloop_android_cli.cpp src/experiments/cuda_throughput.cpp src/experiments/cuda_loop_suite.cpp)
     target_compile_definitions(heteroloop_cuda_cli PRIVATE HETEROLOOP_CUDA_CLI=1)
     target_link_libraries(heteroloop_cuda_cli PRIVATE heteroloop)
     if(NOT MSVC)

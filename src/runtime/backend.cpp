@@ -3,7 +3,7 @@
 #include <chrono>
 
 namespace heteroloop {
-StagedResult ExecutionBackend::ExecuteAdmitted(const GraphRequest & r,const std::function<bool()> & cancelled) {
+StagedResult ExecutionBackend::ExecuteAdmitted(const GraphRequest & r,const std::function<bool()> & cancelled,StagedResult * previous) {
     DeviceAdmissionResult admission;
     if(admission_){
         admission=admission_->Acquire(r,admission_backend_,cancelled);
@@ -11,7 +11,7 @@ StagedResult ExecutionBackend::ExecuteAdmitted(const GraphRequest & r,const std:
     }
     if(cancelled&&cancelled()){StagedResult x;x.request=r;x.status=BackendStatus::CANCELLED;return x;}
     const auto start=std::chrono::steady_clock::now();
-    auto x=Execute(r);
+    auto x=previous?ExecuteWithPrevious(r,*previous):Execute(r);
     x.backend_wall_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
     x.admission_wait_ms=admission.wait_ms;x.admission_probe_ms=admission.probe_ms;return x;
 }

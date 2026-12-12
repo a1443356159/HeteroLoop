@@ -85,7 +85,7 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
             c.prefill_batch=unsigned(n);batch_option=true;
         }
         else if(a=="--throughput-path"&&target==CliTarget::Cuda){
-            if(v!="native"&&v!="runtime"&&v!="staged"&&v!="joint"&&v!="continuous"&&v!="serial")throw std::invalid_argument("invalid throughput path");
+            if(v!="native"&&v!="runtime"&&v!="staged"&&v!="joint"&&v!="continuous"&&v!="serial"&&v!="loop-suite")throw std::invalid_argument("invalid throughput path");
             c.throughput_path=v;
         }
         else if(a=="--dataset-file"&&target!=CliTarget::Replay)c.dataset_file=v;
@@ -166,7 +166,12 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
         if(c.mode==DeviceMode::Throughput){
             if(target!=CliTarget::Cuda||c.throughput_path.empty()||c.capacity!=512||!batch_option)
                 throw std::invalid_argument("CUDA throughput requires explicit path, capacity 512 and prefill-batch");
-            if(c.throughput_path=="joint"){
+            if(c.throughput_path=="loop-suite"){
+                const auto p=c.Effective(c.ablation);
+                if(c.experiment!="custom"||p.adaptive_depth||p.htp_full||p.fixed_output_depth!=2||
+                   p.timing_policy!="on_demand"||!c.token_exit_file.empty()||c.prefill_batch!=128)
+                    throw std::invalid_argument("loop-suite requires custom fixed R2, on_demand, prefill-batch 128");
+            }else if(c.throughput_path=="joint"){
                 if(c.token_exit_file.empty())throw std::invalid_argument("joint requires a token policy");
             }else if(!c.Effective(c.ablation).htp_full||!c.token_exit_file.empty())throw std::invalid_argument("throughput control requires B0");
         }else if(!c.throughput_path.empty())throw std::invalid_argument("throughput-path requires throughput");
@@ -199,7 +204,7 @@ std::string CliHelp(CliTarget t) {
     o<<" [--experiment ablation|custom] [--profile FILE] [--config FILE] [--ablation B0..B5] [--output JSONL] [--tool-window-ms N] [--warmup-tokens 2] [--measure-tokens 8] [--baseline-order reference_first|runtime_first]\nPrecedence: defaults < B arm < JSON files < CLI; B-arm feature flags and deployment safety bounds cannot be overridden. B0 requires R4; matrix fixes B1..B5 at R2. Custom mode has no B label.\n";
     if(t!=CliTarget::Replay)o<<"  accuracy: --dataset-file JSONL [--max-examples 128] [--accuracy-kind completion|repaired_prefix|progressive_prefix]\n  token adaptive execution: --experiment custom --token-exit-config FILE (optional guarded chunks)\n  generate: --tool-result-file FILE [--tool-call-tokens N]\n  e1_equiv: --e1-recovery-lane primary|secondary\n";
     if(t!=CliTarget::Replay)o<<"  --mode agent --prompt-file TURNS.json [--prefix-reuse 1|0] [--tool-cache 1|0] [--max-new-tokens N per action] [--prefill-batch N]\n";
-    if(t==CliTarget::Cuda)o<<"  --mode throughput --throughput-path native|runtime|staged|joint|serial|continuous --capacity 512 --prefill-batch N\n";
+    if(t==CliTarget::Cuda)o<<"  --mode throughput --throughput-path native|runtime|staged|joint|serial|continuous|loop-suite --capacity 512 --prefill-batch N\n";
     if(t==CliTarget::Android)o<<"  --htp-baseline FILE (uncontended graph references matched to demo_build.json)\n";
     if(t==CliTarget::Cuda)o<<"  CUDA: --cuda-device 0 --cuda-vram-floor-mib 512 (both lanes use this physical GPU)\n"
         <<"  Isolated CUDA probe: --mode accuracy --accuracy-kind kv_invalidation --experiment custom --fixed-output-depth 1|2|3\n";

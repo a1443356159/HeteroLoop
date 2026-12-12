@@ -22,7 +22,7 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
             return live?live->native_storage(first,end):NativeKvSpan{};
         };
     };
-    h.run=[binding](const GraphRequest & r){
+    auto run=[binding](const GraphRequest & r,StagedResult * previous){
         // An import/graph/writeback failure can occur after queuing device work.
         // Drain it before the worker releases its snapshot and checkpoint leases.
         DrainOnFailure drain{binding->backend};
@@ -37,7 +37,10 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
             return policy.transport_policy=="asymmetric"; // legacy import_snapshot owns the default transport
         };
         if(binding->gpu_worker&&!transfer(TransferDirection::HTP_TO_GPU_PREFIX_MIRROR,size_t(r.read_set.size())*24*4096*2)){x.status=BackendStatus::UNAVAILABLE;return x;}
-        if(!binding->model||!binding->backend||!binding->import_snapshot||!binding->import_snapshot(r)){x.status=BackendStatus::INVALID;return x;}
+        if(!binding->model||!binding->backend||!binding->import_snapshot||
+           (previous&&(!binding->remember_paired||!binding->import_snapshot(previous->request)))||
+           !binding->import_snapshot(r)){x.status=BackendStatus::INVALID;return x;}
+        if(previous)binding->remember_paired(previous->request);
         llama_hl_request q;q.begin=r.begin;q.batch=r.end-r.begin;q.r_begin=r.r_begin;q.r_end=r.r_end;
         q.prefill=r.prefill;
         q.device_append=r.device_append;
@@ -49,9 +52,10 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         q.graph_cache_enabled=r.graph_cache_enabled&&binding->graph_cache_enabled;
         q.workspace_limit_bytes=binding->workspace_limit_bytes;
         q.tokens=r.tokens;q.hidden=r.hidden;
+        if(previous){q.pair_previous_r2=true;q.hidden=previous->request.hidden;}
         std::shared_ptr<uint16_t> storage;
         if(binding->transfer_storage&&!q.device_append){
-            const auto words=size_t(q.batch)*(q.r_end-q.r_begin)*24*4096;
+            const auto words=size_t(q.batch)*(previous?4:q.r_end-q.r_begin)*24*4096;
             storage=binding->transfer_storage(words);
             if(storage){q.transfer=storage.get();q.transfer_words=words;}
         }
@@ -71,15 +75,21 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
             std::isfinite(y.exit_gate_prob)&&std::isfinite(y.far_attention_mass);
         x.features={r.begin,r.export_features?(r.current_round_features?r.r_end:1u):0u,y.entropy,y.margin,y.exit_gate_prob,y.far_attention_mass,complete,false,false,y.hidden_delta,
             r.export_features&&r.current_round_features&&std::isfinite(y.entropy)&&std::isfinite(y.margin)};
-        for(auto & s:y.slices)x.slices.push_back({s.position,s.round,std::move(s.data)});
+        for(auto & s:y.slices){
+            auto & dst=previous&&s.round>2?*previous:x;
+            dst.slices.push_back({s.position,s.round,std::move(s.data)});
+        }
         if(binding->gpu_worker&&!transfer(TransferDirection::GPU_TO_HTP_WRITEBACK,size_t(r.end-r.begin)*(r.r_end-r.r_begin)*24*4096*2)){x.status=BackendStatus::SYNC_FAIL;return x;}
         drain.visible=AsymmetricTransport::PublishVisible(x,[&]{
             ggml_backend_synchronize(binding->backend);
             return !binding->producer_fence||binding->producer_fence();
         });
         x.device_published=q.device_append&&drain.visible;
+        if(previous){previous->staging_visible=x.staging_visible;previous->status=x.status;}
         return x;
     };
+    h.run=[run](const GraphRequest & r){return run(r,nullptr);};
+    h.paired=[run](const GraphRequest & r,StagedResult & old){return run(r,&old);};
     h.reset=[binding](uint64_t g){if(binding->backend)llama_hl_clear_cache(binding->backend);return binding->reset&&binding->reset(g);};
     h.release_workspace=[binding]{if(binding->backend)llama_hl_clear_cache(binding->backend);if(binding->release_workspace)binding->release_workspace();};
     h.shutdown=[binding]{llama_hl_unbind_owner(binding->backend);if(binding->shutdown)binding->shutdown();};return h;

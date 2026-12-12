@@ -20,11 +20,31 @@ HtpOwner::~HtpOwner() {
     process_owner_active.store(false,std::memory_order_release);
 }
 std::future<StagedResult> HtpOwner::Submit(GraphRequest r,std::shared_ptr<const std::atomic_bool> revoked) {
+    return Enqueue(std::move(r),std::move(revoked),{});
+}
+std::pair<StagedResult,StagedResult> HtpOwner::RunPairedR2(GraphRequest a,GraphRequest b){
+    validate_graph(a);validate_graph(b);
+    const auto & s=a.snapshot;
+    if(reference_domain()!=ReferenceDomain::CUDA||s.layout.segmented()||s.owner!=b.snapshot.owner||
+       !s.owner||s.prefix_epoch!=b.snapshot.prefix_epoch||s.commit_seq!=b.snapshot.commit_seq||
+       !a.kv_transaction||!b.kv_transaction||a.id==b.id||a.begin!=s.length||!a.begin||
+       a.end!=a.begin+1||a.r_begin||a.r_end!=2||a.fixed_token_replay||a.export_features||
+       b.begin+1!=a.begin||b.end!=a.begin||!b.recovery||b.r_begin!=2||b.r_end!=4||
+       b.hidden.size()!=s.layout.hidden||s.exact_prefix[1]!=a.begin||s.exact_prefix[3]!=b.begin||
+       s.exact_prefix[2]!=b.begin||!store_.HasNativeStorage())
+        throw std::invalid_argument("expected adjacent CUDA R1/2 + R3/4 frontiers");
+    auto old=std::make_shared<StagedResult>();old->request=std::move(b);
+    old->status=BackendStatus::CANCELLED;
+    auto current=Enqueue(std::move(a),{},old).get();
+    return {std::move(current),std::move(*old)};
+}
+std::future<StagedResult> HtpOwner::Enqueue(GraphRequest r,std::shared_ptr<const std::atomic_bool> revoked,
+                                            std::shared_ptr<StagedResult> previous) {
     const auto queued=std::chrono::steady_clock::now();
     auto p=std::make_shared<std::promise<StagedResult>>(); auto f=p->get_future();
     std::lock_guard<std::mutex> lock(mutex_);
     if(stopping_ || commands_.size()>=capacity_) { StagedResult x; x.request=r; x.status=BackendStatus::BACKPRESSURE; p->set_value(x); return f; }
-    commands_.push_back({[this,p,r=std::move(r),queued,revoked=std::move(revoked)]() mutable {
+    commands_.push_back({[this,p,r=std::move(r),queued,revoked=std::move(revoked),previous=std::move(previous)]() mutable {
         const auto queue_wait=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-queued).count();
         StagedResult x; x.request=r;
         {
@@ -34,6 +54,13 @@ std::future<StagedResult> HtpOwner::Submit(GraphRequest r,std::shared_ptr<const 
         if(r.device_generation!=generation()) { x.status=BackendStatus::STALE_GENERATION; p->set_value(x); return; }
         if(store_.IsCancelled(r)) { x.status=BackendStatus::CANCELLED; p->set_value(x); return; }
         try {
+            if(previous){
+                auto & old=previous->request;
+                if(old.device_generation!=generation()||store_.IsCancelled(old)||!store_.BeginPrimary(old)||
+                   !store_.ResolvePrimary(old,backend_->ResidentRows(old))){
+                    x.status=BackendStatus::STALE_GENERATION;p->set_value(std::move(x));return;
+                }
+            }
             double prepare_ms=0;
             if(!store_.BeginPrimary(r)){
                 x.status=BackendStatus::STALE_GENERATION;p->set_value(std::move(x));return;
@@ -45,10 +72,11 @@ std::future<StagedResult> HtpOwner::Submit(GraphRequest r,std::shared_ptr<const 
                 }
                 prepare_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
             }
-            x=backend_->ExecuteAdmitted(r,[this,&r,&revoked]{
+            x=backend_->ExecuteAdmitted(r,[this,&r,&revoked,&previous]{
                 std::lock_guard<std::mutex> lock(mutex_);
-                return stopping_||(revoked&&revoked->load())||store_.IsCancelled(r);
-            });
+                return stopping_||(revoked&&revoked->load())||store_.IsCancelled(r)||
+                       (previous&&store_.IsCancelled(previous->request));
+            },previous.get());
             x.prepare_ms+=prepare_ms;
             if(r.device_append&&x.device_published&&x.status==BackendStatus::OK&&x.staging_visible)
                 store_.ConfirmAppend(r);

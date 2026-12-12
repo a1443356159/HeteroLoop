@@ -1,0 +1,112 @@
+#include "runtime/r2_pipeline.h"
+#include <algorithm>
+#include <cmath>
+
+namespace heteroloop {
+namespace {
+struct Ticket {
+    KvManager & kv;
+    const GraphRequest & request;
+    ~Ticket(){kv.Cancel(request);}
+};
+void check(const StagedResult & x,bool output){
+    if(x.status!=BackendStatus::OK||!x.staging_visible||x.reference_domain!=ReferenceDomain::CUDA||
+       x.numeric!=NumericClass::REFERENCE||output!=!x.logits.empty()||
+       !std::all_of(x.logits.begin(),x.logits.end(),[](float z){return std::isfinite(z);}))
+        throw std::runtime_error("invalid CUDA pipeline result");
+}
+}
+
+R2Pipeline::R2Pipeline(KvManager & kv,HtpOwner & owner,PolicyConfig p,LoopSchedule mode)
+    :kv_(kv),owner_(owner),policy_(std::move(p)),mode_(mode){
+    const auto s=kv_.AcquireSnapshot();
+    if(s.reference_domain!=ReferenceDomain::CUDA||s.layout.segmented()||s.length!=s.exact_prefix[3]||
+       !kv_.HasNativeStorage()||owner_.reference_domain()!=ReferenceDomain::CUDA)
+        throw std::invalid_argument("expected strict CUDA Ouro prefix");
+    policy_.barrier_mode_override="strict";
+    epoch_=s.prefix_epoch;position_=s.length;
+}
+GraphRequest R2Pipeline::Input(const std::vector<int32_t> & ids,unsigned depth,bool prefill){
+    GraphRequest r;r.id=++id_;r.begin=position_;r.end=position_+unsigned(ids.size());
+    r.r_end=depth;r.tokens=ids;r.prefill=prefill;r.device_generation=owner_.generation();
+    ConfigureGraph(r,policy_);
+    ReadContract read;read.end=position_;read.round=depth;read.prefix_epoch=epoch_;read.mode=ReadMode::STRICT_RECOVERY;
+    auto view=kv_.AcquireRead(std::move(r),read,policy_,true);
+    if(!view.request)throw std::runtime_error("missing strict decode prefix");
+    return std::move(*view.request);
+}
+GraphRequest R2Pipeline::Resume(unsigned count){
+    if((count!=1&&count!=2&&count!=4)||count>queue_.size())throw std::logic_error("invalid recovery width");
+    GraphRequest r;r.id=++id_;r.device_generation=owner_.generation();
+    r.begin=queue_.front().boundary.position;r.end=r.begin+count;
+    r.recovery=r.skip_tok_embd=r.skip_lm_head=true;r.r_begin=2;r.r_end=4;r.export_hidden=false;
+    ConfigureGraph(r,policy_);
+    if(kv_.AcquireSnapshot().exact_prefix[3]!=r.begin)throw std::runtime_error("hole before recovery");
+    std::vector<KvResumeBoundary> stamps;
+    for(unsigned i=0;i<count;++i){
+        const auto & row=queue_[i];stamps.push_back(row.boundary);
+        r.hidden.insert(r.hidden.end(),row.hidden.begin(),row.hidden.end());
+    }
+    return kv_.PrepareRecovery(std::move(r),stamps,true);
+}
+void R2Pipeline::Record(const StagedResult & x){
+    ++timing_.graphs;timing_.graph_ms+=x.graph_compute_ms;
+    timing_.backend_ms+=x.backend_wall_ms;timing_.readback_ms+=x.readback_ms;
+}
+void R2Pipeline::Publish(StagedResult & x){
+    // Keep output vectors on the coordinator. Only the ticket and fenced KV
+    // move to the owner. A rejected foreground ticket never produces a token.
+    StagedResult payload;payload.request=x.request;payload.status=x.status;
+    payload.reference_domain=x.reference_domain;payload.numeric=x.numeric;
+    payload.slices=std::move(x.slices);payload.staging_visible=x.staging_visible;
+    payload.device_published=x.device_published;
+    if(owner_.Commit(std::move(payload)).get()!=CommitStatus::Committed)
+        throw std::runtime_error("pipeline KV commit rejected");
+    if(x.request.recovery){
+        ++timing_.repair_batches;
+        for(unsigned i=x.request.begin;i<x.request.end;++i){queue_.pop_front();++timing_.repair_tokens;}
+    }else position_=x.request.end;
+}
+StagedResult R2Pipeline::Prefill(const std::vector<int32_t> & ids){
+    if(!queue_.empty())throw std::logic_error("drain before prefill");
+    auto r=Input(ids,4,true);Ticket guard{kv_,r};
+    auto x=owner_.Submit(r).get();check(x,true);Publish(x);return x;
+}
+void R2Pipeline::CatchUp(unsigned n){
+    auto r=Resume(n);Ticket guard{kv_,r};
+    auto x=owner_.Submit(r).get();check(x,false);Record(x);Publish(x);
+}
+StagedResult R2Pipeline::Advance(int32_t token){
+    if((mode_==LoopSchedule::Serial&&!queue_.empty())||
+       (mode_==LoopSchedule::Delayed4&&queue_.size()==4))Drain();
+    const bool full=mode_==LoopSchedule::Full;
+    auto r=Input({token},full?4:2);Ticket current{kv_,r};
+    StagedResult x;
+    if(mode_==LoopSchedule::Paired&&!queue_.empty()){
+        auto b=Resume(1);Ticket previous{kv_,b};
+        auto pair=owner_.RunPairedR2(r,b);
+        x=std::move(pair.first);check(x,true);check(pair.second,false);
+        // The older write covers only R3/4. The newer ticket reads R1/2.
+        // The completed recovery remains valid if the append is cancelled.
+        Publish(pair.second);++timing_.paired;
+    }else{x=owner_.Submit(r).get();check(x,true);}
+    Record(x);
+    if(!full&&(x.hidden.size()!=2048||!std::all_of(x.hidden.begin(),x.hidden.end(),
+       [](float v){return std::isfinite(v);})))throw std::runtime_error("missing R2 checkpoint");
+    Publish(x);
+    if(!full&&mode_!=LoopSchedule::Shallow){
+        const auto receipt=kv_.Receipt(x.request);
+        if(!receipt||!receipt->commit_seq)throw std::runtime_error("missing checkpoint stamp");
+        queue_.push_back({{r.begin,2,receipt->commit_seq,epoch_},std::move(x.hidden)});
+    }
+    return x;
+}
+void R2Pipeline::Drain(){
+    while(!queue_.empty())CatchUp(queue_.size()>=4?4:queue_.size()>=2?2:1);
+}
+std::vector<float> R2Pipeline::Probe(int32_t token){
+    auto r=Input({token},4);Ticket guard{kv_,r};
+    auto x=owner_.Submit(r).get();check(x,true);
+    return std::move(x.logits);
+}
+} // namespace heteroloop

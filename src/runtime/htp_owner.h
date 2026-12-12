@@ -18,6 +18,9 @@ public:
     HtpOwner & operator=(const HtpOwner &) = delete;
     // Optional coordinator revocation is checked until the graph starts.
     std::future<StagedResult> Submit(GraphRequest,std::shared_ptr<const std::atomic_bool> revoked={});
+    // One synchronous device graph. Two independent tickets still require
+    // separate commits, recovery first. No prediction is published here.
+    std::pair<StagedResult,StagedResult> RunPairedR2(GraphRequest current,GraphRequest previous);
     // One reserved completion slot and one reset/cancel slot cannot be consumed by graph work.
     std::future<CommitStatus> Commit(StagedResult);
     bool Cancel(const GraphRequest & r) { return store_.Cancel(r); }
@@ -29,6 +32,7 @@ public:
     ReferenceDomain reference_domain() const {return store_.reference_domain();}
     std::thread::id thread_id() const { return thread_.get_id(); }
 private:
+    std::future<StagedResult> Enqueue(GraphRequest,std::shared_ptr<const std::atomic_bool>,std::shared_ptr<StagedResult>);
     void Run();
     struct Task { std::function<void()> run; };
     std::unique_ptr<ExecutionBackend> backend_;

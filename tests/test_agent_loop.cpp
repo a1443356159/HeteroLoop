@@ -394,6 +394,15 @@ void options(){
         pp[2]="throughput";pp.insert(pp.end(),{"--throughput-path","native","--capacity","512"});
         if(target==CliTarget::Android)rejects([&]{ParseCli(pp,target);});
         else CHECK(ParseCli(pp,target).mode==DeviceMode::Throughput);
+        pp[pp.size()-3]="loop-suite";
+        rejects([&]{ParseCli(pp,target);});
+        if(target==CliTarget::Cuda){
+            std::vector<std::string> mixed={"cli","--mode","throughput","--model","m","--prompt-file","p",
+                "--throughput-path","loop-suite","--capacity","512","--prefill-batch","128","--experiment","custom",
+                "--adaptive-depth","false","--htp-full","false","--timing-policy","on_demand","--fixed-output-depth","2"};
+            CHECK(ParseCli(mixed,target).throughput_path=="loop-suite");
+            mixed.back()="3";rejects([&]{ParseCli(mixed,target);});
+        }
         CHECK(ParseCli(args,target).reuse_prefix);
         args.insert(args.end(),{"--tool-cache","0"});CHECK(!ParseCli(args,target).reuse_tool_results);
         args.insert(args.end(),{"--prefix-reuse","0"});CHECK(!ParseCli(args,target).reuse_prefix);

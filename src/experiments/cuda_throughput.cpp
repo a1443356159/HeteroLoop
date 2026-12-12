@@ -225,7 +225,15 @@ void RunCudaThroughput(const CliConfig & c,const Profile & profile,const Tokens 
         throw std::invalid_argument("native slot suite requires a 128 token budget");
     Json::Array ids;for(unsigned i=0;i<172;++i)ids.emplace_back(int(input[i]));
     out.Emit("throughput_inputs",MonotonicMs(),{{"input_ids",std::move(ids)},{"warmup_passes",1},{"measured_passes",3}});
-    if(c.throughput_path=="native")NativeSingle(c,input,out);
+    if(c.throughput_path=="loop-suite"){
+        Native model(c,1,out);
+        RunCudaLoopSuite(c,input,out,[&](const Tokens & tokens,unsigned position){
+            if(!position)model.Clear();
+            for(unsigned i=0;i<tokens.size();++i)model.Append(tokens[i],position+i,0,i+1==tokens.size());
+            ProfileTimes m;
+            return model.Run(m).at(0);
+        });
+    }else if(c.throughput_path=="native")NativeSingle(c,input,out);
     else if(c.throughput_path=="continuous"||c.throughput_path=="serial")NativeSlots(c,input,out);
     else Runtime(c,profile,input,out);
 }

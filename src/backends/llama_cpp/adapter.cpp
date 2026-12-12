@@ -20,6 +20,19 @@ StagedResult LlamaCppAdapter::Execute(const GraphRequest & r){
     x.numeric=produces_reference()?NumericClass::REFERENCE:NumericClass::CROSS_BACKEND_FP16;
     x.reference_domain=reference_domain();return x;
 }
+StagedResult LlamaCppAdapter::ExecuteWithPrevious(const GraphRequest & r,StagedResult & old){
+    AssertOwner();
+    if(gpu_||reference_domain()!=ReferenceDomain::CUDA||!hooks_.paired)
+        throw std::logic_error("paired graph requires a CUDA primary");
+    auto x=hooks_.paired(r,old);
+    if(x.status==BackendStatus::OK&&(!x.staging_visible||!old.staging_visible||
+       old.status!=BackendStatus::OK||x.slices.size()!=2||old.slices.size()!=2))
+        x.status=BackendStatus::SYNC_FAIL;
+    old.status=x.status;
+    old.reference_domain=x.reference_domain=reference_domain();
+    old.numeric=x.numeric=NumericClass::REFERENCE;
+    return x;
+}
 bool LlamaCppAdapter::Reset(uint64_t g){AssertOwner();return hooks_.reset(g);}
 void LlamaCppAdapter::ReleaseWorkspace(){AssertOwner();if(hooks_.release_workspace)hooks_.release_workspace();}
 void LlamaCppAdapter::Shutdown(){AssertOwner();if(hooks_.shutdown)hooks_.shutdown();}

@@ -10,6 +10,8 @@ class PlaneResidency {
     uint64_t epoch_=0,generation_=0;
     std::vector<std::array<uint64_t,kRounds>> versions_;
     std::shared_ptr<KvTransaction> pending_;
+    std::shared_ptr<KvTransaction> paired_;
+    unsigned paired_position_=0;
     unsigned begin_=0,end_=0,first_=0,last_=0;
     void Reconcile(const GraphRequest & r){
         const auto & s=r.snapshot;
@@ -24,7 +26,10 @@ class PlaneResidency {
             // write. A commit receipt proves the manager accepted its bytes.
             for(unsigned p=begin_;p<end_&&p<versions_.size();++p)
                 for(unsigned q=first_;q<last_;++q)versions_[p][q]=version;
+            if(const auto recovered=PublishedRowVersion(paired_))
+                for(unsigned q=2;q<4;++q)versions_.at(paired_position_)[q]=recovered;
         }
+        paired_.reset();
         pending_.reset();
         if(epoch_!=s.prefix_epoch){
             // Prompt truncation drained the writer. Revalidate only its certified
@@ -41,6 +46,11 @@ class PlaneResidency {
         }
     }
 public:
+    // Begin(previous) invalidated these planes before Begin(current).
+    // Reuse them only if both sibling tickets subsequently committed.
+    void RememberPaired(const GraphRequest & previous){
+        paired_position_=previous.begin;paired_=previous.kv_transaction;
+    }
     std::vector<uint8_t> ResidentRows(const GraphRequest & r){
         Reconcile(r);
         std::vector<uint8_t> mask;mask.reserve(r.read_set.size());

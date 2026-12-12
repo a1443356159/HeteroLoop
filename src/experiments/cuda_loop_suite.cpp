@@ -1,0 +1,165 @@
+#include "experiments/cuda_throughput.h"
+#include "runtime/r2_pipeline.h"
+#include "platform/android/probes.h"
+#include "platform/cuda/device_factory.h"
+#include "ggml.h"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace heteroloop {
+namespace {
+using Tokens=std::vector<int32_t>;
+constexpr unsigned prompt=128,steps=32;
+constexpr const char * names[]={"native","full","shallow","serial","delayed4","paired"};
+constexpr LoopSchedule schedules[]={LoopSchedule::Full,LoopSchedule::Full,LoopSchedule::Shallow,
+    LoopSchedule::Serial,LoopSchedule::Delayed4,LoopSchedule::Paired};
+struct Run {
+    Tokens inputs,outputs;
+    std::vector<std::vector<float>> scores;
+    std::vector<uint16_t> kv;
+    std::vector<float> probe;
+    double prefill=0,wall=0,drain=0;
+    Json::Array gaps;
+    LoopTiming timing;
+    unsigned commits=0,pending=0;
+};
+Json::Array ids(const Tokens & t){
+    Json::Array a;for(auto i:t)a.emplace_back(int(i));return a;
+}
+int32_t top(const StagedResult & x){
+    return int32_t(std::max_element(x.logits.begin(),x.logits.end())-x.logits.begin());
+}
+struct Difference {
+    uint64_t count=0,changed=0;
+    double max_abs=0;
+    template<class T> void Add(const std::vector<T> & a,const std::vector<T> & b){
+        if(a.empty()||a.size()!=b.size())throw std::runtime_error("incomplete comparison");
+        count+=a.size();
+        for(size_t i=0;i<a.size();++i){
+            auto fp=[](T v){
+                if constexpr(sizeof(T)==2)return double(ggml_fp16_to_fp32(v));
+                else return double(v);
+            };
+            if(!std::isfinite(fp(a[i]))||!std::isfinite(fp(b[i])))throw std::runtime_error("nonfinite comparison");
+            changed+=std::memcmp(&a[i],&b[i],sizeof(T))!=0;
+            max_abs=std::max(max_abs,std::abs(fp(a[i])-fp(b[i])));
+        }
+    }
+    Json Summary()const{
+        return Json::Object{{"values",double(count)},{"changed",double(changed)},{"max_abs",max_abs}};
+    }
+};
+}
+
+void RunCudaLoopSuite(const CliConfig & c,const Tokens & input,TelemetryEmitter & out,const NativeStep & native){
+    const auto host=ReadSystemMemory();
+    if(!host.mem_known)throw std::runtime_error("no host memory observation");
+    const auto policy=c.Effective(c.ablation);
+    auto mem=std::make_shared<PhysicalMemoryLedger>(host.mem_available,host.mem_available,uint64_t(policy.mem_floor_mib)*MiB);
+    // All arms share a bounded staging and untimed reference budget. No
+    // secondary instance is initialized. Diagnostic vectors live on the host.
+    const auto charge=mem->Reserve("loop.comparison",PhysicalMemoryLedger::KVBytes(c.capacity)+384*MiB);
+    if(!charge)throw std::runtime_error("loop comparison memory");
+    struct Release{PhysicalMemoryLedger & mem;MemoryLease l;~Release(){mem.Release(l,true);}} release{*mem,*charge};
+    CudaOptions opts;opts.model=c.model;opts.capacity=c.capacity;opts.device=c.cuda_device;
+    opts.vram_floor_bytes=uint64_t(c.cuda_vram_floor_mib)*MiB;opts.policy=policy;opts.telemetry=&out;
+    auto pair=CudaDeviceFactory(opts,mem).CreatePair();
+    KvManager kv(c.capacity,4096,mem,64,ReferenceDomain::CUDA,{},true);
+    HtpOwner owner(std::move(pair.htp),kv);
+    const Tokens seed(input.begin(),input.begin()+prompt);
+    const Tokens fixed(input.begin()+prompt,input.begin()+prompt+steps);
+    auto run=[&](unsigned arm,bool ar,const Tokens & history,bool capture){
+        Run v;v.inputs.reserve(steps);v.outputs.reserve(steps);v.scores.reserve(steps);v.gaps.reserve(steps);
+        owner.Control([&](KvManager & store){store.RetainPrompt(seed,false);}).get();
+        R2Pipeline pipe(kv,owner,policy,schedules[arm]);
+        const auto start=MonotonicMs();
+        int32_t current=arm?top(pipe.Prefill(seed)):native(seed,0);
+        v.prefill=MonotonicMs()-start;
+        const auto before=kv.published_seq();
+        double last=MonotonicMs();const auto begin=last;
+        for(unsigned i=0;i<steps;++i){
+            const auto token=ar?current:history.at(i);
+            v.inputs.push_back(token);
+            if(arm){
+                auto x=pipe.Advance(token);
+                current=top(x);
+                v.scores.push_back(std::move(x.logits));
+            }else current=native({token},prompt+i);
+            v.outputs.push_back(current);
+            const auto now=MonotonicMs();v.gaps.emplace_back(now-last);last=now;
+        }
+        v.pending=pipe.pending();
+        if(arm)pipe.Drain();
+        const auto done=MonotonicMs();
+        v.drain=done-last;v.wall=done-begin;v.timing=pipe.timing();
+        v.commits=unsigned(kv.published_seq()-before);
+        if(!arm){v.timing.graphs=steps;return v;}
+        const auto state=kv.AcquireSnapshot();
+        if(pipe.pending()||kv.Stats().pending||state.length!=prompt+steps||
+           state.exact_prefix[1]!=state.length||state.exact_prefix[3]!=(arm==2?prompt:state.length))
+            throw std::runtime_error("unexpected strict frontier");
+        if(!capture||arm==2)return v;
+        // Compare all newly computed rows, including R1/2. Common R4
+        // prefill is outside this count. A fresh probe is never committed.
+        v.kv.reserve(size_t(steps)*4*24*4096);
+        owner.Control([&](KvManager & store){
+            for(unsigned pos=prompt;pos<prompt+steps;++pos)for(unsigned q=1;q<=4;++q){
+                const auto row=store.ReadSlice(pos,q);
+                v.kv.insert(v.kv.end(),row.begin(),row.end());
+            }
+        }).get();
+        v.probe=pipe.Probe(input.at(prompt+steps));
+        if(kv.published_seq()!=state.commit_seq||kv.Stats().pending)throw std::runtime_error("probe published");
+        return v;
+    };
+    bool verified=true;
+    for(bool ar:{false,true})for(unsigned t=0;t<=6;++t){
+        // Six balanced cyclic orders after warmup. Never compare a divergent
+        // R4 generation to repaired KV from the shallow model's trajectory.
+        std::array<Run,6> runs;
+        for(unsigned j=0;j<6;++j){
+            const unsigned arm=(t+j)%6;
+            auto & v=runs[arm];v=run(arm,ar,fixed,true);
+            const auto & m=v.timing;
+            out.Emit("loop_trial",MonotonicMs(),{{"path",names[arm]},{"ar",ar},{"trial",int(t)},{"warmup",!t},
+                {"order",int(j)},{"inputs",ids(v.inputs)},{"outputs",ids(v.outputs)},{"steps",int(steps)},
+                {"prefill_ms",v.prefill},{"wall_ms",v.wall},{"pending_at_last_output",int(v.pending)},
+                {"drain_ms",v.drain},{"tps",1000*steps/v.wall},{"output_gaps_ms",std::move(v.gaps)},
+                {"graphs",int(m.graphs)},{"pairs",int(m.paired)},{"repair_batches",int(m.repair_batches)},
+                {"repaired",int(m.repair_tokens)},{"commits",int(v.commits)},{"graph_ms",m.graph_ms},
+                {"backend_ms",m.backend_ms},{"readback_ms",m.readback_ms}});
+        }
+        if(runs[0].outputs!=runs[1].outputs||runs[0].inputs!=runs[1].inputs)
+            throw std::runtime_error("llama_decode and Full R4 token streams differ");
+        for(unsigned a=3;a<6;++a){
+            const auto & r=runs[a];
+            const auto & shallow=runs[2];
+            if(r.inputs!=shallow.inputs)throw std::runtime_error("mixed AR input diverged");
+            Difference logits;
+            for(unsigned i=0;i<steps;++i)logits.Add(shallow.scores.at(i),r.scores.at(i));
+            if(!r.kv.size()||!r.probe.size())throw std::runtime_error("no KV comparison");
+            if(r.outputs!=shallow.outputs)verified=false;
+            out.Emit("loop_output_check",MonotonicMs(),{{"path",names[a]},{"trial",int(t)},{"ar",ar},
+                {"same_top1",r.outputs==shallow.outputs},{"r2_logits",logits.Summary()}});
+            if(a==5&&logits.changed)verified=false;
+        }
+        Run forced;
+        if(ar)forced=run(1,false,runs[2].inputs,true);
+        const auto & ref=ar?forced:runs[1];
+        for(unsigned a=3;a<6;++a){
+            const auto & r=runs[a];
+            if(ref.inputs!=r.inputs)throw std::runtime_error("unpaired reference");
+            Difference words,probe;words.Add(ref.kv,r.kv);probe.Add(ref.probe,r.probe);
+            const bool exact=!words.changed&&!probe.changed;
+            out.Emit("loop_kv_check",MonotonicMs(),{{"path",names[a]},{"trial",int(t)},{"ar",ar},
+                {"kv_fp16",words.Summary()},{"probe_fp32",probe.Summary()},{"bitwise_equal",exact},
+                {"probe_input",int(input.at(prompt+steps))},{"reference_input_ids",ids(ref.inputs)}});
+            if(a==5&&!exact)verified=false;
+        }
+    }
+    out.Emit("loop_summary",MonotonicMs(),{{"paired_verified",verified},{"simulated",false},
+        {"ledger_peak_bytes",double(mem->peak())},{"pending",int(kv.Stats().pending)}});
+    if(!verified)throw std::runtime_error("paired equivalence failed");
+}
+} // namespace heteroloop
