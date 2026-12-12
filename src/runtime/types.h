@@ -128,7 +128,10 @@ struct StagedResult {
     Features features;
     ReferenceDomain reference_domain=ReferenceDomain::HEXAGON;
 };
-inline void validate_graph(const GraphRequest & r, bool gpu = false) {
+// With this Q4_0 CUDA backend the MMVQ reduction changes above four
+// columns. Reserve one for the foreground. Standalone B4 remains valid.
+inline constexpr unsigned kMaxJointRepairs=3;
+inline void validate_graph(const GraphRequest & r, bool gpu = false,bool joint_history=false) {
     if(r.modules)throw std::invalid_argument("segmented graph requires recurrent adapter");
     if(r.fixed_token_replay&&(r.recovery||r.token_continuation||r.r_begin))
         throw std::invalid_argument("invalid fixed token replay");
@@ -144,7 +147,8 @@ inline void validate_graph(const GraphRequest & r, bool gpu = false) {
         return;
     }
     if (r.end <= r.begin || r.end > kContextLimit || r.r_begin >= r.r_end || r.r_end > 4 ||
-        (b != 1 && b != 2 && b != 4 && !(b == 8 && gpu && r.allow_b8 && r.idle_evidence)))
+        (b != 1 && b != 2 && b != 4 && !(b == 8 && gpu && r.allow_b8 && r.idle_evidence)&&
+         !(b==3&&joint_history&&r.recovery&&r.r_begin==2&&r.r_end==4)))
         throw std::invalid_argument("invalid graph shape");
     if(r.token_continuation){
         if(r.recovery||b!=1||!r.r_begin||!r.skip_tok_embd||r.skip_lm_head||r.hidden.empty()||r.tokens.size()!=1||!r.current_round_features)

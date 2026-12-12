@@ -21,7 +21,7 @@ R2ReadySpan R2ReadySpan::Inspect(const Snapshot & s,unsigned target_end,unsigned
     R2ReadySpan span{s.exact_prefix[3],0};
     if(s.layout.segmented()||s.reference_domain!=ReferenceDomain::CUDA||s.length>s.slots.size()||
        s.exact_prefix[1]!=s.length||s.exact_prefix[2]!=span.begin||target_end>s.length)return span;
-    for(unsigned p=span.begin;p<target_end&&span.ready<std::min(cap,4u);++p){
+    for(unsigned p=span.begin;p<target_end&&span.ready<std::min(cap,kMaxJointRepairs);++p){
         const auto stamp=lookup(p);
         const auto & cell=s.slots[p][1];
         if(!stamp||stamp->position!=p||stamp->round!=2||stamp->prefix_epoch!=s.prefix_epoch||
@@ -31,10 +31,10 @@ R2ReadySpan R2ReadySpan::Inspect(const Snapshot & s,unsigned target_end,unsigned
     return span;
 }
 unsigned R2ReadySpan::Width(unsigned limit,unsigned steps_left,bool coalesce) const {
-    const unsigned cap=std::min(4u,limit),n=std::min(ready,cap);
+    const unsigned cap=std::min(kMaxJointRepairs,limit),n=std::min(ready,cap);
     // Near the output boundary, use smaller graphs to avoid a large drain.
     if(coalesce&&n<cap&&(!steps_left||steps_left>n))return 0;
-    return n>=4?4:n>=2?2:n;
+    return n;
 }
 R2Pipeline::R2Pipeline(KvManager & kv,HtpOwner & owner,PolicyConfig p,LoopSchedule mode)
     :kv_(kv),owner_(owner),policy_(std::move(p)),mode_(mode){
@@ -56,7 +56,7 @@ GraphRequest R2Pipeline::Input(const std::vector<int32_t> & ids,unsigned depth,b
     return std::move(*view.request);
 }
 GraphRequest R2Pipeline::Resume(unsigned count){
-    if((count!=1&&count!=2&&count!=4)||count>queue_.size())throw std::logic_error("invalid recovery width");
+    if(!count||count>4||count>queue_.size())throw std::logic_error("invalid recovery width");
     GraphRequest r;r.id=++id_;r.device_generation=owner_.generation();
     r.begin=queue_.front().boundary.position;r.end=r.begin+count;
     r.recovery=r.skip_tok_embd=r.skip_lm_head=true;r.r_begin=2;r.r_end=4;r.export_hidden=false;
@@ -103,7 +103,7 @@ StagedResult R2Pipeline::Advance(int32_t token,unsigned steps_left){
     const bool full=mode_==LoopSchedule::Full;
     auto r=Input({token},full?4:2);Ticket current{kv_,r};
     StagedResult x;
-    const unsigned cap=std::min(policy_.max_gpu_batch,mode_==LoopSchedule::Pack4?4u:
+    const unsigned cap=std::min(policy_.max_gpu_batch,mode_==LoopSchedule::Pack3?3u:
         mode_==LoopSchedule::Pack2?2u:mode_==LoopSchedule::Paired?1u:0u);
     unsigned width=0;
     if(cap&&!queue_.empty()){

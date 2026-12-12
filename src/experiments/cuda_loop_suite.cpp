@@ -11,9 +11,9 @@ namespace heteroloop {
 namespace {
 using Tokens=std::vector<int32_t>;
 constexpr unsigned prompt=128,steps=32;
-constexpr const char * names[]={"native","full","shallow","serial","delayed4","paired","pack2","pack4"};
+constexpr const char * names[]={"native","full","shallow","serial","delayed4","paired","pack2","pack3"};
 constexpr LoopSchedule schedules[]={LoopSchedule::Full,LoopSchedule::Full,LoopSchedule::Shallow,
-    LoopSchedule::Serial,LoopSchedule::Delayed4,LoopSchedule::Paired,LoopSchedule::Pack2,LoopSchedule::Pack4};
+    LoopSchedule::Serial,LoopSchedule::Delayed4,LoopSchedule::Paired,LoopSchedule::Pack2,LoopSchedule::Pack3};
 static_assert(std::size(names)==kLoopArms&&std::size(schedules)==kLoopArms);
 Json::Array histogram(const LoopTiming & t){
     Json::Array counts;for(auto n:t.widths)counts.emplace_back(int(n));return counts;

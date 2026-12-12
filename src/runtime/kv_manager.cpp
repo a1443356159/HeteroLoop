@@ -295,7 +295,7 @@ std::optional<GraphRequest> KvManager::PreparePreview(GraphRequest r,uint64_t ep
     return ticket;
 }
 GraphRequest KvManager::PrepareRecovery(GraphRequest r,const std::vector<KvResumeBoundary> & boundaries,bool prefer_resident) {
-    validate_graph(r,true);
+    validate_graph(r,true,prefer_resident&&reference_domain_==ReferenceDomain::CUDA&&HasNativeStorage());
     std::lock_guard<std::mutex> lock(mutex_);
     if(!r.recovery||r.begin>=r.end||r.end>state_.length||boundaries.size()!=r.end-r.begin)
         throw std::invalid_argument("KV recovery checkpoints");

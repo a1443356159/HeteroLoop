@@ -213,7 +213,7 @@ def loop_summary(rows):
     meta,=[r for r in rows if r['event']=='throughput_inputs']
     # Retain replay support for archived six-arm runs.
     multi=meta['measured_passes']==8
-    if multi:expected.update(pack2=(33,16,32,17,49),pack4=(33,9,32,10,42))
+    if multi:expected.update(pack2=(33,16,32,17,49),pack3=(33,11,32,12,44))
     arms=len(expected)
     passes=range(arms+1)
     inputs=meta['input_ids']
@@ -226,8 +226,8 @@ def loop_summary(rows):
     for r in boundary:
         counts=[r[k]['values'] for k in ('kv_fp16','probe_fp32','r2_logits')]
         pair=r['path']!='delayed4'
-        if multi and r['path'] in ('pack2','pack4'):
-            if r['width_counts']!=([18,0,17,0,0] if r['path']=='pack2' else [26,0,1,0,8]):
+        if multi and r['path'] in ('pack2','pack3'):
+            if r['width_counts']!=([18,0,17,0] if r['path']=='pack2' else [23,1,0,11]):
                 raise RuntimeError('Missing non-power-of-two tail handling')
         if (counts!=[35*4*24*4096,49152,35*49152] or r['steps']!=35 or
             r['pending_at_last_output']!=(1 if pair else 3) or r['graphs']!=(36 if pair else 45) or
@@ -248,12 +248,12 @@ def loop_summary(rows):
         for index,(path,counts) in enumerate(expected.items()):
             series=[trials[ar,t,path] for t in passes]
             for t,r in enumerate(series):
-                if multi and path in ('pack2','pack4'):
-                    widths=[16,1,15,0,0] if path=='pack2' else [23,1,1,0,7]
+                if multi and path in ('pack2','pack3'):
+                    widths=[16,1,15,0] if path=='pack2' else [21,1,0,10]
                     if r['width_counts']!=widths or r['peak_pending']!=int(path[-1]):
                         raise RuntimeError('Unexpected queue or joint graph widths: '+path)
                 if (r['warmup']!=(t==0) or r['steps']!=32 or r['wall_ms']<=r['drain_ms'] or
-                    r['order']!=(index-t)%arms or r['pending_at_last_output']!={'serial':1,'paired':1,'delayed4':4,'pack2':1,'pack4':1}.get(path,0) or
+                    r['order']!=(index-t)%arms or r['pending_at_last_output']!={'serial':1,'paired':1,'delayed4':4,'pack2':1,'pack3':1}.get(path,0) or
                     not 0<r['workspace_ms']<r['wall_ms'] or not 0<r['backend_ms']<=r['wall_ms'] or
                     len(r['output_gaps_ms'])!=32 or len(r['outputs'])!=32 or len(r['inputs'])!=32 or
                     tuple(r[k] for k in ('graphs','pairs','repaired','repair_batches','commits'))!=counts):

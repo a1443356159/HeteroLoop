@@ -263,7 +263,7 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
     const bool paired=r.pair_previous_r2;
     if(r.preview_r3&&(r.batch!=1||r.r_begin||r.r_end!=2||r.prefill||r.skip_lm_head))return GGML_STATUS_FAILED;
     const unsigned history=paired?r.previous_count:0;
-    if(paired&&((history!=1&&history!=2&&history!=4)||history>r.begin||r.previous_position>r.begin-history||
+    if(paired&&(!history||history>3||history>r.begin||r.previous_position>r.begin-history||
        r.batch!=1||r.r_begin||r.r_end!=2||r.prefill||r.device_append||r.native_prefill||
        r.hidden.size()!=size_t(D)*history||!r.transfer||r.transfer_words!=size_t(1+history)*2*L*D*2))
         return GGML_STATUS_FAILED;
@@ -434,7 +434,7 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
         for(int i=0;i<n;++i)std::fill_n(mask.begin()+size_t(i)*padded,positions[i]+1,ggml_fp32_to_fp16(0));
         ggml_backend_tensor_set(g->t_causal_mask,mask.data(),0,mask.size()*sizeof(ggml_fp16_t));
         if(paired){
-            std::array<int64_t,4> previous{};
+            std::array<int64_t,3> previous{};
             mask.assign(size_t(padded)*history,ggml_fp32_to_fp16(-INFINITY));
             for(unsigned i=0;i<history;++i){
                 previous[i]=r.previous_position+i;

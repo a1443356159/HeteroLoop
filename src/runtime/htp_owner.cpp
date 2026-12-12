@@ -23,13 +23,13 @@ std::future<StagedResult> HtpOwner::Submit(GraphRequest r,std::shared_ptr<const 
     return Enqueue(std::move(r),std::move(revoked),{});
 }
 std::pair<StagedResult,StagedResult> HtpOwner::RunPairedR2(GraphRequest a,GraphRequest b){
-    validate_graph(a);validate_graph(b);
+    validate_graph(a);validate_graph(b,false,true);
     const auto & s=a.snapshot;
     if(reference_domain()!=ReferenceDomain::CUDA||s.layout.segmented()||s.owner!=b.snapshot.owner||
        !s.owner||s.prefix_epoch!=b.snapshot.prefix_epoch||s.commit_seq!=b.snapshot.commit_seq||
        !a.kv_transaction||!b.kv_transaction||a.id==b.id||a.begin!=s.length||!a.begin||
        a.end!=a.begin+1||a.r_begin||a.r_end!=2||a.fixed_token_replay||
-       b.end>a.begin||b.end-b.begin>4||!b.recovery||b.r_begin!=2||b.r_end!=4||
+       b.end>a.begin||b.end-b.begin>kMaxJointRepairs||!b.recovery||b.r_begin!=2||b.r_end!=4||
        b.hidden.size()!=size_t(b.end-b.begin)*s.layout.hidden||s.exact_prefix[1]!=a.begin||s.exact_prefix[3]!=b.begin||
        s.exact_prefix[2]!=b.begin||!store_.HasNativeStorage())
         throw std::invalid_argument("expected independent CUDA R1/2 + R3/4 frontiers");
