@@ -19,6 +19,19 @@ void ContiguousKVPlaneManager::Write(const KVSlice & s) {
     for (unsigned l = 0; l < layout_.core; ++l)
         std::copy_n(s.data.begin() + l * width_, width_, planes_[offset(s.round)+l].begin() + s.position * width_);
 }
+void ContiguousKVPlaneManager::WritePacked(unsigned begin,unsigned end,const uint16_t * data,size_t words){
+    if(!data||layout_.segmented()||begin>=end||end>capacity_||width_%2||
+       words!=size_t(end-begin)*words_per_token()*kRounds)throw std::invalid_argument("packed KV layout");
+    const size_t half=width_/2,span=size_t(end-begin)*half;
+    for(size_t l=0;l<planes_.size();++l){
+        auto * dst=planes_[l].data()+size_t(begin)*width_;
+        const auto * src=data+l*2*span;
+        for(unsigned i=0;i<end-begin;++i){
+            std::copy_n(src+i*half,half,dst+i*width_);
+            std::copy_n(src+span+i*half,half,dst+i*width_+half);
+        }
+    }
+}
 bool ContiguousKVPlaneManager::Matches(const KVSlice & s) const {
     if(s.position>=capacity_||!s.round||s.round>layout_.loops||s.data.size()!=words_per_token())return false;
     for(unsigned l=0;l<layout_.core;++l){

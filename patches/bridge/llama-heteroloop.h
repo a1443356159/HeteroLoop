@@ -20,6 +20,10 @@ struct llama_hl_request {
     bool skip_tok_embd=false,skip_lm_head=false,export_features=false;
     bool graph_cache_enabled=true;
     bool prefill=false;
+    // Optional CUDA host staging, [round][layer][K,V][batch][2048].
+    // Caller owns storage through the synchronization below.
+    uint16_t * transfer=nullptr;
+    size_t transfer_words=0;
     bool token_continuation=false,current_round_features=false,export_attention_probe=true;
     // Admission before graph buffer allocation; cache totals remain within this envelope.
     size_t workspace_limit_bytes=0;

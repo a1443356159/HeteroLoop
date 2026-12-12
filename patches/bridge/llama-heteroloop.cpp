@@ -383,7 +383,27 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
                 out.hidden_delta=std::sqrt(squared/std::max(scale,1e-20));
             }
         }
-        if(r.prefill&&r.batch>1){
+        if(r.transfer){
+            const size_t words=size_t(n)*D;
+            if(r.transfer_words!=size_t(r.r_end-r.r_begin)*L*2*words)return GGML_STATUS_FAILED;
+            for(unsigned q=r.r_begin;q<r.r_end;++q)for(int l=0;l<L;++l){
+                const auto & plane=planes[q*L+l];
+                auto * dst=r.transfer+size_t((q-r.r_begin)*L+l)*2*words;
+                ggml_backend_tensor_get_async(backend,plane.k,dst,size_t(r.begin)*D*2,words*2);
+                ggml_backend_tensor_get_async(backend,plane.v,dst+words,size_t(r.begin)*D*2,words*2);
+            }
+            ggml_backend_synchronize(backend);
+            // Prefill publishes packed rows atomically. Other consumers still
+            // require ordinary slices for checkpoints, continuation and E1.
+            if(!r.prefill)for(int i=0;i<n;++i)for(unsigned q=r.r_begin;q<r.r_end;++q){
+                llama_hl_slice s;s.position=r.begin+i;s.round=q+1;s.data.resize(L*D*2);
+                for(int l=0;l<L*2;++l){
+                    const auto * src=r.transfer+(size_t(q-r.r_begin)*L*2+l)*words+i*D;
+                    std::memcpy(s.data.data()+l*D,src,D*2);
+                }
+                out.slices.push_back(std::move(s));
+            }
+        }else if(r.prefill&&r.batch>1){
             // Each plane is contiguous along the position axis. Transfer a
             // span once, then transpose into the manager's per-position layout.
             out.slices.reserve(size_t(n)*R);

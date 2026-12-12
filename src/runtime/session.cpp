@@ -1,9 +1,12 @@
 #include "runtime/session.h"
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 
 namespace heteroloop {
 namespace {
+using Timer=std::chrono::steady_clock;
+double Since(Timer::time_point t){return std::chrono::duration<double,std::milli>(Timer::now()-t).count();}
 struct CancelPending {
     KvManager & store;GraphRequest request;
     CancelPending(KvManager & s,const GraphRequest & r):store(s){Reset(r);}
@@ -27,7 +30,9 @@ StepOutput InferenceSession::Finish(const StepKey & key,int32_t input,StagedResu
     if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
     if(x.status!=BackendStatus::OK||!Finite(x.logits))return {StepStatus::Error,0,0,std::move(x)};
     const auto sampled=int32_t(std::max_element(x.logits.begin(),x.logits.end())-x.logits.begin());
+    const auto publication=Timer::now();
     const auto status=owner_.Commit(x).get();
+    x.publish_ms=Since(publication);
     if(status!=CommitStatus::Committed){
         if(status==CommitStatus::Cancelled)return {StepStatus::Cancelled,0,0,{}};
         return {retry_conflict&&(status==CommitStatus::Conflict||status==CommitStatus::StaleGeneration)?StepStatus::Blocked:StepStatus::Error,0,0,{}};
@@ -83,9 +88,12 @@ StepOutput InferenceSession::AdvanceStep(const StepKey & key,int32_t input,unsig
     contract.allow_cross_backend=policy_.allow_calibrated_gpu_strict;
     GraphRequest r;r.id=next_id_++;r.begin=key.position;r.end=key.position+1;r.r_end=depth;r.tokens={input};r.device_generation=owner_.generation();
     ConfigureGraph(r,policy_);r.export_features=policy_.token_safety_guard;
+    const auto prepare=Timer::now();
     auto view=store_.AcquireRead(std::move(r),contract,policy_);
     if(!view.request)return {StepStatus::Blocked,0,0,{}};
-    return Finish(key,input,RunPrepared(std::move(*view.request)));
+    const auto duration=Since(prepare);
+    auto x=RunPrepared(std::move(*view.request));x.prepare_ms=duration;
+    return Finish(key,input,std::move(x));
 }
 StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t input,const TokenExitPolicy & exit_policy,bool allow_early_exit,
     const std::function<void(const StagedResult &,const TokenExitDecision &)> & trace,const std::function<bool()> & admitted,
@@ -106,7 +114,9 @@ StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t inp
         r.r_begin=begin;r.r_end=end;r.tokens={input};r.device_generation=owner_.generation();ConfigureGraph(r,policy_);
         r.export_features=true;r.current_round_features=true;r.export_attention_probe=exit_policy.max_far_attention.has_value();return r;};
     ReadContract contract;contract.end=key.position;contract.round=allow_early_exit?exit_policy.min_depth:4;contract.prefix_epoch=key.epoch;
+    auto preparing=Timer::now();
     auto view=store_.AcquireRead(request(0,contract.round),contract,strict);
+    double prepare_ms=Since(preparing);
     auto restore=[&](const KvReadView & blocked){
         if(blocked.decision.action!=BarrierAction::Blocked||!repair_history||cancelled_||
            exit_policy.history_repair=="restart_full"||(admitted&&!admitted()))return false;
@@ -114,9 +124,12 @@ StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t inp
         if(exit_policy.history_repair=="continue_full")needed.round=kRounds;
         return repair_history(needed)&&!cancelled_&&(!admitted||admitted());
     };
-    if(!view.request&&restore(view))view=store_.AcquireRead(request(0,contract.round),contract,strict);
+    if(!view.request&&restore(view)){
+        preparing=Timer::now();view=store_.AcquireRead(request(0,contract.round),contract,strict);
+        prepare_ms+=Since(preparing);
+    }
     if(!view.request)return {StepStatus::Blocked,0,0,{}};
-    auto x=RunPrepared(std::move(*view.request));CancelPending cancel{store_,x.request};
+    auto x=RunPrepared(std::move(*view.request));CancelPending cancel{store_,x.request};x.prepare_ms=prepare_ms;
     for(;;){
         if(cancelled_||x.status==BackendStatus::CANCELLED)return {StepStatus::Cancelled,0,0,{}};
         if(x.status!=BackendStatus::OK||!Finite(x.logits)||!Finite(x.hidden))return {StepStatus::Error,0,0,{}};
@@ -129,12 +142,15 @@ StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t inp
         if(admitted&&!admitted())return {StepStatus::Blocked,0,0,{}};
         auto next=request(x.request.r_end,x.request.r_end+1);next.token_continuation=true;next.skip_tok_embd=true;next.hidden=x.hidden;
         contract.round=next.r_end;
+        preparing=Timer::now();
         auto continuation=store_.ContinueToken(next,x,contract,strict,owner_.generation());
+        prepare_ms+=Since(preparing);
         // No manager lock is held while the owner repairs history. Retain
         // the unpublished ticket, hidden, slices and snapshot lease. Never
         // rebase a stale ticket onto the new prefix, even after a valid repair.
         if(!continuation.request&&restore(continuation)){
-            continuation=store_.ContinueToken(std::move(next),x,contract,strict,owner_.generation());
+            preparing=Timer::now();continuation=store_.ContinueToken(std::move(next),x,contract,strict,owner_.generation());
+            prepare_ms+=Since(preparing);
         }
         if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
         if(!continuation.request){if(trace)trace(x,{false,"history_not_ready_or_changed"});return {StepStatus::Blocked,0,0,{}};}
@@ -142,6 +158,7 @@ StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t inp
         auto slices=std::move(x.slices);for(auto & s:y.slices)slices.push_back(std::move(s));y.slices=std::move(slices);
         y.elapsed_ms+=x.elapsed_ms;y.graph_compute_ms+=x.graph_compute_ms;y.backend_wall_ms+=x.backend_wall_ms;
         y.import_ms+=x.import_ms;y.readback_ms+=x.readback_ms;y.workspace_ms+=x.workspace_ms;
+        y.prepare_ms=prepare_ms;
         y.admission_wait_ms+=x.admission_wait_ms;y.admission_probe_ms+=x.admission_probe_ms;y.queue_wait_ms+=x.queue_wait_ms;
         x=std::move(y);
         cancel.Reset(x.request);

@@ -329,6 +329,12 @@ CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t gene
     if (result.status == BackendStatus::CANCELLED) return CommitStatus::Cancelled;
     if (result.status != BackendStatus::OK || !result.staging_visible || r.snapshot.prefix_epoch != state_.prefix_epoch)
         return CommitStatus::Conflict;
+    const bool packed=bool(result.packed_prefill);
+    if(packed||result.packed_words){
+        if(!packed||!r.prefill||layout_.segmented()||reference_domain_!=ReferenceDomain::CUDA||
+           r.begin!=state_.length||r.end<=r.begin||!result.slices.empty()||planes_.width()%2||
+           result.packed_words!=size_t(r.end-r.begin)*planes_.words_per_token()*kRounds)return CommitStatus::Invalid;
+    }
     if(layout_.segmented())return publish?CommitModule(result):CommitStatus::Invalid;
     if (r.begin >= r.end || r.end > state_.slots.size() || r.r_begin >= r.r_end || r.r_end > 4) return CommitStatus::Invalid;
     auto matches = [&](const ReadStamp & s) {
@@ -347,7 +353,7 @@ CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t gene
     for(const auto & s:r.read_set)if(!reads.emplace(s.position,s.round).second)return CommitStatus::Invalid;
     for(unsigned p=0;p<r.begin;++p)for(unsigned q=1;q<=r.r_end;++q)if(!reads.count({p,q}))return CommitStatus::Invalid;
     if(r.recovery)for(unsigned p=r.begin;p<r.end;++p)if(!reads.count({p,r.r_begin}))return CommitStatus::Invalid;
-    if (result.slices.size() != r.target_set.size()) return CommitStatus::Invalid;
+    if (!packed&&result.slices.size() != r.target_set.size()) return CommitStatus::Invalid;
     std::set<std::pair<unsigned,unsigned>> coords;
     for (const auto & s : result.slices) {
         if (s.position < r.begin || s.position >= r.end || s.round <= first_round || s.round > r.r_end ||
@@ -397,7 +403,8 @@ CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t gene
         stats_.preserved_replay_slots+=uint64_t(unchanged)*(r.end-r.begin);
     }
     // Shadow payload has already been validated in full; host copies cannot partially fail.
-    for (const auto & s : result.slices) if(s.round>unchanged)planes_.Write(s);
+    if(packed)planes_.WritePacked(r.begin,r.end,result.packed_prefill.get(),result.packed_words);
+    else for (const auto & s : result.slices) if(s.round>unchanged)planes_.Write(s);
     // Upgrading a source invalidates conservative dependent suffixes, including materialized copies.
     for (unsigned p = r.begin; p < state_.length; ++p) {
         for (unsigned q = 1; q <= 4; ++q) {
@@ -411,7 +418,7 @@ CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t gene
             }
         }
     }
-    for (const auto & s : result.slices) {
+    for (const auto & s : r.target_set) {
         if(s.round<=unchanged)continue;
         auto & slot = state_.slots[s.position][s.round-1];
         const auto & a=ancestry[s.round-1];

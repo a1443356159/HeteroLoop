@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import statistics
 import socket
 import subprocess
 import time
@@ -52,6 +53,24 @@ def verify_events(rows,mode):
     elif mode=='baseline':
         summaries=[r for r in rows if r['event']=='baseline_comparison']
         if len(summaries)!=1 or not summaries[0]['sampled_ids_equal']:raise RuntimeError('Baseline output mismatch')
+    elif mode=='throughput':
+        phases=[r for r in rows if r['event']=='throughput_phase']
+        native=[r for r in rows if r['event']=='native_context']
+        if not phases:raise RuntimeError('Missing timed phases')
+        path=phases[0]['path']
+        if (path in ('native','serial','continuous'))!=bool(native):raise RuntimeError('Wrong runtime path')
+        counts={'mixed':272} if path in ('serial','continuous') else {'prefill':128,'decode':32}
+        if [(p['trial'],p['phase']) for p in phases]!=[(i,s) for i in range(4) for s in counts]:
+            raise RuntimeError('Missing throughput samples')
+        for p in phases:
+            if p['tokens']!=counts[p['phase']] or p['warmup']!=(p['trial']==0) or p['wall_ms']<=0 or not p['top1']:
+                raise RuntimeError('Invalid timing or token count')
+            if p['phase']=='mixed':
+                if p['requests']!=4 or p['prefilled']!=208 or p['decoded']!=64 or len(p['top1'])!=68:raise RuntimeError('Sequence accounting')
+                if path=='continuous' and not (p['refills'] and p['mixed_steps'] and p['multi_sequence_steps']):raise RuntimeError('Missing live refill')
+                if path=='serial' and (p['refills'] or p['mixed_steps'] or p['multi_sequence_steps']):raise RuntimeError('Serial isolation')
+            elif len(p['top1'])!=p['logical_batches']:raise RuntimeError('Missing output row')
+            if path=='runtime' and p['foreground_rounds']!=4*p['tokens']:raise RuntimeError('Unexpected B0 depth')
     elif mode=='agent':
         turns=[r for r in rows if r['event']=='agent_turn']
         math=[r for r in rows if r['event']=='agent_math']
@@ -98,7 +117,7 @@ def main():
     global GPU
     import fcntl
     parser=argparse.ArgumentParser();parser.add_argument('--label',required=True);parser.add_argument('--build-label',required=True)
-    parser.add_argument('--suite',choices=['accuracy','system','kv','agent'],default='accuracy')
+    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed'],default='accuracy')
     parser.add_argument('--gpu-uuid',default=GPU)
     args=parser.parse_args()
     if not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',args.gpu_uuid):raise ValueError('Explicit GPU UUID required')
@@ -130,6 +149,17 @@ def main():
         ('baseline-runtime-first','baseline',['--ablation','B0','--config','configs/demo_b0.json','--warmup-tokens','2','--measure-tokens','8','--baseline-order','runtime_first']),
         ('generate-r4','generate',['--ablation','B0','--config','configs/demo_b0.json','--max-new-tokens','8']),
         ('generate-token-confidence','generate',['--experiment','custom','--config','configs/token_adaptive.json','--token-exit-config','experiments/token_exit/experimental_logits.json','--max-new-tokens','8'])]
+    if args.suite=='speed':
+        controls={}
+        full=['--ablation','B0','--config','configs/demo_b0.json']
+        joint=['--experiment','custom','--config','configs/token_adaptive.json','--token-exit-config','experiments/token_exit/joint_chunk.json']
+        agent=['--prompt-file','prompts/agent_math.json','--max-new-tokens','96','--prefill-batch','128']
+        cases=[]
+        for path,b in [('native',128),('runtime',128),('runtime',1),('joint',128),('serial',128),('continuous',128)]:
+            opts=['--prompt-file','prompts/throughput.txt','--throughput-path',path,'--prefill-batch',str(b)]
+            cases.append((path+'-'+str(b),'throughput',opts+(joint if path=='joint' else full)))
+        cases.extend([('agent-full','agent',agent+full),('agent-joint','agent',agent+joint),
+                      ('e1-primary','e1_equiv',full+['--e1-recovery-lane','primary'])])
     if args.suite=='agent':
         agent=['--prompt-file','prompts/agent_math.json','--max-new-tokens','96']
         full=['--ablation','B0','--config','configs/demo_b0.json']
@@ -200,6 +230,36 @@ def main():
                 if process.returncode:raise RuntimeError('CUDA CLI failed: '+name)
                 rows=[json.loads(line) for line in (run/'events.jsonl').read_text().splitlines() if line.strip()]
                 verify_events(rows,mode)
+                if mode=='throughput':
+                    tokens=next(r['input_ids'] for r in rows if r['event']=='throughput_inputs')
+                    if controls.setdefault('inputs',tokens)!=tokens:raise RuntimeError('Throughput history changed')
+                    graphs=checks=continuations=packed=0
+                    for r in rows:
+                        if r['event']=='cuda_admission':graphs+=1
+                        if r['event']=='token_exit_decision':
+                            checks+=1
+                            continuations+=r['round_begin']>0 and r['reason']!='history_not_ready_or_changed'
+                        if r['event']=='prefill_batch':packed+=int(r['packed'])
+                        if r['event']=='throughput_phase':
+                            r.update(graphs=graphs,checks=checks,continuations=continuations,packed=packed)
+                            graphs=checks=continuations=packed=0
+                            if r['phase']=='decode':
+                                r['after_first_tps']=31000/(r['wall_ms']-r['first_batch_ms'])
+                                r['depth_counts']=[r.get('depths',[]).count(d) for d in range(1,5)]
+                            if r['path']=='native':r['native_backend_tps']=1000*r['tokens']/r['backend_ms']
+                    record['phases']={}
+                    for phase in ['prefill','decode','mixed']:
+                        samples=[r for r in rows if r['event']=='throughput_phase' and not r['warmup'] and r['phase']==phase]
+                        if not samples:continue
+                        outputs=[p['top1'][-1:] if phase=='prefill' else p['top1'] for p in samples]
+                        reference=controls.setdefault(phase,outputs)
+                        if any(len(a)!=len(b) for a,b in zip(reference,outputs)):raise RuntimeError('Different outputs per stream')
+                        median={k:statistics.median(p[k] for p in samples) for k,v in samples[0].items()
+                                if type(v) in (int,float) and k not in ('schema_version','event_seq','monotonic_ms','trial')}
+                        record['phases'][phase]=dict(median=median,wall_ms=[p['wall_ms'] for p in samples],depth_counts=samples[0].get('depth_counts',[]),
+                            top1_agreement=[sum(x==y for x,y in zip(a,b)) for a,b in zip(reference,outputs)],
+                            compared_per_trial=len(outputs[0]),repeatable=all(o==outputs[0] for o in outputs))
+                        print(name,phase,round(median['tokens_per_second'],2),'tokens/s',record['phases'][phase]['top1_agreement'],flush=True)
                 if mode=='agent':
                     reused=name!='agent-cold'
                     turns=[r for r in rows if r['event']=='agent_turn']

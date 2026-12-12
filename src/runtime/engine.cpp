@@ -245,7 +245,9 @@ StepOutput HeteroLoopRuntime::Prefill(const std::vector<int32_t> & inputs){
     auto charge=std::shared_ptr<void>(new MemoryLease(*lease),[mem=memory_](void * p){
         auto * l=static_cast<MemoryLease *>(p);mem->Release(*l,true);delete l;
     });
+    const auto prep=std::chrono::steady_clock::now();
     auto view=kv_->AcquireRead(std::move(r),read,strict);
+    const double prepare_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-prep).count();
     if(!view.request)return {StepStatus::Blocked,0,0,{}};
     struct Cancel {KvManager & kv;const GraphRequest & r;~Cancel(){kv.Cancel(r);}} cancel{*kv_,*view.request};
     auto x=htp_->Submit(*view.request).get();
@@ -255,16 +257,21 @@ StepOutput HeteroLoopRuntime::Prefill(const std::vector<int32_t> & inputs){
     const int32_t next=int32_t(std::max_element(x.logits.begin(),x.logits.end())-x.logits.begin());
     // Move the large staging buffer through the normal publication channel.
     StagedResult payload;payload.request=x.request;payload.slices=std::move(x.slices);
+    const bool packed=bool(x.packed_prefill);
+    payload.packed_prefill=std::move(x.packed_prefill);payload.packed_words=x.packed_words;x.packed_words=0;
     payload.status=x.status;payload.numeric=x.numeric;payload.reference_domain=x.reference_domain;
     payload.staging_visible=x.staging_visible;
+    const auto publish=std::chrono::steady_clock::now();
     if(htp_->Commit(std::move(payload)).get()!=CommitStatus::Committed)return {StepStatus::Error,0,0,{}};
+    x.publish_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-publish).count();
+    x.prepare_ms=prepare_ms;
     const auto seq=kv_->Receipt(*view.request).value().commit_seq;
     x.request.snapshot_rows.reset();x.request.snapshot_slices.reset();x.request.snapshot_reservation.reset();
     x.request.kv_transaction.reset();x.host_reservation=std::move(charge);
     tokens_.insert(tokens_.end(),inputs.begin(),inputs.end());chunk_={};latest_features_.reset();
     work_.foreground+=n*kRounds;work_.committed_foreground+=n*kRounds;
     if(config_.telemetry)config_.telemetry->Emit("prefill_batch",now_,{{"begin",int(s.length)},{"tokens",int(n)},
-        {"depth",int(kRounds)},{"graph_ms",x.graph_compute_ms},{"backend_ms",x.backend_wall_ms},
+        {"depth",int(kRounds)},{"packed",packed},{"graph_ms",x.graph_compute_ms},{"backend_ms",x.backend_wall_ms},
         {"readback_ms",x.readback_ms},{"import_ms",x.import_ms},{"workspace_ms",x.workspace_ms}});
     return {StepStatus::Produced,next,seq,std::move(x)};
 }

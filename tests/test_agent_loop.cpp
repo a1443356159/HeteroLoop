@@ -77,9 +77,10 @@ struct Rig {
 const std::string add=R"({"tool":"add","args":{"a":7,"b":5}})";
 const std::string mul=R"({"tool":"mul","args":{"a":12,"b":3}})";
 const std::string done=R"({"final":"36"})";
-void turns(bool adaptive,bool reuse){
+void turns(bool adaptive,bool reuse,unsigned batch=1){
     Rig r(adaptive);r.replies={add,mul,done,R"({"final":"a}\"b"})"};r.slow=adaptive&&reuse;
     AgentOptions o;o.max_result_tokens=10;o.reuse_prefix=reuse;
+    o.prefill_batch=batch;
     AgentLoop loop(r.rt,"test",r.tools(),r.hooks());
     auto first=loop.Run({1,2,3},o);
     CHECK(first.answer=="36"&&first.calls==2&&first.result_tokens==6&&r.executed==2);
@@ -219,9 +220,60 @@ void rows(){
     CHECK(kv.Cancel(fresh.request));fresh={};CHECK(ledger->reserved()==held);
     a={};CHECK(!ledger->reserved());
 }
+void prefill(){
+    Rig r;
+    CHECK(r.rt.SubmitAgentEvent({"p","",1,1,0,AgentStage::PLANNING,AgentEventKind::StartRequest})==EventDisposition::Accepted);
+    rejects([&]{r.rt.Prefill({});});rejects([&]{r.rt.Prefill(AgentTokens(129,5));});
+    r.rt.SetDeviceAdmission(false);CHECK(r.rt.Prefill({4,5,6}).status==StepStatus::Blocked);
+    r.rt.SetDeviceAdmission(true);
+    AgentTokens input(128,3);input[127]=77;
+    auto first=r.rt.Prefill(input);
+    CHECK(first.status==StepStatus::Produced&&first.result.request.prefill&&first.result.logits.size()==256);
+    CHECK(r.rt.snapshot().length==128&&r.rt.snapshot().exact_prefix[3]==128&&r.hp->order.size()==1);
+    CHECK(r.rt.Prefill({11,12,13}).status==StepStatus::Produced);
+    auto prompt=input;prompt.insert(prompt.end(),{11,12,17});
+    CHECK(r.rt.AlignPrompt("p",prompt,true)==130);
+    CHECK(r.rt.Prefill({17}).status==StepStatus::Produced&&r.rt.snapshot().length==131);
+    r.hp->next_fault=MockFault::EarlyVisibility;
+    CHECK(r.rt.Prefill({9,8}).status==StepStatus::Error&&r.rt.snapshot().length==131);
+    const auto work=r.rt.FinishMeasurements();
+    CHECK(work.foreground==132*4&&work.foreground==work.committed_foreground&&r.rt.pending_debt()==0);
+    CHECK(r.rt.SubmitAgentEvent({"p","1",1,2,0,AgentStage::TOOL_WAIT,AgentEventKind::ToolIssued})==EventDisposition::Accepted);
+    rejects([&]{r.rt.Prefill({2});});
+}
+void packed(){
+    KvManager kv(16,4,{},64,ReferenceDomain::CUDA);kv.BindWriter(std::this_thread::get_id());
+    GraphRequest q;q.prefill=true;q.begin=0;q.end=3;q.tokens={8,9,10};q.snapshot.reference_domain=ReferenceDomain::CUDA;
+    constexpr size_t count=24*4*4*3;
+    std::shared_ptr<uint16_t> data(new uint16_t[count],std::default_delete<uint16_t[]>());
+    for(size_t i=0;i<count;++i)data.get()[i]=uint16_t(i+1);
+    StagedResult x;x.reference_domain=ReferenceDomain::CUDA;x.packed_prefill=data;x.packed_words=count;x.staging_visible=true;
+    x.request=kv.Prepare(q);--x.packed_words;
+    CHECK(kv.Commit(x,1)==CommitStatus::Invalid&&kv.AcquireSnapshot().length==0);
+    ++x.packed_words;x.request=kv.Prepare(q);x.request.prefill=false;
+    CHECK(kv.Commit(x,1)==CommitStatus::Invalid);
+    PlaneResidency resident;x.request=kv.Prepare(q);resident.Begin(x.request);
+    CHECK(kv.Cancel(x.request)&&PublishedRowVersion(x.request.kv_transaction)==0);
+    x.request=kv.Prepare(q);resident.Begin(x.request);CHECK(kv.Commit(x,1)==CommitStatus::Committed);
+    const auto seq=kv.published_seq();CHECK(PublishedRowVersion(x.request.kv_transaction)==seq);
+    q.begin=3;q.end=4;q.tokens={11};auto next=kv.Prepare(q);resident.Begin(next);
+    for(unsigned p=0;p<3;++p)for(unsigned d=1;d<=4;++d){
+        CHECK(resident.Hit({p,d,seq}));const auto v=kv.ReadSlice(p,d);
+        for(unsigned l=0;l<24;++l)for(unsigned h=0;h<2;++h)for(unsigned i=0;i<2;++i)
+            CHECK(v[l*4+h*2+i]==data.get()[(((d-1)*24+l)*2+h)*6+p*2+i]);
+    }
+    CHECK(kv.Cancel(next));CHECK(kv.RetainPrompt({8,9,10,99},true)==3);
+    q.snapshot.reference_domain=ReferenceDomain::HEXAGON;q.end=11;q.tokens.resize(8);
+    rejects([&]{validate_graph(q);});
+}
 void options(){
     for(const auto target:{CliTarget::Android,CliTarget::Cuda}){
         std::vector<std::string> args={"cli","--mode","agent","--model","m","--prompt-file","p","--ablation","B0"};
+        auto pp=args;pp.insert(pp.end(),{"--prefill-batch","4"});CHECK(ParseCli(pp,target).prefill_batch==4);
+        pp.back()="128";if(target==CliTarget::Android)rejects([&]{ParseCli(pp,target);});
+        pp[2]="throughput";pp.insert(pp.end(),{"--throughput-path","native","--capacity","512"});
+        if(target==CliTarget::Android)rejects([&]{ParseCli(pp,target);});
+        else CHECK(ParseCli(pp,target).mode==DeviceMode::Throughput);
         CHECK(ParseCli(args,target).reuse_prefix);
         args.insert(args.end(),{"--tool-cache","0"});CHECK(!ParseCli(args,target).reuse_tool_results);
         args.insert(args.end(),{"--prefix-reuse","0"});CHECK(!ParseCli(args,target).reuse_prefix);
@@ -234,6 +286,7 @@ int main(int argc,char ** argv){
     try{
         CHECK(argc==2);const std::string t=argv[1];
         if(t=="full")turns(false,true);else if(t=="cold")turns(false,false);else if(t=="joint")turns(true,true);
+        else if(t=="prefill")prefill();else if(t=="packed")packed();else if(t=="batch")turns(true,true,64);
         else if(t=="cache")cache();else if(t=="schema")schema();else if(t=="failures")failures();else if(t=="prefix")prefix();
         else if(t=="mirror")mirror();else if(t=="rows")rows();else if(t=="options")options();else throw std::invalid_argument("unknown agent test");
     }catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}

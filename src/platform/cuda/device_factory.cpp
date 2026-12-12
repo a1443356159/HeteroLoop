@@ -16,6 +16,32 @@ void CudaOptions::Validate() const {
 CudaDeviceFactory::CudaDeviceFactory(CudaOptions o,std::shared_ptr<PhysicalMemoryLedger> memory):options_(std::move(o)),host_memory_(std::move(memory)){options_.Validate();if(!host_memory_)throw std::invalid_argument("CUDA host ledger required");}
 #if defined(HETEROLOOP_CUDA_BACKEND)
 namespace {
+// One buffer per worker. A reference held by an uncommitted result forbids
+// reuse, including after cancellation. Fall back to the ordinary copy path
+// when a lease is still active or pinned allocation is unavailable.
+struct TransferPool {
+    std::shared_ptr<PhysicalMemoryLedger> host;
+    std::shared_ptr<uint16_t> base;
+    size_t capacity=0;
+    std::shared_ptr<uint16_t> Acquire(size_t words){
+        if(base&&base.use_count()!=1)return {};
+        if(words<=capacity&&base)return base;
+        base.reset();capacity=0;
+        static std::atomic<uint64_t> next{0};
+        auto lease=host->Reserve("cuda.transfer."+std::to_string(++next),words*sizeof(uint16_t));
+        if(!lease)return {};
+        auto * buffer=ggml_backend_buft_alloc_buffer(ggml_backend_cuda_host_buffer_type(),words*sizeof(uint16_t));
+        if(!buffer||ggml_backend_buffer_get_type(buffer)!=ggml_backend_cuda_host_buffer_type()||
+           !ggml_backend_buffer_is_host(buffer)||ggml_backend_buffer_get_size(buffer)!=lease->bytes){
+            if(buffer)ggml_backend_buffer_free(buffer);
+            host->Release(*lease,true);return {};
+        }
+        base=std::shared_ptr<uint16_t>(static_cast<uint16_t *>(ggml_backend_buffer_get_base(buffer)),
+            [buffer,memory=host,l=*lease](uint16_t *){ggml_backend_buffer_free(buffer);memory->Release(l,true);});
+        capacity=words;
+        return base;
+    }
+};
 // Discrete VRAM and host-authoritative KV have distinct physical budgets.
 // CUDA discovery and allocation are deferred to the owning submission thread.
 struct CudaResidency {
@@ -52,6 +78,8 @@ LlamaDeviceBindings binding(const CudaOptions & o,const std::shared_ptr<CudaResi
     LlamaDeviceBindings b;b.model=s->model;b.backend=s->backend;b.planes=s->planes;
     b.gpu_worker=secondary;b.graph_cache_enabled=o.policy.graph_cache_enabled;b.workspace_limit_bytes=o.workspace_bytes;
     b.import_snapshot=[s](const GraphRequest & r){return s->import(r,true);};
+    auto pool=std::make_shared<TransferPool>();pool->host=memory->host;
+    b.transfer_storage=[pool](size_t words){return pool->Acquire(words);};
     b.transfer=[](TransferDirection,TransportMode mode,const GraphRequest &){return mode==TransportMode::STAGING_COPY;};
     b.producer_fence=[s]{return s->fence();};
     b.prepare_workspace=[s,memory,sink=o.telemetry,secondary,floor=uint64_t(o.policy.mem_floor_mib)*MiB]{

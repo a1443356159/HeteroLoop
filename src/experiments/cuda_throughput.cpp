@@ -13,10 +13,12 @@ constexpr unsigned prompt_size=128,decode_size=32,trials=4;
 using Tokens=std::vector<int32_t>;
 struct ProfileTimes {
     double graph=0,backend=0,queue=0,import=0,readback=0,workspace=0;
+    double prepare=0,publish=0,first=0;
     unsigned batches=0;
     void Add(const StagedResult & x){
         ++batches;graph+=x.graph_compute_ms;backend+=x.backend_wall_ms;queue+=x.queue_wait_ms;
         import+=x.import_ms;readback+=x.readback_ms;workspace+=x.workspace_ms;
+        prepare+=x.prepare_ms;publish+=x.publish_ms;
     }
 };
 void Report(TelemetryEmitter & out,const CliConfig & c,unsigned t,const char * phase,unsigned count,
@@ -24,7 +26,8 @@ void Report(TelemetryEmitter & out,const CliConfig & c,unsigned t,const char * p
     Json::Array ids;for(int32_t id:selected)ids.emplace_back(id);
     fields.insert({{"path",c.throughput_path},{"phase",phase},{"trial",int(t)},{"warmup",t==0},
         {"tokens",int(count)},{"wall_ms",wall},{"tokens_per_second",1000*count/wall},
-        {"batch_limit",int(c.prefill_batch)},{"submissions",int(m.batches)},{"top1",std::move(ids)},
+        {"batch_limit",int(c.prefill_batch)},{"logical_batches",int(m.batches)},{"top1",std::move(ids)},
+        {"prepare_ms",m.prepare},{"publish_ms",m.publish},{"first_batch_ms",m.first},
         {"fixed_history",true},{"capacity",int(c.capacity)},{"graph_ms",m.graph},{"backend_ms",m.backend},
         {"queue_ms",m.queue},{"import_ms",m.import},{"readback_ms",m.readback},{"workspace_ms",m.workspace}});
     out.Emit("throughput_phase",MonotonicMs(),std::move(fields));
@@ -114,6 +117,7 @@ void NativeSingle(const CliConfig & c,const Tokens & input,TelemetryEmitter & ou
                     model.Append(input.at(pos),pos,0,j+1==n);
                 }
                 const auto result=model.Run(m);predictions.push_back(result.at(0));i+=n;
+                if(i==n)m.first=MonotonicMs()-start;
             }
             Report(out,c,t,prefill?"prefill":"decode",count,MonotonicMs()-start,m,predictions);
         }
@@ -154,6 +158,7 @@ void NativeSlots(const CliConfig & c,const Tokens & input,TelemetryEmitter & out
             }
             mixed+=has_prompt&&has_decode;paired+=order.size()>1;
             auto result=model.Run(stats);
+            if(stats.batches==1)stats.first=MonotonicMs()-start;
             if(result.size()!=order.size())throw std::runtime_error("native result routing");
             for(size_t i=0;i<order.size();++i){
                 auto & slot=slots[order[i]];const auto & job=jobs.at(slot.job);
@@ -201,6 +206,7 @@ void Runtime(const CliConfig & c,const Profile & profile,const Tokens & input,Te
                 if(step.status!=StepStatus::Produced)throw std::runtime_error("runtime throughput step failed");
                 m.Add(step.result);predictions.push_back(step.next_token);depths.emplace_back(int(step.result.request.r_end));
                 i+=n;
+                if(i==n)m.first=MonotonicMs()-start;
             }
             const auto work=rt.FinishMeasurements();const auto elapsed=MonotonicMs()-start;
             Report(out,c,t,prefill?"prefill":"decode",count,elapsed,m,predictions,

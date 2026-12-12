@@ -106,8 +106,10 @@ struct StagedResult {
     bool exact_dependency = false, staging_visible = false;
     double elapsed_ms = 0;
     double admission_wait_ms=0,admission_probe_ms=0,backend_wall_ms=0,graph_compute_ms=0,queue_wait_ms=0;
-    double import_ms=0,readback_ms=0,workspace_ms=0;
+    double import_ms=0,readback_ms=0,workspace_ms=0,prepare_ms=0,publish_ms=0;
     std::vector<KVSlice> slices;
+    std::shared_ptr<const uint16_t> packed_prefill;
+    size_t packed_words=0;
     std::vector<uint16_t> input_kv,output_kv;
     std::vector<float> hidden, logits;
     Features features;
@@ -120,7 +122,6 @@ inline void validate_graph(const GraphRequest & r, bool gpu = false) {
     const unsigned b = r.end - r.begin;
     if(r.prefill){
         const unsigned limit=r.snapshot.reference_domain==ReferenceDomain::CUDA?128:4;
-        if(gpu&&r.recovery)throw std::invalid_argument("prefill cannot be a repair");
         if(!b||b>limit||r.end>kContextLimit||r.r_begin||r.r_end!=kRounds||r.recovery||r.token_continuation||
            r.fixed_token_replay||r.export_features||r.current_round_features||r.skip_tok_embd||r.skip_lm_head||
            !r.hidden.empty()||r.tokens.size()!=b||(limit==4&&b==3))

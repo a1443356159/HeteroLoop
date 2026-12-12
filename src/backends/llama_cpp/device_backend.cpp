@@ -38,12 +38,19 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         q.graph_cache_enabled=r.graph_cache_enabled&&binding->graph_cache_enabled;
         q.workspace_limit_bytes=binding->workspace_limit_bytes;
         q.tokens=r.tokens;q.hidden=r.hidden;
+        std::shared_ptr<uint16_t> storage;
+        if(binding->transfer_storage){
+            const auto words=size_t(q.batch)*(q.r_end-q.r_begin)*24*4096;
+            storage=binding->transfer_storage(words);
+            if(storage){q.transfer=storage.get();q.transfer_words=words;}
+        }
         const auto start=std::chrono::steady_clock::now();
         llama_hl_result y;
         const auto status=llama_hl_run(*binding->model,binding->backend,binding->planes,q,y);
         if(status!=GGML_STATUS_SUCCESS){x.status=BackendStatus::SYNC_FAIL;return x;}
         x.graph_compute_ms=y.graph_compute_ms;
         x.readback_ms=y.readback_ms;
+        if(r.prefill&&storage){x.packed_prefill=std::move(storage);x.packed_words=q.transfer_words;}
         const auto reconciling=std::chrono::steady_clock::now();
         if(binding->reconcile_workspace&&!binding->reconcile_workspace()){x.status=BackendStatus::UNAVAILABLE;return x;}
         x.workspace_ms=std::chrono::duration<double,std::milli>(importing-initial+std::chrono::steady_clock::now()-reconciling).count();
