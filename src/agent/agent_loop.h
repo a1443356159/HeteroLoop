@@ -15,6 +15,7 @@ struct ToolCall {
 struct ToolSpec {
     std::map<std::string,ToolType> parameters; // required fields, no extra properties
     std::function<Json(const ToolCall &,const std::atomic_bool & cancelled)> execute;
+    bool pure=false; // Explicit contract: depends only on validated arguments, no side effects.
 };
 class ToolRegistry {
 public:
@@ -28,6 +29,7 @@ struct AgentOptions {
     unsigned min_calls=0,max_calls=4,max_action_tokens=96,max_result_tokens=128;
     unsigned timeout_ms=30000;
     bool reuse_prefix=true;
+    bool reuse_tool_results=true;
 };
 struct AgentHooks {
     std::function<double()> now_ms;
@@ -46,6 +48,7 @@ struct AgentTurn {
     AgentTokens transcript; // includes the final sampled token, which may not have KV yet
     std::string answer;
     unsigned calls=0,reused=0,prefilled=0,result_tokens=0,generated=0,protected_predictions=0;
+    unsigned cache_hits=0;
 };
 class AgentLoop {
 public:

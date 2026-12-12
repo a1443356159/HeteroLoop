@@ -41,7 +41,7 @@ struct Rig {
             if(!r.skip_lm_head)x.logits.resize(256,0);
         };
     }
-    ToolRegistry tools(){
+    ToolRegistry tools(bool pure=false){
         ToolRegistry tools;
         for(const std::string name:{"add","mul"}){
             tools.Add(name,{{{"a",ToolType::Integer},{"b",ToolType::Integer}},[this](const ToolCall & call,const std::atomic_bool & cancel){
@@ -50,7 +50,7 @@ struct Rig {
                 if(slow)for(int i=0;i<60&&!cancel.load();++i)std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 const int a=int(call.arguments.at("a").number()),b=int(call.arguments.at("b").number());
                 return Json(call.name=="add"?a+b:a*b);
-            }});
+            },pure});
         }
         return tools;
     }
@@ -107,6 +107,28 @@ void turns(bool adaptive,bool reuse){
     CHECK(adaptive?shallow>0:shallow==0);
     if(adaptive&&reuse)CHECK(r.rt.FinishMeasurements().background_secondary>0);
     loop.Close();loop.Close();rejects([&]{loop.Run({1},o);});
+}
+void cache(){
+    for(unsigned mode=0;mode<3;++mode){
+        Rig r(false);
+        r.replies={add,add,R"({"tool":"mul","args":{"a":7,"b":5}})",done,add,done};
+        AgentOptions o;o.max_result_tokens=10;o.reuse_tool_results=mode!=1;
+        AgentLoop loop(r.rt,"cache",r.tools(mode!=0),r.hooks());
+        auto first=loop.Run({1},o);
+        CHECK(first.calls==3&&first.cache_hits==(mode==2?1u:0u));
+        CHECK(r.values==std::vector<int>({12,12,35}));
+        CHECK(r.executed==3-first.cache_hits);
+        first.transcript.push_back(18);
+        auto next=loop.Run(first.transcript,o);
+        CHECK(!next.cache_hits&&next.calls==1&&r.executed==4-first.cache_hits);
+        unsigned issued=0,returned=0;
+        for(const auto & event:r.events){
+            issued+=event.kind==AgentEventKind::ToolIssued;
+            returned+=event.kind==AgentEventKind::ToolReturned;
+        }
+        CHECK(issued==returned&&issued==r.executed);
+        loop.Close();
+    }
 }
 void schema(){
     for(const auto & response:std::vector<std::string>{
@@ -192,6 +214,7 @@ void options(){
     for(const auto target:{CliTarget::Android,CliTarget::Cuda}){
         std::vector<std::string> args={"cli","--mode","agent","--model","m","--prompt-file","p","--ablation","B0"};
         CHECK(ParseCli(args,target).reuse_prefix);
+        args.insert(args.end(),{"--tool-cache","0"});CHECK(!ParseCli(args,target).reuse_tool_results);
         args.insert(args.end(),{"--prefix-reuse","0"});CHECK(!ParseCli(args,target).reuse_prefix);
         args[2]="generate";rejects([&]{ParseCli(args,target);});
         args[2]="agent";args.insert(args.end(),{"--tool-window-ms","400"});rejects([&]{ParseCli(args,target);});
@@ -202,7 +225,7 @@ int main(int argc,char ** argv){
     try{
         CHECK(argc==2);const std::string t=argv[1];
         if(t=="full")turns(false,true);else if(t=="cold")turns(false,false);else if(t=="joint")turns(true,true);
-        else if(t=="schema")schema();else if(t=="failures")failures();else if(t=="prefix")prefix();
+        else if(t=="cache")cache();else if(t=="schema")schema();else if(t=="failures")failures();else if(t=="prefix")prefix();
         else if(t=="mirror")mirror();else if(t=="rows")rows();else if(t=="options")options();else throw std::invalid_argument("unknown agent test");
     }catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}
 }

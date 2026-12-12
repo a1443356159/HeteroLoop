@@ -21,6 +21,7 @@ struct CliConfig {
     unsigned ablation=5,capacity=2048;
     double tool_window_ms=-1,probe_timeout_ms=1000;
     bool matrix=false,help=false,reuse_prefix=true;
+    bool reuse_tool_results=true;
     DeviceMode mode=DeviceMode::Unit;
     Json::Object file_values,overrides;
     PolicyConfig Effective(unsigned arm) const;

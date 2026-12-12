@@ -76,7 +76,16 @@ def verify_events(rows,mode):
         prefills=[r for r in rows if r['event']=='agent_prefill' and r['result']]
         if len(prefills)!=len(tools) or any(p['evaluated']!=t['result_tokens'] for p,t in zip(prefills,tools) if not t['history_rebuilt']):
             raise RuntimeError('Unexpected result prefill')
-        if len([r for r in rows if r['event']=='agent_summary'])!=1:raise RuntimeError('Agent did not close')
+        summaries=[r for r in rows if r['event']=='agent_summary']
+        if len(summaries)!=1:raise RuntimeError('Agent did not close')
+        seen=set()
+        for result,tool in zip(math,tools):
+            key=tool['turn'],result['name'],tuple(sorted(result['arguments'].items()))
+            if tool['cache_hit']!=(key in seen and requests[tool['turn']-1]['tool_cache']):raise RuntimeError('Tool cache mismatch')
+            if tool['cache_hit'] and tool['wait_ms']!=0:raise RuntimeError('Synthetic wait for cached result')
+            seen.add(key)
+        hits=sum(t['cache_hit'] for t in tools)
+        if summaries[0]['executions']!=len(ids)-hits or sum(t['tool_cache_hits'] for t in turns)!=hits:raise RuntimeError('Tool execution count')
     elif mode=='generate':
         if not any(r['event']=='generation_summary' and r['generated_tokens']>0 for r in rows):raise RuntimeError('No generated tokens')
     elif mode=='e6_matrix':

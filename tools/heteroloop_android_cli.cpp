@@ -469,6 +469,7 @@ static void run_agent(const CliConfig & c,const Profile & profile,const PolicyCo
     std::vector<std::pair<std::string,AgentOptions>> tasks;
     for(const auto & turn:turns){
         AgentOptions options;options.reuse_prefix=c.reuse_prefix;options.max_action_tokens=c.max_new_tokens;
+        options.reuse_tool_results=c.reuse_tool_results;
         for(const auto & item:turn.object()){
             if(item.first=="user")continue;
             const double n=item.second.number();
@@ -487,7 +488,7 @@ static void run_agent(const CliConfig & c,const Profile & profile,const PolicyCo
             [](const ToolCall & call,const std::atomic_bool &){
                 const int a=int(call.arguments.at("a").number()),b=int(call.arguments.at("b").number());
                 return Json(call.name=="add"?a+b:a*b);
-            }});
+            },true});
     }
     auto thermal=thermal_monitor(c);auto memory=ledger(policy);auto pair=create_pair(c,policy,memory,&out,thermal);
     RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;
@@ -507,17 +508,19 @@ static void run_agent(const CliConfig & c,const Profile & profile,const PolicyCo
         return codec.Result(value);
     };
     AgentLoop loop(runtime,"agent",std::move(tools),std::move(h));
-    const std::string instructions=R"(Use JSON actions. Available tools: add, mul. Arguments a and b are integers from -9999 to 9999. Example: {"tool":"add","args":{"a":2,"b":3}}. Use the Result to choose the next action. End with {"final":"5"}. Give only the answer in final.)";
-    AgentTokens history;unsigned total=0;
+    const std::string instructions=R"(You are a calculator. Use JSON actions. Tool add computes a+b. Tool mul computes a*b. Both take integer arguments a and b. Use each Result for the next operation. Never repeat an operation. Once the calculation is complete, put the last Result in the final field as a numeric string.)";
+    AgentTokens history;unsigned total=0,hits=0;
     for(const auto & task:tasks){
         out.Emit("agent_request",MonotonicMs(),{{"min_calls",int(task.second.min_calls)},{"max_calls",int(task.second.max_calls)},
+            {"tool_cache",c.reuse_tool_results},
             {"chat_template",codec.fallback()?"chatml":"model"},{"prefix_reuse",c.reuse_prefix},{"sampling","llama_grammar_greedy"}});
         auto result=loop.Run(codec.Prompt(history,task.first,instructions),task.second);
         out.Emit("agent_answer",MonotonicMs(),{{"answer",result.answer},{"calls",int(result.calls)}});
-        total+=result.calls;history=std::move(result.transcript);
+        total+=result.calls;hits+=result.cache_hits;history=std::move(result.transcript);
     }
     loop.Close();runtime.FinishMeasurements();
     out.Emit("agent_summary",MonotonicMs(),{{"turns",int(tasks.size())},{"calls",int(total)},{"prefix_reuse",c.reuse_prefix},
+        {"executions",int(total-hits)},{"tool_cache_hits",int(hits)},
         {"tool_execution","local_math"},{"simulation",false},{"task_accuracy_claimed",false},{"acceptance_signed",false}});
 }
 int main(int argc,char ** argv) {

@@ -159,6 +159,7 @@ AgentTurn AgentLoop::Run(const AgentTokens & prompt,const AgentOptions & options
        !options.timeout_ms||options.timeout_ms>600000)throw std::invalid_argument("invalid agent turn or budget");
     running_=true;++turn_;revision_=0;
     AgentTurn out;out.transcript=prompt;
+    std::map<std::pair<std::string,std::string>,Json> results; // scoped to one user turn
     try{
         const auto started=Now();
         auto prefill=[&](bool result){
@@ -208,6 +209,7 @@ AgentTurn AgentLoop::Run(const AgentTokens & prompt,const AgentOptions & options
                 if(!can_finish||obj.size()!=1)throw std::runtime_error("invalid final action");
                 out.answer=obj.at("final").string();
                 Trace("agent_turn",{{"calls",int(out.calls)},{"prefilled",int(out.prefilled)},{"reused",int(out.reused)},
+                    {"executions",int(out.calls-out.cache_hits)},{"tool_cache_hits",int(out.cache_hits)},
                     {"result_tokens",int(out.result_tokens)},{"generated",int(out.generated)},
                     {"protected_predictions",int(out.protected_predictions)},{"prefix_reuse",options.reuse_prefix},
                     {"wall_ms",Now()-started},{"last_return_to_answer_ms",returned<0?Json():Json(Now()-returned)}});
@@ -219,14 +221,26 @@ AgentTurn AgentLoop::Run(const AgentTokens & prompt,const AgentOptions & options
             const auto & spec=tools_.Validate(call);
             if(out.transcript.size()+options.max_result_tokens>=runtime_.capacity())
                 throw std::runtime_error("insufficient context for tool result");
-            // The final brace was selected at full depth. Feeding it back
-            // predicts no argument. Its deeper KV can be prepared during I/O.
-            step=Step(out.transcript.back(),false);
-            Event(AgentStage::TOOL_WAIT,AgentEventKind::ToolIssued,id);
-            const auto issued=Now();
-            const auto value=Execute(call,spec,options.timeout_ms);
-            returned=Now();
-            Event(AgentStage::RESULT_REASONING,AgentEventKind::ToolReturned,id);
+            const bool reusable=spec.pure&&options.reuse_tool_results;
+            const auto key=std::make_pair(call.name,reusable?Json(call.arguments).Dump():std::string());
+            const auto previous=results.find(key);
+            const bool hit=previous!=results.end();
+            // The brace was selected at full depth. Its KV can be repaired
+            // during I/O. A cached result provides no such waiting window.
+            step=Step(out.transcript.back(),hit);
+            double wait=0;
+            Json value;
+            if(hit){
+                value=previous->second;++out.cache_hits;returned=Now();
+                Event(AgentStage::RESULT_REASONING,AgentEventKind::StageChanged);
+            }else{
+                Event(AgentStage::TOOL_WAIT,AgentEventKind::ToolIssued,id);
+                const auto issued=Now();
+                value=Execute(call,spec,options.timeout_ms);
+                returned=Now();wait=returned-issued;
+                Event(AgentStage::RESULT_REASONING,AgentEventKind::ToolReturned,id);
+                if(reusable&&value.Dump().size()<=65536)results.emplace(key,value);
+            }
             ++out.calls;Observe();
             auto result=hooks_.format_result(call,value);
             if(result.empty()||result.size()>options.max_result_tokens)throw std::runtime_error("invalid tool result size");
@@ -236,7 +250,7 @@ AgentTurn AgentLoop::Run(const AgentTokens & prompt,const AgentOptions & options
             if(options.reuse_prefix)Strict();
             const auto ready=Now();
             Trace("agent_tool",{{"call_id",id},{"name",call.name},{"result_tokens",int(result.size())},
-                {"wait_ms",returned-issued},{"strict_ms",ready-barrier},{"history_rebuilt",!options.reuse_prefix}});
+                {"cache_hit",hit},{"wait_ms",wait},{"strict_ms",ready-barrier},{"history_rebuilt",!options.reuse_prefix}});
             step=prefill(true);
         }
     }catch(...){closed_=true;running_=false;runtime_.Cancel();throw;}
