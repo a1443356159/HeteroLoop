@@ -211,4 +211,98 @@ void RunCudaLoopSuite(const CliConfig & c,const Tokens & input,TelemetryEmitter 
         {"ledger_peak_bytes",double(mem->peak())},{"pending",int(kv.Stats().pending)}});
     if(!verified)throw std::runtime_error("paired equivalence failed");
 }
+// End-to-end greedy runtime control. Include the projection, consumer,
+// ledger, commits, telemetry and actual Strict catch-up in wall time.
+// An untimed forced R4 replay follows precisely the R2 output trajectory.
+void RunCudaRecoverySuite(const CliConfig & c,const Profile & profile,const Tokens & input,TelemetryEmitter & out){
+    const auto host=ReadSystemMemory();
+    if(!host.mem_known)throw std::runtime_error("no host memory observation");
+    auto mem=std::make_shared<PhysicalMemoryLedger>(host.mem_available,host.mem_available,
+        uint64_t(c.Effective(c.ablation).mem_floor_mib)*MiB);
+    const auto charge=mem->Reserve("runtime.comparison",128*MiB);
+    if(!charge)throw std::runtime_error("runtime comparison memory");
+    struct Release{PhysicalMemoryLedger & mem;MemoryLease l;~Release(){mem.Release(l,true);}} release{*mem,*charge};
+    const Tokens seed(input.begin(),input.begin()+prompt);
+    Run control;
+    // A single model stays warm per arm. 0 is demand-only, 4 is the untimed reference.
+    for(unsigned cap:{0u,4u,1u,2u,3u}){
+        const bool full=cap==4;
+        RuntimeConfig cfg;cfg.capacity=c.capacity;cfg.words_per_layer=4096;cfg.physical_memory=mem;
+        cfg.capture_device_snapshots=cfg.reuse_snapshot_rows=true;cfg.telemetry=&out;
+        cfg.policy=c.Effective(c.ablation);
+        if(full)cfg.policy.fixed_output_depth=4;
+        else{
+            cfg.consumer=c.consumer;
+            if(cap)cfg.consumer->lookahead->max_paired_rows=cap;
+            else cfg.policy.timing_policy="on_demand";
+        }
+        CudaOptions opts;opts.model=c.model;opts.capacity=c.capacity;opts.device=c.cuda_device;
+        opts.vram_floor_bytes=uint64_t(c.cuda_vram_floor_mib)*MiB;opts.policy=cfg.policy;opts.telemetry=&out;
+        auto pair=CudaDeviceFactory(opts,mem).CreatePair();
+        HeteroLoopRuntime rt(profile,std::move(pair.htp),std::move(pair.gpu),cfg);
+        RecoveryWork before;
+        for(unsigned trial=0;trial<=(full?0:kRecoveryTrials);++trial){
+            Run v;v.scores.reserve(steps);v.inputs.reserve(steps);v.outputs.reserve(steps);
+            rt.AlignPrompt("live",seed,false);
+            auto stage=[&](AgentStage phase,AgentEventKind kind,unsigned revision){
+                AgentEvent e{"live","",trial+1,revision,uint64_t(MonotonicMs()*1000),phase,kind};
+                if(rt.SubmitAgentEvent(e)!=EventDisposition::Accepted)throw std::runtime_error("live stage");
+            };
+            stage(AgentStage::PLANNING,AgentEventKind::StartRequest,1);
+            const auto start=MonotonicMs();
+            auto prefill=rt.Prefill(seed);
+            v.prefill=MonotonicMs()-start;
+            if(prefill.status!=StepStatus::Produced)throw std::runtime_error("live prefill failed");
+            int32_t token=prefill.next_token;
+            stage(AgentStage::FINAL_RESPONSE,AgentEventKind::StageChanged,2);
+            const auto begin=MonotonicMs();auto last=begin;
+            for(unsigned i=0;i<steps;++i){
+                if(full)token=control.inputs.at(i);
+                v.inputs.push_back(token);
+                rt.Tick(last,true);
+                RouterInput router;router.future_demand_probability=1; // a known Strict reader follows this segment
+                auto x=rt.AdvanceStep(token,router);
+                if(x.status!=StepStatus::Produced||x.result.request.r_end!=(full?4u:2u))throw std::runtime_error("live decode failed");
+                token=x.next_token;v.outputs.push_back(token);v.scores.push_back(std::move(x.result.logits));
+                const auto now=MonotonicMs();v.gaps.emplace_back(now-last);last=now;
+            }
+            const auto snapshot=rt.snapshot();
+            ReadContract read;read.end=snapshot.length;read.round=4;read.prefix_epoch=snapshot.prefix_epoch;
+            v.pending=read.end-snapshot.exact_prefix[3];
+            if(rt.EnsureRead(read,cfg.policy.strict_escalation_ms).action!=BarrierAction::Pass)
+                throw std::runtime_error("live recovery drain failed");
+            const auto done=MonotonicMs();v.wall=done-begin;v.drain=done-last;
+            const auto work=rt.FinishMeasurements();
+            const auto background=work.background_primary-before.background_primary;
+            const auto strict=work.catchup-before.catchup;
+            if(read.end!=prompt+steps||rt.snapshot().exact_prefix[3]!=read.end||rt.pending_debt()||
+               work.discarded_repair||work.foreground!=work.committed_foreground||work.replay||work.background_secondary||
+               background+strict!=(full?0u:steps*2)||work.optional_reserved!=work.background_primary)
+                throw std::runtime_error("live recovery accounting");
+            before=work;
+            auto probe=rt.ProbeReference(input.at(prompt+steps));
+            if(probe.status!=BackendStatus::OK||probe.request.SnapshotSize()!=size_t(read.end)*4)
+                throw std::runtime_error("incomplete live probe");
+            v.probe=std::move(probe.logits);v.kv.reserve(size_t(steps)*4*24*4096);
+            for(size_t i=size_t(prompt)*4;i<probe.request.SnapshotSize();++i){
+                const auto & row=probe.request.SnapshotAt(i);
+                if(row.position!=i/4||row.round!=i%4+1)throw std::runtime_error("live KV order");
+                v.kv.insert(v.kv.end(),row.data.begin(),row.data.end());
+            }
+            const bool first=!cap&&!trial;
+            const auto & ref=first?v:control;
+            Difference words,logits,deep;
+            words.Add(ref.kv,v.kv);deep.Add(ref.probe,v.probe);
+            if(!full)for(unsigned i=0;i<steps;++i)logits.Add(ref.scores.at(i),v.scores.at(i));
+            if(words.changed||deep.changed||logits.changed||ref.inputs!=v.inputs||(!full&&ref.outputs!=v.outputs))
+                throw std::runtime_error("live recovery differs from control");
+            out.Emit("live_recovery",MonotonicMs(),{{"cap",int(cap)},{"reference",full},{"trial",int(trial)},
+                {"steps",int(steps)},{"prefill_ms",v.prefill},{"wall_ms",v.wall},{"drain_ms",v.drain},
+                {"output_gaps_ms",std::move(v.gaps)},{"pending_at_last_output",int(v.pending)},
+                {"background",int(background)},{"catchup",int(strict)},{"inputs",ids(v.inputs)},{"outputs",ids(v.outputs)},
+                {"kv_fp16",words.Summary()},{"probe_fp32",deep.Summary()},{"r2_logits",logits.Summary()}});
+            if(first)control=std::move(v);
+        }
+    }
+}
 } // namespace heteroloop

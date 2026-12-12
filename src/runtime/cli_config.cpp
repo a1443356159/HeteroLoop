@@ -85,7 +85,7 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
             c.prefill_batch=unsigned(n);batch_option=true;
         }
         else if(a=="--throughput-path"&&target==CliTarget::Cuda){
-            if(v!="native"&&v!="runtime"&&v!="staged"&&v!="joint"&&v!="continuous"&&v!="serial"&&v!="loop-suite")throw std::invalid_argument("invalid throughput path");
+            if(v!="native"&&v!="runtime"&&v!="staged"&&v!="joint"&&v!="continuous"&&v!="serial"&&v!="loop-suite"&&v!="recovery")throw std::invalid_argument("invalid throughput path");
             c.throughput_path=v;
         }
         else if(a=="--dataset-file"&&target!=CliTarget::Replay)c.dataset_file=v;
@@ -156,7 +156,7 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
         const auto p=c.Effective(c.ablation);
         if(c.experiment!="custom"||p.htp_full||p.profile_only||p.barrier_mode_override=="best_available"||
            !(c.mode==DeviceMode::Generate||c.mode==DeviceMode::Agent||c.mode==DeviceMode::ToolWait||
-             c.mode==DeviceMode::Unit||(c.mode==DeviceMode::Accuracy&&
+             c.mode==DeviceMode::Unit||(c.mode==DeviceMode::Throughput&&c.throughput_path=="recovery")||(c.mode==DeviceMode::Accuracy&&
              (c.accuracy_kind=="completion"||c.accuracy_kind=="repaired_prefix"))))
             throw std::invalid_argument("consumer-config requires custom live execution with bounded or strict history");
     }
@@ -179,7 +179,14 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
         if(c.mode==DeviceMode::Throughput){
             if(target!=CliTarget::Cuda||c.throughput_path.empty()||c.capacity!=512||!batch_option)
                 throw std::invalid_argument("CUDA throughput requires explicit path, capacity 512 and prefill-batch");
-            if(c.throughput_path=="loop-suite"){
+            if(c.throughput_path=="recovery"){
+                const auto p=c.Effective(c.ablation);
+                if(!c.consumer||!c.consumer->lookahead||c.consumer->lookahead->max_paired_rows!=3||
+                   p.timing_policy!="demand_aware"||p.max_gpu_batch<4||!p.span_coalescing||p.max_span_len<3||
+                   !p.hetero_repair||p.affinity_mode=="gpu_only"||p.fixed_output_depth!=2||p.adaptive_depth||
+                   !c.token_exit_file.empty()||c.prefill_batch!=128)
+                    throw std::invalid_argument("recovery benchmark needs R2, demand_aware, primary recovery and a three-row consumer");
+            }else if(c.throughput_path=="loop-suite"){
                 const auto p=c.Effective(c.ablation);
                 if(c.experiment!="custom"||p.adaptive_depth||p.htp_full||p.fixed_output_depth!=2||
                    p.timing_policy!="on_demand"||!c.token_exit_file.empty()||c.prefill_batch!=128)
@@ -218,7 +225,7 @@ std::string CliHelp(CliTarget t) {
     if(t!=CliTarget::Replay)o<<"  accuracy: --dataset-file JSONL [--max-examples 128] [--accuracy-kind completion|repaired_prefix|progressive_prefix|recovery_contract]\n  token adaptive execution: --experiment custom --token-exit-config FILE (optional guarded chunks)\n  generate: --tool-result-file FILE [--tool-call-tokens N]\n  e1_equiv: --e1-recovery-lane primary|secondary\n";
     if(t!=CliTarget::Replay)o<<"  --mode agent --prompt-file TURNS.json [--prefix-reuse 1|0] [--tool-cache 1|0] [--max-new-tokens N per action] [--prefill-batch N]\n";
     if(t!=CliTarget::Replay)o<<"  --experiment custom --consumer-config FILE (agent, generate, unit, e52_toolwait, accuracy completion/repaired_prefix)\n";
-    if(t==CliTarget::Cuda)o<<"  --mode throughput --throughput-path native|runtime|staged|joint|serial|continuous|loop-suite --capacity 512 --prefill-batch N\n";
+    if(t==CliTarget::Cuda)o<<"  --mode throughput --throughput-path native|runtime|staged|joint|serial|continuous|loop-suite|recovery --capacity 512 --prefill-batch N\n";
     if(t==CliTarget::Android)o<<"  --htp-baseline FILE (uncontended graph references matched to demo_build.json)\n";
     if(t==CliTarget::Cuda)o<<"  CUDA: --cuda-device 0 --cuda-vram-floor-mib 512 (both lanes use this physical GPU)\n"
         <<"  Isolated CUDA probe: --mode accuracy --accuracy-kind kv_invalidation --experiment custom --fixed-output-depth 1|2|3\n";

@@ -53,6 +53,8 @@ def verify_events(rows,mode):
     elif mode=='baseline':
         summaries=[r for r in rows if r['event']=='baseline_comparison']
         if len(summaries)!=1 or not summaries[0]['sampled_ids_equal']:raise RuntimeError('Baseline output mismatch')
+    elif mode=='throughput' and any(r['event']=='live_recovery' for r in rows):
+        live_summary(rows)
     elif mode=='throughput' and any(r['event']=='loop_trial' for r in rows):
         loop_summary(rows)
     elif mode=='throughput':
@@ -200,6 +202,52 @@ def consumer_summary(rows,mode,name):
     return info
 
 
+def live_summary(rows):
+    meta,=[r for r in rows if r['event']=='throughput_inputs']
+    repeats=meta['measured_passes']
+    if repeats!=6 or meta['warmup_passes']!=1:raise RuntimeError('Invalid live trials')
+    pending=[];groups={i:[] for i in range(5)}
+    for r in rows:
+        if r['event']=='lookahead_pair':pending.append(r)
+        if r['event']!='live_recovery':continue
+        cap=r['cap']
+        covered=[]
+        for p in pending:
+            width=p['rows']
+            end=p['recovered']+width
+            if not p['exact'] or not 1<=width<=cap or not end<=p['target']+1<=p['current']:
+                raise RuntimeError('Illegal live span')
+            covered.extend(range(p['recovered'],end))
+        if (r['steps']!=32 or r['trial']!=len(groups[cap]) or r['reference']!=(cap==4) or
+            covered!=list(range(128,128+len(covered))) or r['background']!=len(covered)*2 or
+            r['catchup']+r['background']!=(0 if cap==4 else 64) or
+            r['pending_at_last_output']*2!=r['catchup'] or r['wall_ms']<=r['drain_ms'] or
+            len(r['output_gaps_ms'])!=32 or len(r['outputs'])!=32 or len(r['inputs'])!=32 or
+            (cap!=4 and r['inputs'][1:]!=r['outputs'][:-1])):
+            raise RuntimeError('Live output or work mismatch')
+        for key,n in [('kv_fp16',32*4*24*4096),('probe_fp32',49152),('r2_logits',0 if cap==4 else 32*49152)]:
+            if r[key]['values']!=n or r[key]['changed']:raise RuntimeError('Live numerical drift')
+        groups[cap].append((r,[p['rows'] for p in pending]))
+        pending=[]
+    if pending or len(groups[4])!=1:raise RuntimeError('Missing Full R4 replay')
+    result={}
+    for cap in range(4):
+        series=groups[cap]
+        if len(series)!=repeats+1 or any(r['inputs']!=groups[4][0][0]['inputs'] or
+              r['outputs']!=groups[0][0][0]['outputs'] for r,_ in series):
+            raise RuntimeError('Missing live sample or changed token stream')
+        timed=series[1:]
+        widths=[w for _,items in timed for w in items]
+        if cap>0 and (not widths or max(widths)!=cap):raise RuntimeError('Missing requested joint width')
+        gaps=sorted(x for r,_ in timed for x in r['output_gaps_ms'])
+        walls=[r['wall_ms'] for r,_ in timed]
+        result[str(cap)]={'wall_samples_ms':walls,'tps':32000/statistics.median(walls),
+            'prefill_decode_tps':32000/statistics.median(r['prefill_ms']+r['wall_ms'] for r,_ in timed),
+            'widths':[w for _,w in timed],'p95_output_ms':gaps[int(.95*len(gaps))],
+            **{k:statistics.median(r[k] for r,_ in timed) for k in ('drain_ms','background','catchup','pending_at_last_output')}}
+    return result
+
+
 def loop_summary(rows):
     """Validate balanced schedules and report fully drained decode rates."""
     expected={'native':(32,0,0,0,0), 'full':(32,0,0,0,32), 'shallow':(32,0,0,0,32),
@@ -304,7 +352,7 @@ def main():
     global GPU
     import fcntl
     parser=argparse.ArgumentParser();parser.add_argument('--label',required=True);parser.add_argument('--build-label',required=True)
-    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead'],default='accuracy')
+    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead','packing'],default='accuracy')
     parser.add_argument('--gpu-uuid',default=GPU)
     args=parser.parse_args()
     if not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',args.gpu_uuid):raise ValueError('Explicit GPU UUID required')
@@ -363,6 +411,10 @@ def main():
         cases=[('recovery-contract','accuracy',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json',
                 '--timing-policy','on_demand','--max-gpu-batch','1','--dataset-file','prompts/kv_invalidation.jsonl',
                 '--max-examples','1','--accuracy-kind','recovery_contract','--tool-window-ms','3000'])]
+    if args.suite=='packing':
+        cases=[('live-recovery','throughput',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json',
+                '--affinity-mode','bidirectional','--consumer-config','experiments/consumer/lookahead_multi.json',
+                '--prompt-file','prompts/throughput.txt','--throughput-path','recovery','--prefill-batch','128'])]
     if args.suite=='loop':
         cases=[('loop-suite','throughput',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json',
                 '--timing-policy','on_demand','--prompt-file','prompts/throughput.txt',
@@ -497,7 +549,10 @@ def main():
                         info.update(commits=commits,scored_tokens=len(scores))
                     record['lookahead']=info
                     record['events_sha256']=digest(run/'events.jsonl')
-                if args.suite=='loop':
+                if args.suite=='packing':
+                    record['packing']=live_summary(rows)
+                    record['events_sha256']=digest(run/'events.jsonl')
+                elif args.suite=='loop':
                     record['loop']=loop_summary(rows)
                     record['events_sha256']=digest(run/'events.jsonl')
                 elif mode=='throughput':
