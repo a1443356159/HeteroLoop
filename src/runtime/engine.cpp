@@ -562,8 +562,14 @@ StagedResult HeteroLoopRuntime::LaunchLookahead(const GraphRequest & current){
     const auto & s=current.snapshot;
     if(s.reference_domain!=ReferenceDomain::CUDA||!kv_->HasNativeStorage()||gate_||waiting_read_||
        !queued_targets_.empty()||optional_exhausted_||memory_->urgent()||!device_admission_open_)return solo();
-    const auto hit=lookahead_.Predict(*config_.consumer->lookahead,s);
-    if(!hit)return solo();
+    std::optional<LookaheadHit> below;
+    const auto hit=lookahead_.Predict(*config_.consumer->lookahead,s,&below);
+    if(!hit){
+        if(below&&config_.telemetry)config_.telemetry->Emit("lookahead_hold",now_,{
+            {"current",int(s.length)},{"target",int(below->position)},{"score",below->score},
+            {"observations",int(below->observations)},{"reason","below_threshold"}});
+        return solo();
+    }
     // Full closure to hit->position necessarily includes this exact frontier.
     // Never skip a dependency, even when a later position scores much higher.
     const unsigned p=s.exact_prefix[3];

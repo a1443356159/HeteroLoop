@@ -457,14 +457,20 @@ def main():
                         work['optional_reserved_rounds']!=2*len(paired) or work['background_primary_rounds']!=2*len(paired) or
                         work['discarded_repair_rounds'] or work['discarded_foreground_rounds'] or work['fixed_replay_rounds']):
                         raise RuntimeError('Incorrect cross-loop work or stale publication')
-                    info.update(observations=len(seen),pairs=paired)
+                    holds=events('lookahead_hold')
+                    threshold=info['policy']['lookahead']['min_score']
+                    if (any(r['score']>=threshold for r in holds) or
+                        any(r['score']<threshold for r in events('lookahead_plan')) or
+                        {r['current'] for r in holds}&{r['current'] for r in paired}):
+                        raise RuntimeError('Preview threshold bypassed')
+                    info.update(observations=len(seen),pairs=paired,below_threshold=len(holds))
                     if 'fixed' in name:
                         repair,=events('accuracy_repair_kv')
                         n=repair['prefix_tokens']
                         if (not repair['fp16_bitwise_equal'] or repair['fp16_words']!=n*4*24*4096 or
                             not repair['fp32_logits_bitwise_equal'] or repair['probe_logits']!=49152 or
                             work['catchup_rounds']!=2*(n-len(paired)) or work['total_rounds']!=4*n or
-                            (enabled and (len(paired)!=4 or not any(r['current']>r['recovered']+1 for r in paired)))):
+                            (enabled and (not holds or not any(r['current']>r['recovered']+1 for r in paired)))):
                             raise RuntimeError('Strict verification or non-adjacent refill failed')
                         info.update(strict_check=repair)
                     else:

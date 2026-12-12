@@ -74,7 +74,9 @@ void KvLookahead::Observe(const LookaheadPolicy & policy,unsigned pos,uint64_t e
     while(keys_.size()>=policy.window)keys_.pop_front();
     keys_.push_back({pos,epoch,version,k});query_=q;
 }
-std::optional<LookaheadHit> KvLookahead::Predict(const LookaheadPolicy & policy,const Snapshot & s) const {
+std::optional<LookaheadHit> KvLookahead::Predict(const LookaheadPolicy & policy,const Snapshot & s,
+                                                std::optional<LookaheadHit> * below_threshold) const {
+    if(below_threshold)below_threshold->reset();
     if(keys_.empty()||keys_.back().position+1!=s.length||s.length>s.slots.size()||s.exact_prefix[3]>=s.length)return {};
     std::vector<const Entry *> rows;
     for(const auto & e:keys_){
@@ -110,8 +112,12 @@ std::optional<LookaheadHit> KvLookahead::Predict(const LookaheadPolicy & policy,
     std::optional<LookaheadHit> best;
     for(size_t i=0;i<rows.size();++i){
         const auto pos=rows[i]->position;
-        if(pos>=s.exact_prefix[3]&&!strict_slot(s.slots[pos][3])&&scores[i]>=policy.min_score&&
+        if(pos>=s.exact_prefix[3]&&!strict_slot(s.slots[pos][3])&&
            (!best||scores[i]>best->score))best=LookaheadHit{pos,scores[i],unsigned(rows.size())};
+    }
+    if(best&&best->score<policy.min_score){
+        if(below_threshold)*below_threshold=best;
+        return {};
     }
     return best;
 }

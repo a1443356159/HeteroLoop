@@ -37,7 +37,8 @@ class KvLookahead {
 public:
     void Observe(const LookaheadPolicy &,unsigned position,uint64_t epoch,uint64_t version,
                  const std::vector<float> & query,const std::vector<float> & key);
-    std::optional<LookaheadHit> Predict(const LookaheadPolicy &,const Snapshot &) const;
+    std::optional<LookaheadHit> Predict(const LookaheadPolicy &,const Snapshot &,
+                                        std::optional<LookaheadHit> * below_threshold=nullptr) const;
 private:
     struct Entry {unsigned position;uint64_t epoch,version;std::vector<float> key;};
     std::deque<Entry> keys_;
