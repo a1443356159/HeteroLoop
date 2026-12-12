@@ -6,6 +6,8 @@ The [architecture figure](docs/figures/heteroloop_method_overview.svg), [detaile
 
 The [latest design cross-check](docs/V1_RUNTIME_CROSSCHECK.md) covers dynamic exit, causal KV repair, resource admission and segmented execution, with [remote verification results](docs/V1_RUNTIME_CHECKS.json). See the [five-stage generation example](docs/V1_IMPLEMENTATION_STATUS.md) and [deferred mechanism experiments](docs/DEFERRED_MECHANISM_EXPERIMENTS.md).
 
+The [multi-turn Agent loop](docs/AGENT_LOOP.md) supports model-selected local tools, protected structured arguments, result prefill and exact-prefix reuse. Both device CLIs expose `--mode agent`. The [paired verification record](docs/AGENT_LOOP_CHECKS.json) separates task answers, tool execution and KV work.
+
 ## Host build
 
 Windows: CMake 3.21+, Ninja and either MinGW GCC 13+ or MSVC 2022. Run in a compiler-enabled terminal from this directory. Python 3 is optional; it adds three validation tests. MinGW executables link their runtime statically to avoid conflicting C++ DLLs on PATH. Unicode Windows paths are supported.
@@ -26,7 +28,7 @@ cmake --build build/host --parallel
 ctest --test-dir build/host --output-on-failure
 ```
 
-The current suite has 105 CTest cases when Python is available. The [resource scheduling review](docs/RESOURCE_SCHEDULER_REVIEW.md) covers frame evidence, HTP inflation, admission budgets and revocation. [Remote verification](docs/RESOURCE_SCHEDULER_CHECKS.json) records the build identities and results. Historical reports retain their original counts.
+The [resource scheduling review](docs/RESOURCE_SCHEDULER_REVIEW.md) covers frame evidence, HTP inflation, admission budgets and revocation. [Remote verification](docs/RESOURCE_SCHEDULER_CHECKS.json) records the build identities and results. Historical reports retain their original counts.
 
 ## CUDA accuracy experiments
 

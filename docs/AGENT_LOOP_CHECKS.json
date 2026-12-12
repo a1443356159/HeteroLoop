@@ -1,0 +1,855 @@
+{
+  "source_commit": "c778000258a008f2937b36d7a1a0b9e678eeaed3",
+  "source_archive_sha256": "cb8a471fd85c46feaf86f0fbf6ca799c9433388207820db72a3d48a9f7d69ef2",
+  "scope": "Single-session functional validation with Ouro Q4_0 and capacity 512. The first three arms use required call counts. Auto allows zero calls. Protocol success and answer correctness are reported separately. No phone run, throughput, quality or overlap claim.",
+  "cuda": {
+    "host": "flint-1058",
+    "preset": "cuda-accuracy",
+    "status": "pass",
+    "binary_sha256": "035c6aace543962746a532d4089db26f6e4d0603a27abd1dcdff9bc34cd31b41",
+    "regression": {
+      "status": "100% tests passed, 0 tests failed out of 141",
+      "passed": 141,
+      "failed": [],
+      "log_sha256": "d6009f75b7eb02724d946ab463fc46b1e890b414a0c1cf82efc06a7feefc549a"
+    },
+    "repeat_until_fail_20": {
+      "status": "100% tests passed, 0 tests failed out of 10",
+      "passed": {
+        "agent_cache": 20,
+        "agent_joint": 20,
+        "agent_failures": 20,
+        "agent_cold": 20,
+        "agent_schema": 20,
+        "agent_full": 20,
+        "agent_prefix": 20,
+        "agent_options": 20,
+        "agent_rows": 20,
+        "agent_mirror": 20
+      },
+      "failed": [],
+      "log_sha256": "ca22ccd67271d85c281892d6cef21a346ac5538fb18b96c725f47a56917da31d"
+    }
+  },
+  "smoke": {
+    "source_commit": "c778000258a008f2937b36d7a1a0b9e678eeaed3",
+    "model_sha256": "00eecef2dab71d8363fd627bd56dd34d61142eab94f233b45e5a054a2b52ed3a",
+    "gpu_uuid": "GPU-5230ed6b-99d1-5f7f-b746-707c95ab50ce",
+    "driver_sha256": "024218044deea16bc544e11bc38e3612c303dfce5603558f6bc522de564ba9c3",
+    "status": "pass",
+    "label": "agent-c778000",
+    "suite_sha256": "e15cd6d59ae1eab723006756aff9b2212674943f190b4fc2e083a85f63c96ddc",
+    "gpu_end": {
+      "name": "NVIDIA GeForce RTX 4090",
+      "driver": "580.159.03",
+      "temperature_c": 37.0,
+      "used_mib": 1
+    },
+    "runs": {
+      "agent-full": {
+        "gpu_peak_c": 34.0,
+        "wall_seconds": 10.287886386970058,
+        "returncode": 0,
+        "events_sha256": "17e8009fb4e54647234248dcbc5089cf63ad1920d58a5e950df0a0b05ffbe994",
+        "console_sha256": "6cf013af3755b7e93a2b4b1b6de677eb90ee58c73d2c9cef60a00e8f7e6bebb9",
+        "admissions": 281,
+        "tool_results": [
+          [
+            "add",
+            {
+              "a": 7,
+              "b": 5
+            },
+            12
+          ],
+          [
+            "mul",
+            {
+              "a": 12,
+              "b": 3
+            },
+            36
+          ],
+          [
+            "add",
+            {
+              "a": 36,
+              "b": 4
+            },
+            40
+          ]
+        ],
+        "answers": [
+          "36",
+          "40"
+        ],
+        "sample_depths": {
+          "1": 0,
+          "2": 0,
+          "3": 0,
+          "4": 62
+        },
+        "answers_exact": true,
+        "protected_predictions": 56,
+        "selected_ids_sha256": "c3041e2242037e5915a3fdb97b9328b9a34782c34ec834f9dec4dfba856b6254",
+        "turn_budget": [
+          {
+            "min_calls": 2,
+            "max_calls": 2
+          },
+          {
+            "min_calls": 1,
+            "max_calls": 1
+          }
+        ],
+        "calls": [
+          2,
+          1
+        ],
+        "cache_hits": 0,
+        "executions": 3,
+        "prefill_events": [
+          {
+            "result": false,
+            "evaluated": 163,
+            "reused": 0
+          },
+          {
+            "result": true,
+            "evaluated": 10,
+            "reused": 179
+          },
+          {
+            "result": true,
+            "evaluated": 10,
+            "reused": 206
+          },
+          {
+            "result": false,
+            "evaluated": 28,
+            "reused": 221
+          },
+          {
+            "result": true,
+            "evaluated": 10,
+            "reused": 266
+          }
+        ],
+        "template": "model",
+        "prefill_by_turn": [
+          183,
+          38
+        ],
+        "prefilled": 221,
+        "reused": 872,
+        "tool_result_tokens": [
+          10,
+          10,
+          10
+        ],
+        "tool_wait_ms": [
+          0.3851,
+          0.1514,
+          0.1519
+        ],
+        "strict_check_ms": [
+          0.0453,
+          0.042,
+          0.0411
+        ],
+        "turn_wall_ms": [
+          5559.0679,
+          1708.1442
+        ],
+        "sum_turn_wall_ms": 7267.2121,
+        "step_depth_checks": 0,
+        "continuations": 0,
+        "chunk_plans": 0,
+        "kv_work": {
+          "snapshot_rows_copied": 1120,
+          "snapshot_rows_reused": 156240,
+          "foreground_rounds": 1124,
+          "background_primary_rounds": 0,
+          "background_secondary_rounds": 0,
+          "catchup_rounds": 0,
+          "fixed_replay_rounds": 0,
+          "total_rounds": 1124
+        }
+      },
+      "agent-cold": {
+        "gpu_peak_c": 37.0,
+        "wall_seconds": 30.7764013428241,
+        "returncode": 0,
+        "events_sha256": "0b17701b4fef96513668a1fcb78166d8231d33147d93c82350cf9671faac147e",
+        "console_sha256": "6cf013af3755b7e93a2b4b1b6de677eb90ee58c73d2c9cef60a00e8f7e6bebb9",
+        "admissions": 1153,
+        "tool_results": [
+          [
+            "add",
+            {
+              "a": 7,
+              "b": 5
+            },
+            12
+          ],
+          [
+            "mul",
+            {
+              "a": 12,
+              "b": 3
+            },
+            36
+          ],
+          [
+            "add",
+            {
+              "a": 36,
+              "b": 4
+            },
+            40
+          ]
+        ],
+        "answers": [
+          "36",
+          "40"
+        ],
+        "sample_depths": {
+          "1": 0,
+          "2": 0,
+          "3": 0,
+          "4": 62
+        },
+        "answers_exact": true,
+        "protected_predictions": 56,
+        "selected_ids_sha256": "c3041e2242037e5915a3fdb97b9328b9a34782c34ec834f9dec4dfba856b6254",
+        "turn_budget": [
+          {
+            "min_calls": 2,
+            "max_calls": 2
+          },
+          {
+            "min_calls": 1,
+            "max_calls": 1
+          }
+        ],
+        "calls": [
+          2,
+          1
+        ],
+        "cache_hits": 0,
+        "executions": 3,
+        "prefill_events": [
+          {
+            "result": false,
+            "evaluated": 163,
+            "reused": 0
+          },
+          {
+            "result": true,
+            "evaluated": 189,
+            "reused": 0
+          },
+          {
+            "result": true,
+            "evaluated": 216,
+            "reused": 0
+          },
+          {
+            "result": false,
+            "evaluated": 249,
+            "reused": 0
+          },
+          {
+            "result": true,
+            "evaluated": 276,
+            "reused": 0
+          }
+        ],
+        "template": "model",
+        "prefill_by_turn": [
+          568,
+          525
+        ],
+        "prefilled": 1093,
+        "reused": 0,
+        "tool_result_tokens": [
+          10,
+          10,
+          10
+        ],
+        "tool_wait_ms": [
+          0.3902,
+          0.2256,
+          0.2461
+        ],
+        "strict_check_ms": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "turn_wall_ms": [
+          14722.1355,
+          13646.4102
+        ],
+        "sum_turn_wall_ms": 28368.5457,
+        "step_depth_checks": 0,
+        "continuations": 0,
+        "chunk_plans": 0,
+        "kv_work": {
+          "snapshot_rows_copied": 4592,
+          "snapshot_rows_reused": 539172,
+          "foreground_rounds": 4612,
+          "background_primary_rounds": 0,
+          "background_secondary_rounds": 0,
+          "catchup_rounds": 0,
+          "fixed_replay_rounds": 0,
+          "total_rounds": 4612
+        }
+      },
+      "agent-joint": {
+        "gpu_peak_c": 38.0,
+        "wall_seconds": 10.269953949842602,
+        "returncode": 0,
+        "events_sha256": "4ab9f6bcc624a6ef623e80b1416879f5fe8a4cae6a04ac7799734794a14603f0",
+        "console_sha256": "6cf013af3755b7e93a2b4b1b6de677eb90ee58c73d2c9cef60a00e8f7e6bebb9",
+        "admissions": 288,
+        "tool_results": [
+          [
+            "add",
+            {
+              "a": 7,
+              "b": 5
+            },
+            12
+          ],
+          [
+            "mul",
+            {
+              "a": 12,
+              "b": 3
+            },
+            36
+          ],
+          [
+            "add",
+            {
+              "a": 36,
+              "b": 4
+            },
+            40
+          ]
+        ],
+        "answers": [
+          "36",
+          "40"
+        ],
+        "sample_depths": {
+          "1": 0,
+          "2": 6,
+          "3": 0,
+          "4": 56
+        },
+        "answers_exact": true,
+        "protected_predictions": 56,
+        "selected_ids_sha256": "c3041e2242037e5915a3fdb97b9328b9a34782c34ec834f9dec4dfba856b6254",
+        "turn_budget": [
+          {
+            "min_calls": 2,
+            "max_calls": 2
+          },
+          {
+            "min_calls": 1,
+            "max_calls": 1
+          }
+        ],
+        "calls": [
+          2,
+          1
+        ],
+        "cache_hits": 0,
+        "executions": 3,
+        "prefill_events": [
+          {
+            "result": false,
+            "evaluated": 163,
+            "reused": 0
+          },
+          {
+            "result": true,
+            "evaluated": 10,
+            "reused": 179
+          },
+          {
+            "result": true,
+            "evaluated": 10,
+            "reused": 206
+          },
+          {
+            "result": false,
+            "evaluated": 31,
+            "reused": 218
+          },
+          {
+            "result": true,
+            "evaluated": 10,
+            "reused": 266
+          }
+        ],
+        "template": "model",
+        "prefill_by_turn": [
+          183,
+          41
+        ],
+        "prefilled": 224,
+        "reused": 869,
+        "tool_result_tokens": [
+          10,
+          10,
+          10
+        ],
+        "tool_wait_ms": [
+          0.5371,
+          0.3559,
+          0.3773
+        ],
+        "strict_check_ms": [
+          4.8427,
+          9.1352,
+          9.2052
+        ],
+        "turn_wall_ms": [
+          5682.495,
+          2064.0518
+        ],
+        "sum_turn_wall_ms": 7746.5468,
+        "step_depth_checks": 285,
+        "continuations": 1,
+        "chunk_plans": 5,
+        "kv_work": {
+          "snapshot_rows_copied": 1118,
+          "snapshot_rows_reused": 157715,
+          "foreground_rounds": 1119,
+          "background_primary_rounds": 5,
+          "background_secondary_rounds": 0,
+          "catchup_rounds": 0,
+          "fixed_replay_rounds": 0,
+          "total_rounds": 1124
+        }
+      },
+      "agent-auto": {
+        "gpu_peak_c": 39.0,
+        "wall_seconds": 10.259210383985192,
+        "returncode": 0,
+        "events_sha256": "432e4e05fa8d2162ca29d6c22851b4e7994b2c08adf92ae0cb831bfe1e8d9970",
+        "console_sha256": "6cf013af3755b7e93a2b4b1b6de677eb90ee58c73d2c9cef60a00e8f7e6bebb9",
+        "admissions": 312,
+        "tool_results": [
+          [
+            "add",
+            {
+              "a": 7,
+              "b": 5
+            },
+            12
+          ],
+          [
+            "mul",
+            {
+              "a": 12,
+              "b": 3
+            },
+            36
+          ],
+          [
+            "mul",
+            {
+              "a": 36,
+              "b": 3
+            },
+            108
+          ],
+          [
+            "add",
+            {
+              "a": 108,
+              "b": 4
+            },
+            112
+          ]
+        ],
+        "answers": [
+          "108",
+          "112"
+        ],
+        "sample_depths": {
+          "1": 0,
+          "2": 0,
+          "3": 0,
+          "4": 82
+        },
+        "answers_exact": false,
+        "protected_predictions": 74,
+        "selected_ids_sha256": "abedaeb5c8b735fc72fa04d2134ff3f082fc7bbc53dd889a5404228a5b7d8a9d",
+        "turn_budget": [
+          {
+            "min_calls": 0,
+            "max_calls": 3
+          },
+          {
+            "min_calls": 0,
+            "max_calls": 2
+          }
+        ],
+        "calls": [
+          3,
+          1
+        ],
+        "cache_hits": 0,
+        "executions": 4,
+        "prefill_events": [
+          {
+            "result": false,
+            "evaluated": 161,
+            "reused": 0
+          },
+          {
+            "result": true,
+            "evaluated": 10,
+            "reused": 177
+          },
+          {
+            "result": true,
+            "evaluated": 10,
+            "reused": 204
+          },
+          {
+            "result": true,
+            "evaluated": 11,
+            "reused": 231
+          },
+          {
+            "result": false,
+            "evaluated": 29,
+            "reused": 248
+          },
+          {
+            "result": true,
+            "evaluated": 11,
+            "reused": 295
+          }
+        ],
+        "template": "model",
+        "prefill_by_turn": [
+          192,
+          40
+        ],
+        "prefilled": 232,
+        "reused": 1155,
+        "tool_result_tokens": [
+          10,
+          10,
+          11,
+          11
+        ],
+        "tool_wait_ms": [
+          0.5707,
+          0.1505,
+          0.1543,
+          0.149
+        ],
+        "strict_check_ms": [
+          0.0421,
+          0.0405,
+          0.0404,
+          0.0416
+        ],
+        "turn_wall_ms": [
+          6407.2919,
+          1884.5689
+        ],
+        "sum_turn_wall_ms": 8291.8608,
+        "step_depth_checks": 0,
+        "continuations": 0,
+        "chunk_plans": 0,
+        "kv_work": {
+          "snapshot_rows_copied": 1244,
+          "snapshot_rows_reused": 192820,
+          "foreground_rounds": 1248,
+          "background_primary_rounds": 0,
+          "background_secondary_rounds": 0,
+          "catchup_rounds": 0,
+          "fixed_replay_rounds": 0,
+          "total_rounds": 1248
+        }
+      },
+      "e1-primary": {
+        "gpu_peak_c": 37.0,
+        "wall_seconds": 4.103910646168515,
+        "returncode": 0,
+        "events_sha256": "8cc907285d94bb172bc94fd613711719e5a384271b20429a81d43c0fcaf02af7",
+        "console_sha256": "d957b68f37dc75f54db9111fcba79049b616315eecb771e5f92cea1581dd45a0",
+        "admissions": 32,
+        "splits": [
+          {
+            "split": 1,
+            "fp16_words_compared": 1572864,
+            "fp16_bitwise_equal": true,
+            "fp32_logits_bitwise_equal": true,
+            "probe_logit_max_abs": 0
+          },
+          {
+            "split": 2,
+            "fp16_words_compared": 1572864,
+            "fp16_bitwise_equal": true,
+            "fp32_logits_bitwise_equal": true,
+            "probe_logit_max_abs": 0
+          },
+          {
+            "split": 3,
+            "fp16_words_compared": 1572864,
+            "fp16_bitwise_equal": true,
+            "fp32_logits_bitwise_equal": true,
+            "probe_logit_max_abs": 0
+          }
+        ]
+      }
+    },
+    "full_r4_selected_token_ids_equal": true,
+    "full_r4_prefill_positions_saved": 872,
+    "full_r4_prefill_reduction_percent": 79.78
+  },
+  "initial_auto_with_example": {
+    "source_commit": "8ba02a085a082756a4a45e5a3445b7d384466a18",
+    "model_sha256": "00eecef2dab71d8363fd627bd56dd34d61142eab94f233b45e5a054a2b52ed3a",
+    "gpu_uuid": "GPU-5230ed6b-99d1-5f7f-b746-707c95ab50ce",
+    "driver_sha256": "b2bec4f55daac20d4ec361efc690e4807ba8945af371f2e4a262a3c9317283b8",
+    "status": "pass",
+    "label": "agent-8ba02a0",
+    "suite_sha256": "c00d7af61410b12f845df51e34abbde4a04a9cf21a4f591832916992c3eec984",
+    "gpu_end": {
+      "name": "NVIDIA GeForce RTX 4090",
+      "driver": "580.159.03",
+      "temperature_c": 36.0,
+      "used_mib": 1
+    },
+    "runs": {
+      "agent-auto": {
+        "gpu_peak_c": 38.0,
+        "wall_seconds": 8.211716072866693,
+        "returncode": 0,
+        "events_sha256": "fa710cb88a551b733c6363230b162b58285e0159d21058b8a8c4fc2d12dd5716",
+        "console_sha256": "6cf013af3755b7e93a2b4b1b6de677eb90ee58c73d2c9cef60a00e8f7e6bebb9",
+        "admissions": 248,
+        "tool_results": [
+          [
+            "mul",
+            {
+              "a": 12,
+              "b": 3
+            },
+            36
+          ],
+          [
+            "mul",
+            {
+              "a": 12,
+              "b": 3
+            },
+            36
+          ],
+          [
+            "mul",
+            {
+              "a": 12,
+              "b": 3
+            },
+            36
+          ],
+          [
+            "add",
+            {
+              "a": 36,
+              "b": 4
+            },
+            40
+          ]
+        ],
+        "answers": [
+          "5",
+          "5"
+        ],
+        "sample_depths": {
+          "1": 0,
+          "2": 0,
+          "3": 0,
+          "4": 78
+        },
+        "answers_exact": false,
+        "protected_predictions": 74,
+        "selected_ids_sha256": "3f833dc7020d7f7e54f39a242a0c229649f3992943264f3ef1a249becc0b7533",
+        "turn_budget": [
+          {
+            "min_calls": 0,
+            "max_calls": 3
+          },
+          {
+            "min_calls": 0,
+            "max_calls": 2
+          }
+        ],
+        "calls": [
+          3,
+          1
+        ],
+        "cache_hits": 0,
+        "executions": 4,
+        "prefill_events": [],
+        "template": "model",
+        "prefill_by_turn": [
+          133,
+          39
+        ],
+        "prefilled": 172,
+        "reused": 863,
+        "tool_result_tokens": [
+          10,
+          10,
+          10,
+          10
+        ],
+        "tool_wait_ms": [
+          0.3224,
+          0.1811,
+          0.1432,
+          0.1586
+        ],
+        "strict_check_ms": [
+          0.0418,
+          0.0406,
+          0.0402,
+          0.0408
+        ],
+        "turn_wall_ms": [
+          4746.5775,
+          1650.9372
+        ],
+        "sum_turn_wall_ms": 6397.5147,
+        "step_depth_checks": 0,
+        "continuations": 0,
+        "chunk_plans": 0,
+        "kv_work": {
+          "snapshot_rows_copied": 988,
+          "snapshot_rows_reused": 121524,
+          "foreground_rounds": 992,
+          "background_primary_rounds": 0,
+          "background_secondary_rounds": 0,
+          "catchup_rounds": 0,
+          "fixed_replay_rounds": 0,
+          "total_rounds": 992
+        }
+      }
+    }
+  },
+  "auto_without_signatures": {
+    "source_commit": "7c854e87f816cd90be3158bfd69e71e4a6750881",
+    "model_sha256": "00eecef2dab71d8363fd627bd56dd34d61142eab94f233b45e5a054a2b52ed3a",
+    "gpu_uuid": "GPU-5230ed6b-99d1-5f7f-b746-707c95ab50ce",
+    "driver_sha256": "024218044deea16bc544e11bc38e3612c303dfce5603558f6bc522de564ba9c3",
+    "status": "pass",
+    "label": "agent-7c854e8",
+    "suite_sha256": "aef6541ee187b275d138567151bab523916c0b83c74ae150f1c64f9d3a2dadd5",
+    "gpu_end": {
+      "name": "NVIDIA GeForce RTX 4090",
+      "driver": "580.159.03",
+      "temperature_c": 36.0,
+      "used_mib": 1
+    },
+    "runs": {
+      "agent-auto": {
+        "gpu_peak_c": 38.0,
+        "wall_seconds": 6.159319987986237,
+        "returncode": 0,
+        "events_sha256": "84c9c3fdabaf8e80b9f36d812b5cee5e58917c8687ec6f841478c4a3b7a47f0e",
+        "console_sha256": "6cf013af3755b7e93a2b4b1b6de677eb90ee58c73d2c9cef60a00e8f7e6bebb9",
+        "admissions": 136,
+        "tool_results": [],
+        "answers": [
+          "21",
+          "25"
+        ],
+        "sample_depths": {
+          "1": 0,
+          "2": 0,
+          "3": 0,
+          "4": 16
+        },
+        "answers_exact": false,
+        "protected_predictions": 10,
+        "selected_ids_sha256": "bb78f7b42874417c9b458b3abb6c006d840444b3d4d3bcbd72d27c86b4562879",
+        "turn_budget": [
+          {
+            "min_calls": 0,
+            "max_calls": 3
+          },
+          {
+            "min_calls": 0,
+            "max_calls": 2
+          }
+        ],
+        "calls": [
+          0,
+          0
+        ],
+        "cache_hits": 0,
+        "executions": 0,
+        "prefill_events": [],
+        "template": "model",
+        "prefill_by_turn": [
+          93,
+          29
+        ],
+        "prefilled": 122,
+        "reused": 100,
+        "tool_result_tokens": [],
+        "tool_wait_ms": [],
+        "strict_check_ms": [],
+        "turn_wall_ms": [
+          2450.5372,
+          1001.8732
+        ],
+        "sum_turn_wall_ms": 3452.4104,
+        "step_depth_checks": 0,
+        "continuations": 0,
+        "chunk_plans": 0,
+        "kv_work": {
+          "snapshot_rows_copied": 540,
+          "snapshot_rows_reused": 36180,
+          "foreground_rounds": 544,
+          "background_primary_rounds": 0,
+          "background_secondary_rounds": 0,
+          "catchup_rounds": 0,
+          "fixed_replay_rounds": 0,
+          "total_rounds": 544
+        }
+      }
+    }
+  },
+  "android": {
+    "host": "flint-1063",
+    "toolchain": "cmake/android_sm8850.cmake",
+    "status": "pass",
+    "targets": [
+      "heteroloop",
+      "heteroloop_replay",
+      "heteroloop_android_cli",
+      "htp-v81"
+    ],
+    "package_files_sha256": {
+      "heteroloop_android_cli": "fa0e446df3f1b6518ffdf90d236e45c9c18e42b4cda7161668d02901febf9049",
+      "heteroloop_replay": "4ddd6f6cd714d08c8eb38c898be16f36fc0e9e8ac60cf4b9e16311380d868549",
+      "lib/libggml-htp-v81.so": "db38e12c3924626c374361bd838f4be4526fb0d4b46284f9842143afecb0e8d8",
+      "lib/libggml-opencl.so": "fff558003e95acac20c8a14655b52aabf3a6b2c618aed1390a3881b684f287e7",
+      "lib/libllama.so": "c2a991d532a888a1319ee7f7bf80673ba08d31d8ee2eabf16954bdc8bff8271f"
+    }
+  }
+}

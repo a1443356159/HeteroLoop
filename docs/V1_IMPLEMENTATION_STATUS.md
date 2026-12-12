@@ -1,6 +1,6 @@
 # HeteroLoop V1 单会话实现进度
 
-最新核对见[单会话系统复核](V1_RUNTIME_CROSSCHECK.md)，包含分段执行、部分补齐、读屏障和工具事件修正。下文保留较早的实现快照。
+最新核对见[单会话系统复核](V1_RUNTIME_CROSSCHECK.md)和[多轮工具调用与前缀复用](AGENT_LOOP.md)。下文保留较早的实现快照。
 
 2026-12-12，单会话主线代码 `0d0570a`。依据用户提供的 V1.0 方案，重点核对 §6–13。早期 [差距审计](V1_DESIGN_GAP_AUDIT.md) 对应 `adc7122`。以下区分已经接通的系统路径、部署缺口和待研究的问题。 后续资源调度更新见 [Method 3 交叉检查](RESOURCE_SCHEDULER_REVIEW.md)。
 
