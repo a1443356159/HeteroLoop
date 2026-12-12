@@ -13,6 +13,8 @@ struct RouterInput {
     std::array<double,4> exit_risk{1,0.4,0.1,0};
     double repair_round_ms=17.17,risk_lambda=10;
     bool allow_r1_exit=false;
+    bool protect_output=false; // Current structured field, independent of historical features.
+    bool has_cost_estimate=false; // Only explicit estimates may bias a guarded chunk.
 };
 struct ExitDecision {unsigned target_out_depth=4,target_kv_depth=4;bool chunk_lock=false;bool decode_allowed=true;};
 bool GuardAllowsShallow(const Features &,unsigned position,const PolicyConfig &);
@@ -26,5 +28,16 @@ private:
     PolicyConfig policy_;
     unsigned depth_=4,calm_=0,risky_=0,last_position_=0,lock_until_=0;
     AgentStage stage_=AgentStage::PLANNING;bool started_=false;
+};
+// A copy is previewed before execution. Publish the copy only after token commit.
+class GuardedChunkRouter {
+public:
+    unsigned Plan(const RouterInput &,unsigned minimum,const PolicyConfig &);
+    void Observe(unsigned actual_depth,bool confident,const PolicyConfig &);
+    unsigned begin() const {return begin_;}
+private:
+    bool started_=false;
+    unsigned begin_=0,next_=0,depth_=4,calm_=0,lock_=0;
+    AgentStage stage_=AgentStage::PLANNING;
 };
 } // namespace heteroloop

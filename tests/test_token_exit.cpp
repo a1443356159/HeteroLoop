@@ -1,4 +1,6 @@
 #include "runtime/engine.h"
+#include "runtime/generation.h"
+#include "runtime/cli_config.h"
 #include "backends/mock/mock_backend.h"
 #include <cmath>
 #include <iostream>
@@ -152,6 +154,111 @@ void demand_resume(){
         CHECK(w.paused==w.resumed&&w.resumed==(mode=="restart_full"?0u:2u));
     }
 }
+RuntimeConfig chunk_config(){
+    auto c=causal_config();
+    c.token_exit=TokenExitPolicy::Load(std::string(HL_SOURCE_DIR)+"/experiments/token_exit/stage_chunk.json");
+    c.policy.stage_prior_enabled=true;
+    c.policy.chunk_size=3;c.policy.hysteresis_calm_window=1;c.policy.hysteresis_danger_lock=1;
+    return c;
+}
+void guarded_chunks(){
+    auto c=chunk_config();CHECK(c.token_exit.chunk_router);
+    auto bad=c.token_exit;bad.final_response_kv_depth=0;Throws([&]{bad.Validate();});
+    bad=c.token_exit;bad.tool_call_kv_depth=5;Throws([&]{bad.Validate();});
+    CHECK(!CheckTokenConfidence(c.token_exit,Features{},0,4).exit);
+    auto hp=std::make_shared<MockProbe>();
+    hp->transform_result=[](const GraphRequest & q,StagedResult & x){
+        if(q.begin==1&&q.r_end==2)x.features.logits_entropy=8;
+    };
+    HeteroLoopRuntime rt(profile(),backend(false,hp),backend(true,std::make_shared<MockProbe>()),c);
+    CHECK(rt.SubmitAgentEvent({"r","",1,1,0,AgentStage::TOOL_CALL,AgentEventKind::StartRequest})==EventDisposition::Accepted);
+    CHECK(rt.AdvanceStep(10,{}).result.request.r_end==2);
+    rt.SetDeviceAdmission(false);
+    CHECK(rt.AdvanceStep(11,{}).status==StepStatus::Blocked);
+    rt.SetDeviceAdmission(true);
+    CHECK(rt.AdvanceStep(11,{}).result.request.r_end==3);
+    CHECK(rt.AdvanceStep(12,{}).result.request.r_end==3);
+    CHECK(rt.AdvanceStep(13,{}).result.request.r_end==2);
+    RouterInput field;field.protect_output=true;
+    CHECK(rt.AdvanceStep(14,field).result.request.r_end==4);
+    CHECK(rt.SubmitAgentEvent({"r","",1,2,1000,AgentStage::FINAL_RESPONSE,AgentEventKind::StageChanged})==EventDisposition::Accepted);
+    CHECK(rt.AdvanceStep(15,{}).result.request.r_end==2);
+    CHECK(rt.committed_steps()==6&&rt.recovery_depth()==2);
+    GuardedChunkRouter router;RouterInput costs;costs.has_cost_estimate=true;costs.decode_ms={100,100,100,1};
+    CHECK(router.Plan(costs,2,c.policy)==4);
+}
+void stage_recovery(){
+    auto c=chunk_config();c.policy.timing_policy="demand_aware";c.policy.affinity_mode="gpu_only";c.hidden_pool_bytes=8192;
+    HeteroLoopRuntime rt(profile(),backend(false,std::make_shared<MockProbe>()),backend(true,std::make_shared<MockProbe>()),c);
+    AgentEvent start{"r","",1,1,1000,AgentStage::TOOL_CALL,AgentEventKind::StartRequest};
+    CHECK(rt.SubmitAgentEvent(start)==EventDisposition::Accepted);
+    CHECK(rt.AdvanceStep(10,{}).result.request.r_end==2&&rt.recovery_depth()==3);
+    rt.Tick(2,true);
+    CHECK(rt.FinishMeasurements().background_secondary==1);
+    CHECK(rt.snapshot().exact_prefix[2]==1&&rt.snapshot().exact_prefix[3]==0&&rt.checkpoint_count()==1&&rt.pending_debt()==1);
+    AgentEvent issued{"r","call",1,2,3000,AgentStage::TOOL_WAIT,AgentEventKind::ToolIssued,400000};
+    CHECK(rt.SubmitAgentEvent(issued)==EventDisposition::Accepted);
+    CHECK(rt.AdvanceStep(11,{}).status==StepStatus::Blocked);
+    const auto w=rt.FinishMeasurements();
+    CHECK(w.background_secondary==2&&w.catchup==0&&w.replay==0);
+    CHECK(rt.snapshot().exact_prefix[3]==1&&rt.checkpoint_count()==0&&rt.pending_debt()==0);
+    AgentEvent returned{"r","call",1,3,103000,AgentStage::RESULT_REASONING,AgentEventKind::ToolReturned};
+    CHECK(rt.SubmitAgentEvent(returned)==EventDisposition::Accepted);
+    CHECK(rt.AdvanceStep(11,{}).result.request.r_end==4);
+    AgentRuntimeAdapter agent;
+    CHECK(agent.SubmitAgentEvent(start)==EventDisposition::Accepted);
+    CHECK(agent.SubmitAgentEvent(issued)==EventDisposition::Accepted&&agent.RemainingWindowMs(103)==300);
+    CHECK(agent.SubmitAgentEvent(issued)==EventDisposition::Duplicate);
+    ++issued.predicted_window_us;CHECK(agent.SubmitAgentEvent(issued)==EventDisposition::Stale);
+    CHECK(agent.SubmitAgentEvent(returned)==EventDisposition::Accepted&&agent.early_tool_return()&&agent.RemainingWindowMs(103)==0);
+}
+void checkpoint_pressure(){
+    auto c=chunk_config();
+    HeteroLoopRuntime rt(profile(),backend(false,std::make_shared<MockProbe>()),backend(true,std::make_shared<MockProbe>()),c);
+    CHECK(rt.SubmitAgentEvent({"r","",1,1,0,AgentStage::TOOL_CALL,AgentEventKind::StartRequest})==EventDisposition::Accepted);
+    CHECK(rt.AdvanceStep(10,{}).result.request.r_end==2&&rt.checkpoint_count()==1);
+    auto before=rt.snapshot();
+    ResourceSample s;s.now_ms=1;s.low_memory=true;rt.ObserveResources(s);
+    CHECK(rt.qos()==QoS::URGENT&&rt.checkpoint_count()==0&&rt.pending_debt()==2);
+    CHECK(!rt.EnsureTargets({{0,4}},1));
+    s.low_memory=false;s.now_ms=2;rt.ObserveResources(s);s.now_ms+=c.policy.cooldown_red_ms+1;rt.ObserveResources(s);
+    CHECK(rt.EnsureTargets({{0,4}},1)&&rt.snapshot().exact_prefix[3]==1);
+    auto w=rt.FinishMeasurements();
+    CHECK(w.evicted_checkpoints==1&&w.replay==4&&rt.committed_steps()==1);
+    CHECK(rt.snapshot().slots[0][1].version==before.slots[0][1].version);
+    CHECK(rt.AdvanceStep(11,{}).result.request.r_end==2&&rt.checkpoint_count()==1);
+    rt.Cancel();CHECK(rt.checkpoint_count()==0);
+}
+void agent_generation(){
+    for(auto target:{CliTarget::Cuda,CliTarget::Android}){
+        std::vector<std::string> args{"cli","--model","m","--prompt-file","p","--mode","generate","--tool-call-tokens","2"};
+        Throws([&]{ParseCli(args,target);});
+        args.insert(args.end(),{"--tool-result-file","t"});
+        CHECK(ParseCli(args,target).tool_call_tokens==2);
+    }
+    for(bool eog:{false,true}){
+        auto c=chunk_config();
+        HeteroLoopRuntime rt(profile(),backend(false,std::make_shared<MockProbe>()),backend(true,std::make_shared<MockProbe>()),c);
+        double now=0;std::vector<int32_t> calls,outputs;std::vector<AgentStage> stages;
+        GenerationHooks h;h.now_ms=[&]{return ++now;};h.is_eog=[&](int32_t){return eog;};
+        h.tool_call_tokens=2;
+        h.tool_call_output=[&](int32_t t,unsigned i){CHECK(i==calls.size());calls.push_back(t);};
+        h.output=[&](int32_t t,unsigned i){CHECK(i==outputs.size());outputs.push_back(t);};
+        h.event=[&](const AgentEvent & e){stages.push_back(e.stage);if(e.kind==AgentEventKind::ToolIssued)CHECK(e.predicted_window_us==400000);};
+        h.tool_wait=[&](double ms){CHECK(ms==400&&rt.committed_steps()==3);now+=100;rt.Tick(now,true);};
+        const auto out=Generate(rt,{4},{8,9},2,400,h);
+        CHECK(calls==out.tool_call&&outputs==out.tokens&&rt.checkpoint_count()==0);
+        if(eog){
+            CHECK(stages.size()==3&&out.stop_reason=="eog_before_tool_call"&&rt.committed_steps()==1);
+            CHECK(out.tool_prefill_tokens==0&&calls.empty()&&outputs.empty());
+        }else{
+            CHECK(stages==std::vector<AgentStage>({AgentStage::PLANNING,AgentStage::TOOL_CALL,AgentStage::TOOL_WAIT,
+                AgentStage::RESULT_REASONING,AgentStage::FINAL_RESPONSE,AgentStage::FINAL_RESPONSE}));
+            CHECK(calls.size()==2&&outputs.size()==2&&out.tool_prefill_tokens==2&&rt.committed_steps()==6);
+            CHECK(rt.snapshot().exact_prefix[3]>=5);
+        }
+    }
+}
 void sparse_targets(){
     auto c=causal_config();auto hp=std::make_shared<MockProbe>();
     HeteroLoopRuntime rt(profile(),backend(false,hp),backend(true,std::make_shared<MockProbe>()),c);
@@ -245,5 +352,7 @@ int main(int argc,char ** argv){try{if(argc!=2)throw std::invalid_argument("test
     if(s=="signals")signals();else if(s=="staged")staged();else if(s=="equivalence")full_equivalence();else if(s=="conflicts")conflicts();
     else if(s=="cancellation")cancellation();else if(s=="contracts")contracts();else if(s=="mixed_rebuild")mixed_rebuild();else if(s=="runtime"){runtime();result_residency();}
     else if(s=="demand_resume")demand_resume();else if(s=="sparse_targets")sparse_targets();else if(s=="async_targets")async_targets();else if(s=="lost_boundary")lost_boundary();
-    else if(s=="suspended_conflict")suspended_conflict();else if(s=="round_ancestry")round_ancestry();else throw std::invalid_argument("test name");
+    else if(s=="suspended_conflict")suspended_conflict();else if(s=="round_ancestry")round_ancestry();
+    else if(s=="guarded_chunks")guarded_chunks();else if(s=="stage_recovery")stage_recovery();
+    else if(s=="checkpoint_pressure")checkpoint_pressure();else if(s=="agent_generation")agent_generation();else throw std::invalid_argument("test name");
     std::cout<<s<<": PASS\n";return 0;}catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}}

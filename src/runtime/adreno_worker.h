@@ -13,12 +13,16 @@ public:
     // Transfers lease ownership even on queue rejection; reuse follows the device fence.
     std::future<GpuCompletion> Submit(GraphRequest,HiddenLease);
     std::future<GpuCompletion> Submit(GraphRequest,std::vector<HiddenLease>);
+    // The coordinator retains ownership. A concurrent Release fences the slot.
+    std::future<GpuCompletion> SubmitBorrowed(GraphRequest,std::vector<HiddenLease>);
     void SetQoS(QoS,bool idle=false);
     void Cancel(uint64_t job_id);
     uint64_t staged_seq() const {return staged_seq_.load(std::memory_order_acquire);}
     bool circuit_open() const {return failures_.load(std::memory_order_acquire)>=2;}
 private:
-    struct Work {GraphRequest request;std::vector<HiddenLease> leases;std::shared_ptr<std::promise<GpuCompletion>> completion;};
+    struct Work {GraphRequest request;std::vector<HiddenLease> leases;std::shared_ptr<std::promise<GpuCompletion>> completion;bool borrowed=false;};
+    std::future<GpuCompletion> SubmitBatch(GraphRequest,std::vector<HiddenLease>,bool borrowed);
+    void FinishLeases(const Work &);
     void Run();
     std::unique_ptr<ExecutionBackend> backend_;
     HtpOwner & owner_;HiddenStatePool & pool_;size_t capacity_;

@@ -19,12 +19,18 @@ public:
     LeaseState State(HiddenLease) const;
     std::array<size_t,3> Counts() const;
 private:
-    struct Entry { LeaseState state = LeaseState::Free; uint64_t generation = 0, epoch = 0; bool in_flight = false; };
+    // Capacity is charged conservatively. Backing storage lives only until
+    // the final owner and device reference have both been released.
+    struct Entry {
+        LeaseState state = LeaseState::Free;
+        uint64_t generation = 0, epoch = 0;
+        bool in_flight = false;
+        std::vector<float> data;
+    };
     Entry & Validate(HiddenLease);
     const Entry & Validate(HiddenLease) const;
     mutable std::mutex mutex_;
     size_t slot_bytes_, cursor_ = 0;
     std::vector<Entry> entries_;
-    std::vector<float> data_;
 };
 } // namespace heteroloop

@@ -2,7 +2,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <cmath>
 
 namespace heteroloop {
 // Debt ids and session graph ids start at 1. Cancellation of a background
@@ -28,7 +27,8 @@ HeteroLoopRuntime::HeteroLoopRuntime(Profile p,std::unique_ptr<ExecutionBackend>
     try {
         if(!htp||!gpu||htp->reference_domain()!=gpu->reference_domain())throw std::invalid_argument("paired backend reference domain mismatch");
         if(config_.telemetry)config_.telemetry->Emit("runtime_contract",0,{{"reference_domain",ReferenceDomainName(htp->reference_domain())},{"secondary_reference",gpu->produces_reference()},
-            {"execution_mode",config_.token_exit.enabled?"token_confidence":"planned_depth"},{"chunk_router_active",!config_.token_exit.enabled&&config_.policy.adaptive_depth&&!config_.policy.fixed_output_depth}});
+            {"execution_mode",config_.token_exit.enabled?"token_confidence":"planned_depth"},
+            {"chunk_router_active",config_.token_exit.enabled?config_.token_exit.chunk_router:config_.policy.adaptive_depth&&!config_.policy.fixed_output_depth}});
         if(config_.telemetry)config_.telemetry->Emit("policy_config",0,config_.policy.ToJson().object());
         if(config_.telemetry&&config_.token_exit.enabled)config_.telemetry->Emit("token_exit_config",0,config_.token_exit.ToJson().object());
         const auto kv_bytes=uint64_t(config.capacity)*config.words_per_layer*24*4*2;
@@ -61,13 +61,30 @@ Features HeteroLoopRuntime::LatestFeatures() const {
     if(latest_features_&&features_epoch_==s.prefix_epoch&&latest_features_->observed_position<s.length)return *latest_features_;
     return {};
 }
+unsigned HeteroLoopRuntime::recovery_depth() const {
+    CheckCoordinator();
+    if(config_.token_exit.enabled){
+        if(coordinator_.agent.stage()==AgentStage::TOOL_CALL)return config_.token_exit.tool_call_kv_depth;
+        if(coordinator_.agent.stage()==AgentStage::FINAL_RESPONSE)return config_.token_exit.final_response_kv_depth;
+    }
+    return kRounds;
+}
 EventDisposition HeteroLoopRuntime::SubmitAgentEvent(const AgentEvent & e) {
-    CheckCoordinator();auto status=coordinator_.agent.SubmitAgentEvent(e);if(status!=EventDisposition::Accepted)return status;
+    CheckCoordinator();
+    const auto old_stage=coordinator_.agent.stage();
+    auto status=coordinator_.agent.SubmitAgentEvent(e);if(status!=EventDisposition::Accepted)return status;
     session_id_=e.session_id;
+    if(old_stage!=e.stage||e.kind==AgentEventKind::StartRequest){
+        chunk_={};read_demand_=read_calibrated_=future_deep_=false;
+    }
     if(e.kind==AgentEventKind::Cancel||e.kind==AgentEventKind::Close){Cancel();return status;}
     const bool deep=e.stage==AgentStage::PLANNING||e.stage==AgentStage::RESULT_REASONING||e.stage==AgentStage::TOOL_WAIT;
     coordinator_.debt.SetDemand(config_.policy.timing_policy!="demand_aware"||!config_.flags.demand_admission||deep);
     if(deep)coordinator_.debt.RequireStrict();
+    if(config_.telemetry)config_.telemetry->Emit("stage_budget",e.monotonic_us/1000.0,{
+        {"stage",int(e.stage)},{"optional_kv_depth",int(recovery_depth())},
+        {"remaining_window_ms",coordinator_.agent.RemainingWindowMs(e.monotonic_us/1000.0)},
+        {"early_tool_return",e.kind==AgentEventKind::ToolReturned&&coordinator_.agent.early_tool_return()}});
     Tick(e.monotonic_us/1000.0,true);return status;
 }
 StagedResult HeteroLoopRuntime::ProbeReference(int32_t token) {
@@ -95,7 +112,13 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
     future_deep_=input.future_demand_probability>=config_.policy.future_demand_threshold;
     const bool token_exit=config_.token_exit.enabled;
     const bool protected_stage=config_.policy.stage_prior_enabled&&(input.stage==AgentStage::PLANNING||input.stage==AgentStage::RESULT_REASONING);
-    const auto decision=token_exit?ExitDecision{protected_stage?4:config_.token_exit.min_depth,4,false,input.stage!=AgentStage::TOOL_WAIT}:coordinator_.PlanStep(input,false);
+    auto step_policy=config_.token_exit;
+    const bool guarded=token_exit&&step_policy.chunk_router;
+    auto proposal=chunk_;
+    if(guarded&&input.stage!=AgentStage::TOOL_WAIT)
+        step_policy.min_depth=proposal.Plan(input,step_policy.min_depth,config_.policy);
+    const bool force_full=protected_stage||input.protect_output;
+    const auto decision=token_exit?ExitDecision{force_full?4:step_policy.min_depth,4,false,input.stage!=AgentStage::TOOL_WAIT}:coordinator_.PlanStep(input,false);
     if(!decision.decode_allowed)return {StepStatus::Blocked,0,0,{}};
     const bool low_risk=input.features.valid&&input.features.calibrated_low_risk&&!input.features.protected_slot&&
         GuardAllowsShallow(input.features,s.length,config_.policy);
@@ -121,12 +144,23 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
         if(started){++work_.paused;suspended=true;}
         return EnsureTargets({{read.end-1,read.round}},read.prefix_epoch);
     };
-    auto out=token_exit?session_->AdvanceAdaptiveStep({session_id_,s.prefix_epoch,s.length},token,config_.token_exit,!protected_stage,trace,
+    auto out=token_exit?session_->AdvanceAdaptiveStep({session_id_,s.prefix_epoch,s.length},token,step_policy,!force_full,trace,
         [this]{return !cancelled_&&device_admission_open_&&!memory_->urgent()&&coordinator_.qos.tier()!=QoS::URGENT;},restore):
         session_->AdvanceStep({session_id_,s.prefix_epoch,s.length},token,decision.target_out_depth,mode,low_risk);
     if(out.status!=StepStatus::Produced)return out;
-    if(!token_exit)(void)coordinator_.PlanStep(input); // chunk router is separate from token-local exit
+    if(!token_exit)(void)coordinator_.PlanStep(input);
     const auto actual_depth=out.result.request.r_end;
+    if(guarded){
+        const bool calm=!force_full&&CheckTokenConfidence(config_.token_exit,out.result.features,s.length,actual_depth).exit;
+        proposal.Observe(actual_depth,calm,config_.policy);
+        chunk_=proposal;
+        if(config_.telemetry)config_.telemetry->Emit("chunk_commit",now_,{
+            {"session",session_id_},{"position",int(s.length)},{"chunk_begin",int(chunk_.begin())},
+            {"stage",int(input.stage)},{"default_depth",int(step_policy.min_depth)},{"actual_depth",int(actual_depth)},
+            {"protected",force_full},{"guard_escalated",!force_full&&actual_depth>step_policy.min_depth},
+            {"cost_estimate_supplied",input.has_cost_estimate},{"optional_kv_depth",int(recovery_depth())},
+            {"quality_calibrated",false}});
+    }
     if(!token_exit)work_.foreground+=actual_depth;
     work_.committed_foreground+=actual_depth;
     if(token_exit&&config_.telemetry)config_.telemetry->Emit("token_output_commit",now_,{
@@ -202,7 +236,8 @@ bool HeteroLoopRuntime::Promote(const GraphRequest & r,const std::vector<float> 
         if(!strict_slot(slot)||slot.version!=receipt->commit_seq||slot.epoch!=s.prefix_epoch)return false;
     }
     const auto words=hidden.size()/(r.end-r.begin);
-    const bool retain=r.r_end<kRounds&&words&&words<=2048&&words*(r.end-r.begin)==hidden.size()&&
+    const bool retain=!cancelled_&&!memory_->urgent()&&coordinator_.qos.tier()!=QoS::URGENT&&
+        r.r_end<kRounds&&words&&words<=2048&&words*(r.end-r.begin)==hidden.size()&&
         std::all_of(hidden.begin(),hidden.end(),[](float x){return std::isfinite(x);});
     for(unsigned p=r.begin;p<r.end;++p){
         const auto i=checkpoints_.find(p);
@@ -272,7 +307,31 @@ BarrierDecision HeteroLoopRuntime::EnsureRead(const ReadContract & contract,doub
     return kv_->CheckRead(contract,config_.policy,blocked_ms,hard);
 }
 void HeteroLoopRuntime::ReconcileDebt(){
-    coordinator_.debt.Reconcile(kv_->AcquireSnapshot());
+    const auto s=kv_->AcquireSnapshot();
+    coordinator_.debt.Reconcile(s);
+    for(auto i=checkpoints_.begin();i!=checkpoints_.end();){
+        const auto & c=i->second;
+        if(i->first<s.length&&c.epoch==s.prefix_epoch){
+            const auto & slot=s.slots[i->first][c.depth-1];
+            if(strict_slot(slot)&&slot.version==c.version&&slot.epoch==c.epoch){++i;continue;}
+        }
+        pool_->Release(c.lease);i=checkpoints_.erase(i);++work_.stale_checkpoints;
+    }
+}
+void HeteroLoopRuntime::TrimCheckpoints(bool all){
+    // Dropping a resume input never clears the debt or the committed token.
+    auto drop=[&](auto i){
+        pool_->Release(i->second.lease);++work_.evicted_checkpoints;
+        return checkpoints_.erase(i);
+    };
+    if(all){
+        while(!checkpoints_.empty())drop(checkpoints_.begin());
+        return;
+    }
+    for(const auto & j:coordinator_.debt.jobs())if(j.state==DebtState::REUSE_DORMANT){
+        auto i=checkpoints_.lower_bound(j.begin);
+        while(i!=checkpoints_.end()&&i->first<j.end)i=drop(i);
+    }
 }
 void HeteroLoopRuntime::ObserveResources(const ResourceSample & sample) {
     CheckCoordinator();memory_->ObserveMemAvailable(sample.mem_available);
@@ -280,6 +339,8 @@ void HeteroLoopRuntime::ObserveResources(const ResourceSample & sample) {
     const auto tier=coordinator_.qos.Update(sample);gpu_->SetQoS(tier,last_idle_);
     // Workspace leases stay charged until the device fence is observed, including URGENT/cancel.
     if(tier==QoS::URGENT&&pending_)gpu_->Cancel(SecondaryId(pending_->job));
+    if(sample.low_memory||memory_->urgent())TrimCheckpoints(true);
+    else if(sample.mem_available<uint64_t(config_.policy.mem_reopen_mib)*MiB)TrimCheckpoints(false);
     Tick(sample.now_ms,true);
 }
 void HeteroLoopRuntime::RecordRepair(const GraphRequest & r,bool secondary,bool synchronous,bool committed){
@@ -304,6 +365,8 @@ RecoveryWork HeteroLoopRuntime::FinishMeasurements(){
         {"discarded_repair_rounds",double(w.discarded_repair)},{"history_pauses",double(w.paused)},{"history_resumes",double(w.resumed)},
         {"invalidated_computed",double(stats.invalidated_computed)},{"invalidated_copies",double(stats.invalidated_copies)},
         {"preserved_replay_slots",double(stats.preserved_replay_slots)},
+        {"evicted_checkpoints",double(w.evicted_checkpoints)},{"stale_checkpoints",double(w.stale_checkpoints)},
+        {"live_checkpoints",double(checkpoints_.size())},
         {"total_rounds",double(w.foreground+w.catchup+w.background_primary+w.background_secondary)}});
     return w;
 }
@@ -330,7 +393,7 @@ void HeteroLoopRuntime::PollCompletion(bool wait) {
                 if(committed==CommitStatus::Committed&&Promote(h.boundary,h.hidden)){
                     ReconcileDebt();
                     if(config_.telemetry)config_.telemetry->Emit("recovery_complete",now_,{{"lane","primary"},{"begin",int(h.begin)},
-                        {"end",int(h.end)},{"depth",int(h.boundary.r_end)},{"explicit_targets",true},{"native_exact",true}});
+                        {"end",int(h.end)},{"depth",int(h.boundary.r_end)},{"explicit_targets",h.explicit_targets},{"native_exact",true}});
                 }
             }else if(committed==CommitStatus::Committed){
                 const auto s=kv_->AcquireSnapshot();bool exact=true;
@@ -352,7 +415,7 @@ void HeteroLoopRuntime::PollCompletion(bool wait) {
         if(completion.commit==CommitStatus::Committed&&Promote(r,completion.staged.hidden)){
             ReconcileDebt();
             if(config_.telemetry)config_.telemetry->Emit("recovery_complete",now_,{{"lane","secondary"},{"begin",int(r.begin)},
-                {"end",int(r.end)},{"depth",int(r.r_end)},{"explicit_targets",true},{"native_exact",true}});
+                {"end",int(r.end)},{"depth",int(r.r_end)},{"explicit_targets",pending_->explicit_targets},{"native_exact",true}});
         }
     }else if(job!=jobs.end()&&(job->state==DebtState::DISPATCHED_GPU||job->state==DebtState::DISPATCHED_HTP)) {
         if(completion.commit==CommitStatus::Committed){
@@ -381,10 +444,16 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
     if(!config_.flags.hetero_repair)return; // No optional background work in B1; Strict still catches up.
     if(memory_->urgent()||config_.flags.profile_only)return;
     std::optional<RecoveryJob> job;
-    if(!queued_targets_.empty()){
-        const auto plan=KvRecoveryPlanner::Plan(s,queued_targets_,config_.policy.span_coalescing?config_.policy.max_span_len:1u);
-        if(plan.spans.empty()){queued_targets_.clear();return;}
-        // id 0 denotes an explicit closure batch. Do not claim a full R4
+    const bool explicit_request=!queued_targets_.empty();
+    const unsigned ceiling=read_demand_?kRounds:recovery_depth();
+    if(explicit_request||(ceiling<kRounds&&s.length)){
+        const auto plan=KvRecoveryPlanner::Plan(s,explicit_request?queued_targets_:std::vector<KvTarget>{{s.length-1,ceiling}},
+            config_.policy.span_coalescing?config_.policy.max_span_len:1u);
+        if(plan.spans.empty()){
+            if(explicit_request)queued_targets_.clear();
+            return;
+        }
+        // id 0 denotes a planned closure batch. Do not claim a full R4
         // debt completion for a partial target. Reconcile from real frontiers.
         const auto & span=plan.spans.front();
         job.emplace();job->prefix_epoch=s.prefix_epoch;job->begin=span.begin;job->end=span.end;
@@ -392,7 +461,7 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
     }else job=coordinator_.debt.Next(frontier,now);
     if(!job)return;
     const auto stage=coordinator_.agent.stage();
-    const bool deep_read=!job->id||read_demand_||stage==AgentStage::PLANNING||stage==AgentStage::RESULT_REASONING;
+    const bool deep_read=explicit_request||read_demand_||stage==AgentStage::PLANNING||stage==AgentStage::RESULT_REASONING;
     const bool wait=stage==AgentStage::TOOL_WAIT;
     const bool predicted=wait||stage==AgentStage::TOOL_CALL||future_deep_;
     if(!config_.policy.TimingReady(job->begin,s.length,wait,deep_read,predicted))return;
@@ -400,17 +469,23 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
     ctx.calibrated_strict=job->id&&read_calibrated_;
     ctx.idle=last_idle_;ctx.allow_b8=config_.allow_b8;ctx.context_length=s.length;
     ctx.tool_wait=coordinator_.agent.stage()==AgentStage::TOOL_WAIT;ctx.htp_busy=!ctx.tool_wait;ctx.deep_demand=ctx.tool_wait||coordinator_.agent.stage()==AgentStage::RESULT_REASONING||coordinator_.agent.stage()==AgentStage::TOOL_CALL;
-    ctx.deep_demand=ctx.deep_demand||future_deep_||read_demand_||!job->id;
+    ctx.deep_demand=ctx.deep_demand||future_deep_||read_demand_||explicit_request;
+    ctx.remaining_window_ms=coordinator_.agent.RemainingWindowMs(now);
     if(config_.policy.timing_policy!="demand_aware")ctx.deep_demand=true;
     const auto plan=coordinator_.PlanRecovery(*job,ctx);
     if(plan.action==Affinity::DROP_TO_REUSE){coordinator_.debt.Transition(job->id,DebtState::REUSE_DORMANT);return;}
     if(plan.action==Affinity::DEFER_HOLD)return;
     if(plan.action==Affinity::GPU_BACKFILL&&now<next_gpu_ms_)return;
     const unsigned end=std::min(job->end,job->begin+plan.batch);
+    auto dispatched=[&]{if(config_.telemetry)config_.telemetry->Emit("recovery_dispatch",now_,{
+        {"begin",int(job->begin)},{"end",int(end)},{"target_depth",int(job->target_depth)},
+        {"source",explicit_request?"explicit":job->id?"debt":"stage"},
+        {"remaining_window_ms",ctx.remaining_window_ms},{"lane",plan.action==Affinity::HTP_REPAIR?"primary":"secondary"}});};
     if(plan.action==Affinity::HTP_REPAIR){
         auto request=PrepareRequest(RepairRequest(job->begin,end,job->target_depth));
         if(job->id)coordinator_.debt.Transition(job->id,DebtState::DISPATCHED_HTP);
-        htp_pending_=HtpPending{job->id,job->begin,end,htp_->Submit(std::move(request)),{},0,{},{}};
+        htp_pending_=HtpPending{job->id,job->begin,end,htp_->Submit(std::move(request)),{},0,{},{},explicit_request};
+        dispatched();
         return;
     }
     auto request=RepairRequest(job->begin,end,job->target_depth);
@@ -424,26 +499,30 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
         request.id=SecondaryId(job->id);request.idle_evidence=last_idle_;request.allow_b8=config_.allow_b8;
         if(!request.recovery&&config_.telemetry)config_.telemetry->Emit("recovery_rebuild",now_,{
             {"lane","secondary"},{"begin",int(job->begin)},{"end",int(end)},{"reason","missing_stale_or_incompatible_checkpoint"},{"fixed_token_replay",true}});
-        request=PrepareRequest(std::move(request));size_t offset=0;
-        for(unsigned p=job->begin;request.recovery&&p<end;++p){
-            const auto lease=pool_->Reserve(s.prefix_epoch);if(!lease)throw std::runtime_error("GPU checkpoint capacity");
-            hidden.push_back(*lease);const auto words=checkpoints_.at(p).words;
-            pool_->Write(*lease,{request.hidden.begin()+offset,request.hidden.begin()+offset+words});offset+=words;
-        }
-    }catch(...){memory_->Release(*memory,true);for(auto l:hidden)pool_->Release(l);return;}
+        for(unsigned p=job->begin;request.recovery&&p<end;++p)hidden.push_back(checkpoints_.at(p).lease);
+        request=PrepareRequest(std::move(request));
+        memory_->Fence(*memory);
+        pending_=Pending{job->id,end,*memory,gpu_->SubmitBorrowed(std::move(request),std::move(hidden)),explicit_request};
+    }catch(...){
+        htp_->CancelJob(SecondaryId(job->id));
+        memory_->Release(*memory,true);
+        return;
+    }
     next_gpu_ms_=now+(config_.flags.resource_admission&&ctx.qos==QoS::YELLOW?config_.policy.yellow_batch_gap_ms:0);
     if(job->id)coordinator_.debt.Transition(job->id,DebtState::DISPATCHED_GPU);
-    memory_->Fence(*memory);
-    pending_=Pending{job->id,end,*memory,gpu_->Submit(std::move(request),std::move(hidden))};
+    dispatched();
 }
 void HeteroLoopRuntime::Cancel(){
     CheckCoordinator();cancelled_=true;kv_->Close();session_->Cancel();if(pending_)gpu_->Cancel(SecondaryId(pending_->job));
+    queued_targets_.clear();
+    for(const auto & c:checkpoints_)pool_->Release(c.second.lease);
+    checkpoints_.clear();
     for(const auto & j:coordinator_.debt.jobs())if(j.state==DebtState::REGISTERED||j.state==DebtState::READY_COALESCED||j.state==DebtState::REUSE_DORMANT)coordinator_.debt.Transition(j.id,DebtState::CANCELLED_REUSED);
 }
 bool HeteroLoopRuntime::ResetBackend(){
     CheckCoordinator();if(pending_)gpu_->Cancel(SecondaryId(pending_->job));PollCompletion(true);
     if(!htp_->Reset().get())return false;
-    latest_features_.reset();features_epoch_=0;queued_targets_.clear();
+    latest_features_.reset();features_epoch_=0;queued_targets_.clear();chunk_={};
     coordinator_.debt.InvalidatePrefix(kv_->AcquireSnapshot().prefix_epoch);
     for(const auto & c:checkpoints_)pool_->Release(c.second.lease);
     checkpoints_.clear();

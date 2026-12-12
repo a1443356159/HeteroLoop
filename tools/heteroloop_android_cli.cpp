@@ -81,6 +81,7 @@ void run_runtime(const CliConfig & c,const Profile & profile,const std::vector<l
     uint64_t revision=0;
     auto event=[&](AgentStage stage,AgentEventKind kind,std::string call={}){
         AgentEvent e;e.session_id="android";e.turn_id=1;e.revision=++revision;e.monotonic_us=uint64_t(MonotonicMs()*1000);e.stage=stage;e.kind=kind;e.call_id=std::move(call);
+        if(kind==AgentEventKind::ToolIssued&&window>0)e.predicted_window_us=uint64_t(window*1000);
         if(runtime.SubmitAgentEvent(e)!=EventDisposition::Accepted)throw std::runtime_error("agent event rejected");
         out.Emit("agent_event",e.monotonic_us/1000.0,{{"stage",int(stage)},{"kind",int(kind)},{"call_id",e.call_id}});
     };
@@ -192,7 +193,7 @@ void run_baseline(const CliConfig & c,const Profile & profile,const std::vector<
 void run_generation(const CliConfig & c,const Profile & profile,const std::vector<llama_token> & prompt,TelemetryEmitter & out) {
     const auto policy=c.Effective(c.ablation);
     const auto tool=c.tool_result_file.empty()?std::vector<llama_token>{}:tokenize(c,c.tool_result_file,false);
-    if(prompt.size()+tool.size()>c.capacity)throw std::invalid_argument("prompt and tool text exceed capacity");
+    if(prompt.size()+tool.size()+c.tool_call_tokens>c.capacity)throw std::invalid_argument("prompt, generated call and tool text exceed capacity");
     auto params=llama_model_default_params();params.vocab_only=true;params.n_gpu_layers=0;
     std::unique_ptr<llama_model,decltype(&llama_model_free)> vocabulary(llama_model_load_from_file(c.model.c_str(),params),llama_model_free);
     if(!vocabulary)throw std::runtime_error("generation vocabulary unavailable");
@@ -206,6 +207,10 @@ void run_generation(const CliConfig & c,const Profile & profile,const std::vecto
     if(!c.foreground_socket.empty()){std::string error;if(!foreground.Open(c.foreground_socket,error))throw std::runtime_error(error);}
     std::string text,bytes_hex;Json::Array token_ids;
     GenerationHooks hooks;hooks.now_ms=MonotonicMs;
+    hooks.tool_call_tokens=c.tool_call_tokens;
+    hooks.tool_call_output=[&](int32_t token,unsigned position){
+        out.Emit("tool_call_token",MonotonicMs(),{{"position",int(position)},{"token",token},{"external_tool_executed",false}});
+    };
     hooks.observe=[&]{observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);};
     hooks.is_eog=[vocab](int32_t token){return llama_vocab_is_eog(vocab,token);};
     hooks.event=[&](const AgentEvent & e){out.Emit("agent_event",e.monotonic_us/1000.0,
@@ -227,7 +232,8 @@ void run_generation(const CliConfig & c,const Profile & profile,const std::vecto
     const auto result=Generate(runtime,prompt,tool,c.max_new_tokens,c.tool_window_ms<0?400:c.tool_window_ms,hooks);
     out.Emit("generation_summary",MonotonicMs(),{{"simulation",false},{"acceptance_signed",false},
         {"fixed_history",false},{"prompt_tokens",int(prompt.size())},{"tool_prefill_tokens",int(result.tool_prefill_tokens)},
-        {"provided_tool_text",!tool.empty()},{"external_tool_executed",false},{"generated_tokens",int(result.tokens.size())},
+        {"provided_tool_text",!tool.empty()},{"external_tool_executed",false},{"tool_call_tokens",int(result.tool_call.size())},
+        {"generated_tokens",int(result.tokens.size())},
         {"stop_reason",result.stop_reason},{"token_ids",std::move(token_ids)},{"text",Utf8Display(text)},
         {"output_bytes_hex",bytes_hex},{"wall_ms",MonotonicMs()-start},{"ledger_peak_bytes",double(memory->peak())}});
     runtime.FinishMeasurements();
@@ -348,6 +354,7 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
             if(repaired){
                 for(size_t i=0;i+1<prompt.size();++i)last=advance(prompt[i]);
                 auto stage=[&](AgentStage s,AgentEventKind kind){event.stage=s;event.kind=kind;event.call_id="accuracy-tool";
+                    event.predicted_window_us=kind==AgentEventKind::ToolIssued?uint64_t(1000*(c.tool_window_ms<0?400:c.tool_window_ms)):0;
                     ++event.revision;event.monotonic_us=uint64_t(MonotonicMs()*1000);
                     if(runtime.SubmitAgentEvent(event)!=EventDisposition::Accepted)throw std::runtime_error("accuracy tool event rejected");};
                 stage(AgentStage::TOOL_WAIT,AgentEventKind::ToolIssued);

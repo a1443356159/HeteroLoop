@@ -10,6 +10,7 @@ namespace heteroloop {
 struct RecoveryWork {
     uint64_t foreground=0,committed_foreground=0,catchup=0,background_primary=0,background_secondary=0;
     uint64_t replay=0,discarded_repair=0,paused=0,resumed=0;
+    uint64_t evicted_checkpoints=0,stale_checkpoints=0;
 };
 struct RuntimeConfig {
     unsigned capacity=2048,words_per_layer=4; // Device adapter sets 4096; host uses reduced deterministic planes.
@@ -50,6 +51,8 @@ public:
     Snapshot snapshot() const {return kv_->AcquireSnapshot();}
     uint64_t reserved_bytes() const {return memory_->reserved();}
     unsigned pending_debt() const {return coordinator_.debt.pending_rounds();}
+    unsigned recovery_depth() const;
+    size_t checkpoint_count() const {CheckCoordinator();return checkpoints_.size();}
     size_t committed_steps() const {return session_->committed_steps();}
     QoS qos() const {return coordinator_.qos.tier();}
     const PolicyConfig & policy() const {return config_.policy;}
@@ -57,18 +60,20 @@ public:
     unsigned capacity() const {return config_.capacity;}
 private:
     struct Checkpoint {HiddenLease lease;unsigned depth;size_t words;uint64_t version,epoch;};
-    struct Pending {uint64_t job;unsigned end;MemoryLease memory;std::future<GpuCompletion> future;};
+    struct Pending {uint64_t job;unsigned end;MemoryLease memory;std::future<GpuCompletion> future;bool explicit_targets=false;};
     struct HtpPending {
         uint64_t job;unsigned begin,end;std::future<StagedResult> staged;
         std::optional<std::future<CommitStatus>> committed;
         unsigned executed_rounds=0;
         GraphRequest boundary;
         std::vector<float> hidden;
+        bool explicit_targets=false;
     };
     void CheckCoordinator() const;
     static RuntimeConfig Normalize(RuntimeConfig);
     void PollCompletion(bool wait=false);
     void ReconcileDebt();
+    void TrimCheckpoints(bool all);
     bool Repair(unsigned position,unsigned target);
     bool Promote(const GraphRequest &,const std::vector<float> &);
     void RecordRepair(const GraphRequest &,bool secondary,bool synchronous,bool committed);
@@ -84,6 +89,7 @@ private:
     std::unique_ptr<AdrenoWorker> gpu_;
     std::unique_ptr<InferenceSession> session_;
     Coordinator coordinator_;
+    GuardedChunkRouter chunk_;
     RecoveryWork work_;
     std::map<unsigned,Checkpoint> checkpoints_;
     std::vector<int32_t> tokens_;

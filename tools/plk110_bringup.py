@@ -113,11 +113,14 @@ def main():
     if not re.fullmatch(r'prompts/[A-Za-z0-9_-]+\.txt', args.prompt_file):
         raise ValueError('Prompt file must be inside prompts/*.txt')
     allowed = {'--ablation', '--experiment', '--config', '--fixed-output-depth', '--tool-window-ms', '--max-new-tokens', '--tool-result-file', '--warmup-tokens', '--measure-tokens', '--baseline-order', '--dataset-file', '--max-examples', '--accuracy-kind', '--token-exit-config', '--e1-recovery-lane'}
+    allowed.add('--tool-call-tokens')
     if len(args.extra) % 2:
         raise ValueError('Expected flag/value pairs')
     for flag, value in zip(args.extra[::2], args.extra[1::2]):
         if flag not in allowed:
             raise ValueError('Unsupported bring-up override: ' + flag)
+        if flag == '--tool-call-tokens' and (not re.fullmatch(r'[1-9][0-9]{0,3}',value) or int(value)>2048):
+            raise ValueError('Invalid tool call budget')
         if flag == '--config' and not re.fullmatch(r'configs/[A-Za-z0-9_-]+\.json', value):
             raise ValueError('Config must stay inside the dedicated package')
         if flag == '--tool-result-file' and not re.fullmatch(r'prompts/[A-Za-z0-9_-]+\.txt', value):

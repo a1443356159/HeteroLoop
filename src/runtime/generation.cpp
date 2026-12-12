@@ -5,15 +5,20 @@ namespace heteroloop {
 GenerationResult Generate(HeteroLoopRuntime & runtime,const std::vector<int32_t> & prompt,
     const std::vector<int32_t> & tool_result,unsigned count,double window,const GenerationHooks & hooks) {
     if(prompt.empty()||!count||count>kContextLimit||!std::isfinite(window)||window<0||
-       prompt.size()+tool_result.size()>runtime.capacity()||!hooks.now_ms||!hooks.is_eog)
+       window>1000000||hooks.tool_call_tokens>kContextLimit||(hooks.tool_call_tokens&&tool_result.empty())||
+       prompt.size()+tool_result.size()+hooks.tool_call_tokens>runtime.capacity()||!hooks.now_ms||!hooks.is_eog)
         throw std::invalid_argument("invalid generation request");
     if(!tool_result.empty()&&window>0&&!hooks.tool_wait)throw std::invalid_argument("tool wait hook required");
     uint64_t revision=0;
+    AgentStage current=AgentStage::PLANNING;
+    unsigned stage_position=0;
     auto event=[&](AgentStage stage,AgentEventKind kind,const std::string & call={}) {
         const auto now=hooks.now_ms();if(!std::isfinite(now)||now<0)throw std::runtime_error("generation clock");
         AgentEvent e;e.session_id="generate";e.turn_id=1;e.revision=++revision;
         e.monotonic_us=uint64_t(now*1000);e.stage=stage;e.kind=kind;e.call_id=call;
+        if(kind==AgentEventKind::ToolIssued)e.predicted_window_us=uint64_t(window*1000);
         if(runtime.SubmitAgentEvent(e)!=EventDisposition::Accepted)throw std::runtime_error("generation event rejected");
+        current=stage;stage_position=0;
         if(hooks.event)hooks.event(e);
     };
     auto strict=[&] {
@@ -23,10 +28,13 @@ GenerationResult Generate(HeteroLoopRuntime & runtime,const std::vector<int32_t>
     };
     auto advance=[&](int32_t token) {
         if(hooks.observe)hooks.observe();
-        RouterInput input;input.future_demand_probability=0;
+        RouterInput input;
+        input.future_demand_probability=current==AgentStage::FINAL_RESPONSE?0:1;
+        input.protect_output=hooks.protect_output&&hooks.protect_output(current,stage_position);
         auto step=runtime.AdvanceStep(token,input);
         if(step.status==StepStatus::Blocked){strict();step=runtime.AdvanceStep(token,input);}
         if(step.status!=StepStatus::Produced)throw std::runtime_error("generation token step failed");
+        ++stage_position;
         return step.next_token;
     };
     event(AgentStage::PLANNING,AgentEventKind::StartRequest);
@@ -34,6 +42,21 @@ GenerationResult Generate(HeteroLoopRuntime & runtime,const std::vector<int32_t>
     for(auto token:prompt)next=advance(token);
     GenerationResult result;
     if(!tool_result.empty()) {
+        if(hooks.tool_call_tokens){
+            event(AgentStage::TOOL_CALL,AgentEventKind::StageChanged);
+            // The first prediction comes from the last planning step. Feed
+            // every emitted call token back exactly once, including the last.
+            for(unsigned i=0;i<hooks.tool_call_tokens&&!hooks.is_eog(next);++i){
+                result.tool_call.push_back(next);
+                if(hooks.tool_call_output)hooks.tool_call_output(next,i);
+                next=advance(next);
+            }
+            if(result.tool_call.empty()){
+                result.stop_reason="eog_before_tool_call";
+                event(AgentStage::TOOL_CALL,AgentEventKind::Close);
+                return result;
+            }
+        }
         event(AgentStage::TOOL_WAIT,AgentEventKind::ToolIssued,"provided-tool-result");
         if(hooks.tool_wait)hooks.tool_wait(window);
         event(AgentStage::RESULT_REASONING,AgentEventKind::ToolReturned,"provided-tool-result");

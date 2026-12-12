@@ -46,4 +46,42 @@ ExitDecision DebtAwareChunkRouter::Decide(const RouterInput & in) {
     const unsigned target_kv=(policy_.timing_policy=="demand_aware"&&in.stage==AgentStage::FINAL_RESPONSE&&in.future_demand_probability<=0.0)?depth_:std::max(depth_,4u);
     return {depth_,target_kv,in.position<lock_until_,true};
 }
+unsigned GuardedChunkRouter::Plan(const RouterInput & in,unsigned minimum,const PolicyConfig & policy){
+    const bool reset=!started_||stage_!=in.stage;
+    if(!reset&&next_!=in.position)throw std::logic_error("guarded chunk position changed");
+    if(reset){
+        started_=true;stage_=in.stage;begin_=in.position;
+        depth_=minimum;calm_=lock_=0;
+    }
+    const bool boundary=reset||in.position-begin_>=policy.chunk_size;
+    if(boundary){
+        begin_=in.position;
+        if(!reset&&!lock_&&calm_>=policy.hysteresis_calm_window&&depth_>minimum){
+            --depth_;
+            calm_=0;
+        }
+        if(in.has_cost_estimate){
+            // The cost can only raise the floor. Current-token signals still gate exit.
+            DebtAwareChunkRouter costs(policy);
+            double best=std::numeric_limits<double>::infinity();
+            for(unsigned d=depth_;d<=kRounds;++d){
+                const auto value=costs.Cost(d,in);
+                if(!std::isfinite(value)||value<0)throw std::invalid_argument("invalid guarded chunk cost");
+                if(value<best){best=value;depth_=d;}
+            }
+        }
+    }
+    next_=in.position+1;
+    return depth_;
+}
+void GuardedChunkRouter::Observe(unsigned actual,bool confident,const PolicyConfig & policy){
+    if(!started_||actual<depth_||actual>kRounds)throw std::logic_error("invalid guarded depth");
+    if(actual>depth_||!confident){
+        depth_=actual;
+        calm_=0;lock_=policy.hysteresis_danger_lock;
+    }else{
+        ++calm_;
+        if(lock_)--lock_;
+    }
+}
 } // namespace heteroloop

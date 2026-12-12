@@ -10,11 +10,15 @@ struct GenerationHooks {
     std::function<bool(int32_t)> is_eog;
     std::function<void(int32_t,unsigned)> output;
     std::function<void(const AgentEvent &)> event;
+    unsigned tool_call_tokens=0;
+    std::function<void(int32_t,unsigned)> tool_call_output;
+    std::function<bool(AgentStage,unsigned)> protect_output;
 };
 struct GenerationResult {
     std::vector<int32_t> tokens;
     std::string stop_reason="max_new_tokens";
     unsigned tool_prefill_tokens=0;
+    std::vector<int32_t> tool_call;
 };
 // Greedy autoregression with caller-provided tool text; no external tool execution.
 GenerationResult Generate(HeteroLoopRuntime &,const std::vector<int32_t> & prompt,

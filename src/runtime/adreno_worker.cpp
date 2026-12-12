@@ -16,17 +16,29 @@ std::future<GpuCompletion> AdrenoWorker::Submit(GraphRequest r,HiddenLease lease
     return Submit(std::move(r),std::vector<HiddenLease>{lease});
 }
 std::future<GpuCompletion> AdrenoWorker::Submit(GraphRequest r,std::vector<HiddenLease> leases) {
+    return SubmitBatch(std::move(r),std::move(leases),false);
+}
+std::future<GpuCompletion> AdrenoWorker::SubmitBorrowed(GraphRequest r,std::vector<HiddenLease> leases) {
+    return SubmitBatch(std::move(r),std::move(leases),true);
+}
+void AdrenoWorker::FinishLeases(const Work & w){
+    for(auto l:w.leases){
+        if(!w.borrowed)pool_.Release(l);
+        pool_.CompleteFence(l);
+    }
+}
+std::future<GpuCompletion> AdrenoWorker::SubmitBatch(GraphRequest r,std::vector<HiddenLease> leases,bool borrowed) {
     if(leases.empty()&&r.recovery)throw std::invalid_argument("GPU resume requires checkpoint leases");
     auto p=std::make_shared<std::promise<GpuCompletion>>();auto f=p->get_future();
     std::lock_guard<std::mutex> lock(mutex_);
-    pool_.MarkInFlight(leases);
+    Work work{std::move(r),std::move(leases),p,borrowed};
+    pool_.MarkInFlight(work.leases);
     if(stopping_||queue_.size()>=capacity_){
-        GpuCompletion c;c.staged.request=r;c.staged.status=BackendStatus::BACKPRESSURE;owner_.Cancel(r);
-        for(auto l:leases){pool_.Release(l);pool_.CompleteFence(l);}p->set_value(std::move(c));return f;
+        GpuCompletion c;c.staged.status=BackendStatus::BACKPRESSURE;owner_.Cancel(work.request);
+        FinishLeases(work);c.staged.request=std::move(work.request);p->set_value(std::move(c));return f;
     }
-    Work work{std::move(r),std::move(leases),p};
     try{queue_.push_back(std::move(work));}
-    catch(...){owner_.Cancel(work.request);for(auto l:work.leases){pool_.Release(l);pool_.CompleteFence(l);}throw;}
+    catch(...){owner_.Cancel(work.request);FinishLeases(work);throw;}
     cv_.notify_one();return f;
 }
 void AdrenoWorker::SetQoS(QoS q,bool idle){std::lock_guard<std::mutex> lock(mutex_);qos_=q;idle_=idle;if(q==QoS::URGENT)release_pending_=true;cv_.notify_one();}
@@ -81,10 +93,7 @@ void AdrenoWorker::Run() {
             }
         }
         if(c.commit!=CommitStatus::Committed)owner_.Cancel(w.request);
-        for(auto l:w.leases){
-            pool_.Release(l); // transition Live -> Fenced while device reference is held
-            pool_.CompleteFence(l);
-        }
+        FinishLeases(w);
         last_completion=std::chrono::steady_clock::now();
         {std::lock_guard<std::mutex> lock(mutex_);cancelled_.erase(w.request.id);active_.reset();}
         w.completion->set_value(std::move(c));
