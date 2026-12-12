@@ -42,7 +42,9 @@ The [resource scheduling review](docs/RESOURCE_SCHEDULER_REVIEW.md) covers frame
 
 [Consumer-driven KV recovery](docs/KV_DEPENDENCY_RECOVERY.md) supports full dependencies, explicit target positions and different lookback windows per loop. The default remains strict. See the live `AdvanceStep`, `EnsureTargets` and `QueueTargets` contracts and the CUDA `--suite recovery` integration check.
 
-[Single-GPU multi-row recovery](docs/CUDA_MULTI_RECOVERY.md) runs one R1/R2 decode alongside up to three contiguous historical R3/R4 recoveries. Use `--suite loop` for eight execution schedules and `--suite packing` for greedy decode with the predictor, queue and Strict drain. Both check restored KV against Full R4 on the same token history. Fixed R2 predictions can differ from Full R4. See also the [earlier single-row results](docs/CUDA_LOOP_BATCHING.md).
+[Single-GPU multi-row recovery](docs/CUDA_MULTI_RECOVERY.md) runs one R1/R2 decode alongside up to three contiguous historical R3/R4 recoveries by default. Use `--suite loop` for eight execution schedules and `--suite packing` for greedy decode with the predictor, queue and Strict drain. Both check restored KV against Full R4 on the same token history. Fixed R2 predictions can differ from Full R4. See also the [earlier single-row results](docs/CUDA_LOOP_BATCHING.md).
+
+[Wide CUDA joint batches](docs/CUDA_WIDE_JOINT.md) allow up to 31 historical rows alongside one decode. With a lookahead consumer, set `--joint-projection native --joint-rows 7 --max-span-len 32` for native ggml projection dispatch. Use `grouped` for the four-column numerical control. The native path permits rounding differences while retaining causal and version checks. The `wide-quality`, `wide-agent` and `wide` suites measure fixed-history quality, dynamic tool-use trajectories and fixed-R2 throughput separately.
 
 The [paired BF16 and Q4 study](docs/OURO_PRECISION.md) checks current-token exit decisions, exact prefix repair, stale suffixes and the cost of catching up on identical token histories. These short controls do not measure free-generation task accuracy.
 
