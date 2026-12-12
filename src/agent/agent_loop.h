@@ -16,12 +16,14 @@ struct ToolSpec {
     std::map<std::string,ToolType> parameters; // required fields, no extra properties
     std::function<Json(const ToolCall &,const std::atomic_bool & cancelled)> execute;
     bool pure=false; // Explicit contract: depends only on validated arguments, no side effects.
+    std::string description{};
 };
 class ToolRegistry {
 public:
     void Add(std::string name,ToolSpec spec);
     const ToolSpec & Validate(const ToolCall &) const;
     std::string Grammar(bool allow_tool,bool allow_final) const;
+    std::string Instructions() const;
 private:
     std::map<std::string,ToolSpec> tools_;
 };

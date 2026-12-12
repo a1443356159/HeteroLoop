@@ -488,7 +488,7 @@ static void run_agent(const CliConfig & c,const Profile & profile,const PolicyCo
             [](const ToolCall & call,const std::atomic_bool &){
                 const int a=int(call.arguments.at("a").number()),b=int(call.arguments.at("b").number());
                 return Json(call.name=="add"?a+b:a*b);
-            },true});
+            },true,name=="add"?"Compute a + b.":"Compute a * b."});
     }
     auto thermal=thermal_monitor(c);auto memory=ledger(policy);auto pair=create_pair(c,policy,memory,&out,thermal);
     RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;
@@ -507,8 +507,9 @@ static void run_agent(const CliConfig & c,const Profile & profile,const PolicyCo
         out.Emit("agent_math",MonotonicMs(),{{"call_id",call.id},{"name",call.name},{"arguments",call.arguments},{"value",value}});
         return codec.Result(value);
     };
+    const auto instructions="Use the calculator tools for arithmetic. Arguments must be integers between -9999 and 9999.\n"+
+        tools.Instructions()+" Give only the number in the final field.";
     AgentLoop loop(runtime,"agent",std::move(tools),std::move(h));
-    const std::string instructions=R"(You are a calculator. Use JSON actions. Tool add computes a+b. Tool mul computes a*b. Both take integer arguments a and b. Use each Result for the next operation. Never repeat an operation. Once the calculation is complete, put the last Result in the final field as a numeric string.)";
     AgentTokens history;unsigned total=0,hits=0;
     for(const auto & task:tasks){
         out.Emit("agent_request",MonotonicMs(),{{"min_calls",int(task.second.min_calls)},{"max_calls",int(task.second.max_calls)},

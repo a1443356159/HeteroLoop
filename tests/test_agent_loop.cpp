@@ -131,6 +131,15 @@ void cache(){
     }
 }
 void schema(){
+    {
+        ToolRegistry tools;tools.Add("lookup",{{{"key",ToolType::String},{"local",ToolType::Boolean}},
+            [](const ToolCall &,const std::atomic_bool &){return Json(1);},false,"Check the local index."});
+        const auto instructions=tools.Instructions();
+        CHECK(instructions.find(R"({"tool":"lookup","args":{"key":<string>,"local":<boolean>}})")!=std::string::npos);
+        CHECK(instructions.find("Check the local index.")!=std::string::npos);
+        CHECK(tools.Grammar(true,false).find("lookup")!=std::string::npos);
+        CHECK(tools.Grammar(false,true).find("lookup")==std::string::npos);
+    }
     for(const auto & response:std::vector<std::string>{
         R"({"tool":"bad","args":{"a":7,"b":5}})",R"({"tool":"add","args":{"a":"7","b":5}})",
         R"({"tool":"add","args":{"a":7,"b":3.1}})",R"({"tool":"add","args":{"a":7,"a":8,"b":3}})",

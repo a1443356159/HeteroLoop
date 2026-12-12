@@ -43,7 +43,8 @@ struct Frame {
 };
 }
 void ToolRegistry::Add(std::string name,ToolSpec spec){
-    if(!identifier(name)||!spec.execute||spec.parameters.size()>32)throw std::invalid_argument("invalid tool definition");
+    if(!identifier(name)||!spec.execute||spec.parameters.size()>32||spec.description.size()>1024||
+       Utf8Display(spec.description)!=spec.description)throw std::invalid_argument("invalid tool definition");
     for(const auto & field:spec.parameters){
         if(!identifier(field.first))throw std::invalid_argument("invalid tool parameter");
         (void)rule(field.second);
@@ -68,6 +69,24 @@ const ToolSpec & ToolRegistry::Validate(const ToolCall & call) const {
         }
     }
     return it->second;
+}
+std::string ToolRegistry::Instructions() const {
+    // Render the very same names, field order and types as the constrained
+    // decoder. No task data, worked examples or reference answers are used.
+    std::string text="Return one JSON action at a time. Replace placeholders with actual values.\n";
+    for(const auto & tool:tools_){
+        text+="{\"tool\":\""+tool.first+"\",\"args\":{";
+        bool first=true;
+        for(const auto & f:tool.second.parameters){
+            if(!first)text+=",";
+            text+="\""+f.first+"\":<"+rule(f.second)+">";
+            first=false;
+        }
+        text+="}} "+tool.second.description+"\n";
+    }
+    text+="Use each Result to choose the next action. Do not repeat a completed operation.\n";
+    text+="When done, respond with {\"final\":\"<answer>\"}.";
+    return text;
 }
 std::string ToolRegistry::Grammar(bool allow_tool,bool allow_final) const {
     std::string alternatives;
