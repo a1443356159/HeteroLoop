@@ -120,6 +120,11 @@ def loop_summary(rows):
     expected={'native':(32,0,0,0,0), 'full':(32,0,0,0,32), 'shallow':(32,0,0,0,32),
               'serial':(64,0,32,32,64), 'delayed4':(40,0,32,8,40), 'paired':(33,31,32,32,64)}
     final,=[r for r in rows if r['event']=='loop_summary']
+    backend,=[r for r in rows if r['event']=='cuda_backend']
+    native,=[r for r in rows if r['event']=='native_context']
+    if (backend['role']!='foreground' or not backend['native_kv_available'] or
+        native['sequences']!=1 or not native['fp16_kv'] or native['engine']!='llama_decode'):
+        raise RuntimeError('Expected one primary and one native control')
     meta,=[r for r in rows if r['event']=='throughput_inputs']
     inputs=meta['input_ids']
     if (not final['paired_verified'] or final['pending'] or len(inputs)!=172 or
@@ -152,6 +157,7 @@ def loop_summary(rows):
             for t,r in enumerate(series):
                 if (r['warmup']!=(t==0) or r['steps']!=32 or r['wall_ms']<=r['drain_ms'] or
                     r['order']!=(index-t)%6 or r['pending_at_last_output']!={'serial':1,'paired':1,'delayed4':4}.get(path,0) or
+                    not 0<r['workspace_ms']<r['wall_ms'] or not 0<r['backend_ms']<=r['wall_ms'] or
                     len(r['output_gaps_ms'])!=32 or len(r['outputs'])!=32 or len(r['inputs'])!=32 or
                     tuple(r[k] for k in ('graphs','pairs','repaired','repair_batches','commits'))!=counts):
                     raise RuntimeError('Incorrect loop accounting: '+path)
@@ -164,7 +170,7 @@ def loop_summary(rows):
             walls=[r['wall_ms'] for r in timed]
             gaps=sorted(ms for r in timed for ms in r['output_gaps_ms'])
             stats=mode[path]={k:statistics.median(r[k] for r in timed) for k in
-                              ('prefill_ms','drain_ms','graph_ms','backend_ms','readback_ms','wall_ms')}
+                              ('prefill_ms','drain_ms','graph_ms','backend_ms','workspace_ms','readback_ms','wall_ms')}
             stats.update(tps=32000/statistics.median(walls),wall_samples_ms=walls,
                          graphs=counts[0],paired_graphs=counts[1],p95_output_ms=gaps[int(.95*len(gaps))],
                          p50_output_ms=statistics.median(gaps),max_output_ms=gaps[-1],
@@ -174,9 +180,12 @@ def loop_summary(rows):
                 for t,r in enumerate(series):
                     q,=[x for x in quality if x['trial']==t and x['ar']==ar]
                     if (q['same_history']!=r['inputs'] or len(q['r4_top1'])!=32 or
+                        (not ar and q['r4_top1']!=trials[ar,t,'full']['outputs']) or
                         q['matching_top1']!=sum(a==b for a,b in zip(q['r4_top1'],r['outputs']))):
                         raise RuntimeError('Different depth comparison history')
-                stats.update(r4_matching_top1=q['matching_top1'],mean_kl_r4_r2=q['mean_kl_r4_r2'])
+                subset=[x for x in quality if x['ar']==ar and x['trial']>0]
+                stats.update(r4_matching_top1=statistics.median(x['matching_top1'] for x in subset),
+                             mean_kl_r4_r2=statistics.median(x['mean_kl_r4_r2'] for x in subset))
             if path not in ('serial','delayed4','paired'):continue
             checks=[kv[ar,t,path] for t in range(7)]
             out=[outputs[ar,t,path] for t in range(7)]

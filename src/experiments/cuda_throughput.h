@@ -3,6 +3,7 @@
 #include "runtime/engine.h"
 namespace heteroloop {
 void RunCudaThroughput(const CliConfig &,const Profile &,const std::vector<int32_t> &,TelemetryEmitter &);
-using NativeStep=std::function<int32_t(const std::vector<int32_t> &,unsigned)>;
+struct NativeSample {int32_t token;double backend_ms,admission_ms;};
+using NativeStep=std::function<NativeSample(const std::vector<int32_t> &,unsigned)>;
 void RunCudaLoopSuite(const CliConfig &,const std::vector<int32_t> &,TelemetryEmitter &,const NativeStep &);
 }

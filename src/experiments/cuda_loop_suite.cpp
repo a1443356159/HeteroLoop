@@ -86,7 +86,7 @@ void RunCudaLoopSuite(const CliConfig & c,const Tokens & input,TelemetryEmitter 
         owner.Control([&](KvManager & store){store.RetainPrompt(seed,false);}).get();
         R2Pipeline pipe(kv,owner,policy,schedules[arm]);
         const auto start=MonotonicMs();
-        int32_t current=arm?top(pipe.Prefill(seed)):native(seed,0);
+        int32_t current=arm?top(pipe.Prefill(seed)):native(seed,0).token;
         v.prefill=MonotonicMs()-start;
         const auto before=kv.published_seq();
         double last=MonotonicMs();const auto begin=last;
@@ -97,14 +97,20 @@ void RunCudaLoopSuite(const CliConfig & c,const Tokens & input,TelemetryEmitter 
                 auto x=pipe.Advance(token);
                 current=top(x);
                 v.scores.push_back(std::move(x.logits));
-            }else current=native({token},prompt+i);
+            }else{
+                auto sample=native({token},prompt+i);
+                current=sample.token;
+                v.timing.backend_ms+=sample.backend_ms;
+                v.timing.workspace_ms+=sample.admission_ms;
+            }
             v.outputs.push_back(current);
             const auto now=MonotonicMs();v.gaps.emplace_back(now-last);last=now;
         }
         v.pending=pipe.pending();
         if(arm)pipe.Drain();
         const auto done=MonotonicMs();
-        v.drain=done-last;v.wall=done-begin;v.timing=pipe.timing();
+        v.drain=done-last;v.wall=done-begin;
+        if(arm)v.timing=pipe.timing();
         v.commits=unsigned(kv.published_seq()-before);
         if(!arm){v.timing.graphs=count;return v;}
         const auto state=kv.AcquireSnapshot();
@@ -142,7 +148,7 @@ void RunCudaLoopSuite(const CliConfig & c,const Tokens & input,TelemetryEmitter 
                 {"drain_ms",v.drain},{"tps",1000*steps/v.wall},{"output_gaps_ms",std::move(v.gaps)},
                 {"graphs",int(m.graphs)},{"pairs",int(m.paired)},{"repair_batches",int(m.repair_batches)},
                 {"repaired",int(m.repair_tokens)},{"commits",int(v.commits)},{"graph_ms",m.graph_ms},
-                {"backend_ms",m.backend_ms},{"readback_ms",m.readback_ms}});
+                {"backend_ms",m.backend_ms},{"workspace_ms",m.workspace_ms},{"readback_ms",m.readback_ms}});
         }
         if(runs[0].outputs!=runs[1].outputs||runs[0].inputs!=runs[1].inputs)
             throw std::runtime_error("llama_decode and Full R4 token streams differ");

@@ -8,7 +8,7 @@ namespace heteroloop {
 enum class LoopSchedule { Full, Shallow, Serial, Delayed4, Paired };
 struct LoopTiming {
     unsigned graphs=0,paired=0,repair_tokens=0,repair_batches=0;
-    double graph_ms=0,backend_ms=0,readback_ms=0;
+    double graph_ms=0,backend_ms=0,readback_ms=0,workspace_ms=0;
 };
 class R2Pipeline {
 public:

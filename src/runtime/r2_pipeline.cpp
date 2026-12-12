@@ -52,6 +52,7 @@ GraphRequest R2Pipeline::Resume(unsigned count){
 }
 void R2Pipeline::Record(const StagedResult & x){
     ++timing_.graphs;timing_.graph_ms+=x.graph_compute_ms;
+    timing_.workspace_ms+=x.workspace_ms;
     timing_.backend_ms+=x.backend_wall_ms;timing_.readback_ms+=x.readback_ms;
 }
 void R2Pipeline::Publish(StagedResult & x){

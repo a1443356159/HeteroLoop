@@ -232,7 +232,8 @@ void RunCudaThroughput(const CliConfig & c,const Profile & profile,const Tokens 
             if(!position)model.Clear();
             for(unsigned i=0;i<tokens.size();++i)model.Append(tokens[i],position+i,0,i+1==tokens.size());
             ProfileTimes m;
-            return model.Run(m).at(0);
+            const auto token=model.Run(m).at(0);
+            return NativeSample{token,m.backend,m.workspace};
         });
     }else if(c.throughput_path=="native")NativeSingle(c,input,out);
     else if(c.throughput_path=="continuous"||c.throughput_path=="serial")NativeSlots(c,input,out);
