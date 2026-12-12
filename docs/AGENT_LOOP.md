@@ -77,4 +77,4 @@ Android 和 CUDA 共用 [设备 CLI](../tools/heteroloop_android_cli.cpp)。驱�
 
 ## 验证范围
 
-上面的历史记录使用逐位置 Prefill。后续已接入[批量 Prefill 和 llama.cpp 原生吞吐对照](CUDA_THROUGHPUT.md)。CUDA Agent 可传入 `--prefill-batch 128`，Android 可选 1、2 或 4，默认均为 1。原生双序列试验独立运行，多会话自适应补齐与跨请求共享仍待实现。单个算术任务不足以证明 SOTA、质量相当、异构加速或工具等待收益。
+上面的历史记录使用逐位置 Prefill。后续已接入[批量 Prefill 和 llama.cpp 原生吞吐对照](CUDA_THROUGHPUT.md)以及[设备驻留 KV](NATIVE_KV.md)。CUDA Agent CLI 默认批量上限为 128，传入 `--prefill-batch 1` 可逐位置运行。Android 可选 1、2 或 4，默认 1。原生双序列试验独立运行，多会话自适应补齐与跨请求共享仍待实现。单个算术任务不足以证明 SOTA、质量相当、异构加速或工具等待收益。

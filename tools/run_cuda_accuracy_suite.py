@@ -168,6 +168,9 @@ def main():
             ('agent-cold','agent',agent+full+['--prefix-reuse','0']),
             ('agent-joint','agent',agent+['--experiment','custom','--config','configs/token_adaptive.json',
                 '--token-exit-config','experiments/token_exit/joint_chunk.json']),
+            ('agent-secondary','agent',agent+['--experiment','custom','--config','configs/token_adaptive.json',
+                '--config','configs/ablation_gpu_only_affinity.json','--timing-policy','immediate',
+                '--token-exit-config','experiments/token_exit/joint_chunk.json']),
             ('agent-auto','agent',['--prompt-file','prompts/agent_math_auto.json','--max-new-tokens','96']+full),
             ('e1-primary','e1_equiv',['--ablation','B0','--config','configs/demo_b0.json','--e1-recovery-lane','primary'])]
         controls={}
@@ -283,6 +286,10 @@ def main():
                     elif name=='agent-joint' and not any(r['event']=='chunk_plan' for r in rows):raise RuntimeError('Joint chunk path missing')
                     work=next(r for r in rows if r['event']=='kv_work')
                     if not work['resident_reads']:raise RuntimeError('Missing version-checked CUDA prefix reuse')
+                    if name=='agent-secondary' and not (work['native_prefill_tokens'] and work['exported_tokens']):
+                        raise RuntimeError('Secondary control did not export native rows')
+                    if args.suite=='agent' and not all(e['native_append'] for e in rows if e['event']=='prefill_batch'):
+                        raise RuntimeError('Agent native prefill bypassed')
                 if name=='accuracy-r4':
                     summary=next(r for r in rows if r['event']=='accuracy_summary')
                     if summary['logit_max_abs']!=0 or summary['top1_agreement']!=1:raise RuntimeError('Full R4 self-reference mismatch')

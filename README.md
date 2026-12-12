@@ -32,7 +32,7 @@ The [resource scheduling review](docs/RESOURCE_SCHEDULER_REVIEW.md) covers frame
 
 ## CUDA accuracy experiments
 
-The [CUDA throughput comparison](docs/CUDA_THROUGHPUT.md) measures the standard llama.cpp context and HeteroLoop on matched Ouro inputs, with a separate two-slot continuous batching test. See the [timing and correctness record](docs/CUDA_THROUGHPUT_CHECKS.json). The Agent driver accepts `--prefill-batch 128` on CUDA.
+The [native KV integration](docs/NATIVE_KV.md) shares the llama.cpp Ouro graph and a single set of primary device planes between batched Prefill and sliced Decode. The CUDA Agent CLI defaults to `--prefill-batch 128`. See the [matched throughput and allocation checks](docs/NATIVE_KV_CHECKS.json) and the [earlier baseline and two-slot continuous batching test](docs/CUDA_THROUGHPUT.md).
 
 Run experiments only on the authorized cloud RTX 4090 or an admitted phone. Use Windows for source changes, synchronization and results management.
 
