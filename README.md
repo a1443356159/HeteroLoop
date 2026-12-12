@@ -26,7 +26,7 @@ cmake --build build/host --parallel
 ctest --test-dir build/host --output-on-failure
 ```
 
-The current suite has 95 CTest cases when Python is available. Coverage includes guarded chunks, per-round ancestry, synchronous and asynchronous sparse recovery, reader priority, checkpoint eviction and replay, tool callbacks, reference-domain isolation and accuracy metrics. Historical verification records retain their original test counts.
+The current suite has 105 CTest cases when Python is available. The [resource scheduling review](docs/RESOURCE_SCHEDULER_REVIEW.md) covers frame evidence, HTP inflation, admission budgets and revocation. [Remote verification](docs/RESOURCE_SCHEDULER_CHECKS.json) records the build identities and results. Historical reports retain their original counts.
 
 ## CUDA accuracy experiments
 
@@ -66,7 +66,7 @@ Replay summaries are **host simulations**, not new measurements of device speed,
 
 ## Configured ablations
 
-[The audit](docs/DESIGN_ABLATION_AUDIT.md) maps every design/paper mechanism to its implementation, parameters, tests and remaining device gates. The single typed schema is [policy_fields.inc](src/runtime/policy_fields.inc). All 57 fields accept JSON keys and equivalent hyphenated CLI flags; `--help` prints every field and V1 default.
+[The audit](docs/DESIGN_ABLATION_AUDIT.md) maps every design/paper mechanism to its implementation, parameters, tests and remaining device gates. The single typed schema is [policy_fields.inc](src/runtime/policy_fields.inc). All 62 fields accept JSON keys and equivalent hyphenated CLI flags; `--help` prints every field and V1 default.
 
 ```powershell
 # Adaptive V1 defaults; CLI overrides JSON regardless of argument order.
@@ -143,7 +143,7 @@ This checks patch application without changing the reference, applies to a small
 
 ## Android SM8850 platform binding (Milestone 2)
 
-Android online probes, the lazy paired HTP v81 / Adreno 840 factory, physical allocation accounting, rpcmem/DMA-heap transport, fenced FP16 writeback, Scheme-B four-point audit and `heteroloop_android_cli` are implemented. All runners share 57 policy flags through `runtime/cli_config`. The bridge verifier checks **12 translation units plus two Android-only syscall branches** with `-Wall -Wextra -Wpedantic -Werror`.
+Android online probes, the lazy paired HTP v81 / Adreno 840 factory, physical allocation accounting, rpcmem/DMA-heap transport, fenced FP16 writeback, Scheme-B four-point audit and `heteroloop_android_cli` are implemented. All runners share 62 policy flags through `runtime/cli_config`. The bridge verifier checks **12 translation units plus two Android-only syscall branches** with `-Wall -Wextra -Wpedantic -Werror`.
 
 See [Android build, frame protocol and authorized-future Batch A-D instructions](docs/ANDROID_SM8850.md). Use NDK r27c / Hexagon SDK 6.7.0.0 and target OpenCL with `cmake --preset android-sm8850`, or `bash scripts/build_android_sm8850.sh`. Outputs are `libheteroloop.a`, `heteroloop_replay` and `heteroloop_android_cli`, plus backend libraries/skel. Replay stays a simulation; the device CLI submits actual graphs only when launched on Android.
 

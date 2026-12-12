@@ -1,0 +1,48 @@
+{
+  "source_commit": "1d2c153530e1915b4b846cd92b9d5e870a97610e",
+  "source_archive_sha256": "63c957ba5a18cb0a1aae2fba2f7f57966a0a09917836f4f7ab209a6a19b1cd9e",
+  "scope": "Remote compilation and deterministic regressions. No new phone, model or performance measurement.",
+  "cuda": {
+    "host": "flint-1058",
+    "preset": "cuda-accuracy",
+    "status": "pass",
+    "binary_sha256": "4ee7be36fcfdab3496468ff9d743bf3efcea7d40af18094fe58cc73a0fe22071",
+    "regression_summary": [
+      "100% tests passed, 0 tests failed out of 105",
+      "Total Test time (real) =  16.68 sec"
+    ],
+    "selected_cases": [
+      " 17/105 Test  #10: resource_unknown .................   Passed    0.07 sec",
+      " 18/105 Test  #58: android_cli_parity ...............   Passed    0.08 sec",
+      " 28/105 Test   #7: resource_runtime .................   Passed    0.06 sec",
+      " 31/105 Test   #8: resource_revocation ..............   Passed    0.06 sec",
+      " 32/105 Test   #1: resource_candidates ..............   Passed    0.06 sec",
+      " 45/105 Test   #6: resource_feedback ................   Passed    0.06 sec",
+      " 50/105 Test   #9: resource_coverage ................   Passed    0.06 sec",
+      " 81/105 Test   #4: resource_publisher ...............   Passed    0.06 sec",
+      " 88/105 Test   #2: resource_memory ..................   Passed    0.06 sec",
+      " 94/105 Test   #5: resource_inflation ...............   Passed    0.06 sec",
+      "101/105 Test   #3: resource_tail ....................   Passed    0.06 sec",
+      "103/105 Test #105: replay_validation ................   Passed    0.04 sec",
+      "104/105 Test #102: bringup_guard ....................   Passed    0.05 sec",
+      "105/105 Test #103: config_presets ...................   Passed   16.67 sec"
+    ]
+  },
+  "android": {
+    "host": "flint-1063",
+    "toolchain": "cmake/android_sm8850.cmake",
+    "status": "pass",
+    "targets": [
+      "heteroloop",
+      "heteroloop_replay",
+      "heteroloop_android_cli",
+      "htp-v81"
+    ],
+    "package_files_sha256": {
+      "configs/resource_slo_example.json": "d63712fd6474ea9aaf2177685a4f8b98b1dfb273e18614ee8552233474c36668",
+      "heteroloop_android_cli": "76e0a192e06abe9ab46afe8644b331e35433e18ef14df7a51324475d0d454a16",
+      "heteroloop_replay": "34a7731da39e55bfead507cab0371b6696ad1d76089ff9f7e34290010d80889e",
+      "lib/libggml-htp-v81.so": "db38e12c3924626c374361bd838f4be4526fb0d4b46284f9842143afecb0e8d8"
+    }
+  }
+}
