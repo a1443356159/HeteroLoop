@@ -32,6 +32,8 @@ The [resource scheduling review](docs/RESOURCE_SCHEDULER_REVIEW.md) covers frame
 
 ## CUDA accuracy experiments
 
+[Single-GPU cross-loop batching](docs/CUDA_LOOP_BATCHING.md) pairs the current R1/R2 decode with the previous position's R3/R4 KV recovery in one CUDA graph. The opt-in `--suite loop` compares six schedules, includes the final drain and checks KV against Full R4 on the same token history. Fixed R2 predictions can differ from Full R4.
+
 The [paired BF16 and Q4 study](docs/OURO_PRECISION.md) checks current-token exit decisions, exact prefix repair, stale suffixes and the cost of catching up on identical token histories. These short controls do not measure free-generation task accuracy.
 
 The [native KV integration](docs/NATIVE_KV.md) shares the llama.cpp Ouro graph and a single set of primary device planes between batched Prefill and sliced Decode. The CUDA Agent CLI defaults to `--prefill-batch 128`. See the [matched throughput and allocation checks](docs/NATIVE_KV_CHECKS.json) and the [earlier baseline and two-slot continuous batching test](docs/CUDA_THROUGHPUT.md).
