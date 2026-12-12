@@ -1,0 +1,178 @@
+#include "agent/agent_loop.h"
+#include "backends/llama_cpp/plane_residency.h"
+#include "backends/mock/mock_backend.h"
+#include "runtime/cli_config.h"
+#include <chrono>
+#include <iostream>
+#include <sstream>
+#include <thread>
+using namespace heteroloop;
+namespace {
+#define CHECK(x) do{if(!(x))throw std::runtime_error(std::to_string(__LINE__)+" " #x);}while(false)
+template<class F>void rejects(F f){
+    try{f();}catch(const std::exception &){return;}throw std::runtime_error("missing rejection");
+}
+Profile profile(){return Profile::Load(std::string(HL_SOURCE_DIR)+"/profiles/cuda_accuracy.json");}
+RuntimeConfig config(bool adaptive){
+    RuntimeConfig c;c.capacity=256;c.hidden_pool_bytes=1024*1024;c.capture_device_snapshots=true;
+    if(adaptive){
+        c.token_exit=TokenExitPolicy::Load(std::string(HL_SOURCE_DIR)+"/experiments/token_exit/joint_chunk.json");
+        c.policy.affinity_mode="gpu_only";
+        c.forecast_chunk=[](const ChunkSignals &){ChunkForecast f;f.predicted_tool_window_ms=100;f.future_demand_probability=1;return f;};
+    }else c.policy=PolicyConfig::Ablation(0);
+    return c;
+}
+struct Rig {
+    std::shared_ptr<MockProbe> hp=std::make_shared<MockProbe>(),gp=std::make_shared<MockProbe>();
+    HeteroLoopRuntime rt;
+    std::ostringstream logs;
+    TelemetryEmitter telemetry{logs};
+    double now=0;
+    unsigned action=0,index=0,observed=0;
+    std::atomic<unsigned> executed{0};
+    std::vector<AgentEvent> events;
+    std::vector<std::string> replies;
+    std::vector<int> values;
+    bool slow=false,fail=false;
+    explicit Rig(bool adaptive=true):rt(profile(),std::make_unique<MockBackend>(profile(),false,hp,4,ReferenceDomain::CUDA,true),
+        std::make_unique<MockBackend>(profile(),true,gp,4,ReferenceDomain::CUDA,true),config(adaptive)){
+        hp->transform_result=[](const GraphRequest & r,StagedResult & x){
+            if(!r.skip_lm_head)x.logits.resize(256,0);
+        };
+    }
+    ToolRegistry tools(){
+        ToolRegistry tools;
+        for(const std::string name:{"add","mul"}){
+            tools.Add(name,{{{"a",ToolType::Integer},{"b",ToolType::Integer}},[this](const ToolCall & call,const std::atomic_bool & cancel){
+                ++executed;
+                if(fail)throw std::runtime_error("handler failed");
+                if(slow)for(int i=0;i<60&&!cancel.load();++i)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                const int a=int(call.arguments.at("a").number()),b=int(call.arguments.at("b").number());
+                return Json(call.name=="add"?a+b:a*b);
+            }});
+        }
+        return tools;
+    }
+    AgentHooks hooks(){
+        AgentHooks h;h.telemetry=&telemetry;h.now_ms=[this]{return ++now;};
+        h.observe=[this]{ResourceSample s;s.now_ms=++now;rt.ObserveResources(s);++observed;};
+        h.event=[this](const AgentEvent & event){
+            events.push_back(event);
+            if(event.kind==AgentEventKind::ToolIssued)CHECK(rt.AdvanceStep(1,{}).status==StepStatus::Blocked);
+        };
+        h.format_result=[this](const ToolCall &,const Json & result){
+            values.push_back(int(result.number()));
+            return AgentTokens{60,int32_t(result.number()),62};
+        };
+        h.begin_action=[this](const std::string & grammar){CHECK(grammar.find("root ::=")==0);++action;index=0;};
+        h.select=[this](const std::vector<float> & logits){
+            CHECK(logits.size()==256);
+            return int32_t(static_cast<unsigned char>(replies.at(action-1).at(index++)));
+        };
+        h.piece=[](int32_t t){return std::string(1,char(t));};
+        return h;
+    }
+};
+const std::string add=R"({"tool":"add","args":{"a":7,"b":5}})";
+const std::string mul=R"({"tool":"mul","args":{"a":12,"b":3}})";
+const std::string done=R"({"final":"36"})";
+void turns(bool adaptive,bool reuse){
+    Rig r(adaptive);r.replies={add,mul,done,R"({"final":"a}\"b"})"};r.slow=adaptive&&reuse;
+    AgentOptions o;o.max_result_tokens=10;o.reuse_prefix=reuse;
+    AgentLoop loop(r.rt,"test",r.tools(),r.hooks());
+    auto first=loop.Run({1,2,3},o);
+    CHECK(first.answer=="36"&&first.calls==2&&first.result_tokens==6&&r.executed==2);
+    CHECK(r.values==std::vector<int>({12,36})&&first.protected_predictions>=add.size()+mul.size());
+    CHECK(first.prefilled+first.reused==3+(3+add.size()+3)+(3+add.size()+3+mul.size()+3));
+    CHECK(reuse?first.prefilled==9:first.reused==0);
+    CHECK(first.transcript.size()==first.generated+9&&r.rt.snapshot().length+1==first.transcript.size());
+    auto prompt=first.transcript;prompt.push_back(23);
+    const auto second=loop.Run(prompt,o);
+    CHECK(second.calls==0&&second.answer=="a}\"b"&&r.executed==2);
+    CHECK(reuse?second.reused>=3+add.size()+mul.size():second.reused==0);
+    CHECK(second.prefilled+second.reused==prompt.size());
+    std::vector<std::string> ids;
+    for(const auto & e:r.events)if(e.kind==AgentEventKind::ToolIssued||e.kind==AgentEventKind::ToolReturned)ids.push_back(e.call_id);
+    CHECK(ids==std::vector<std::string>({"1-1","1-1","1-2","1-2"}));
+    unsigned shallow=0,protected_count=0;
+    std::istringstream log(r.logs.str());std::string line;
+    while(std::getline(log,line)){
+        const auto row=Json::Parse(line);
+        if(row.at("event").string()!="agent_sample")continue;
+        if(row.at("protected").boolean()){CHECK(row.at("depth").number()==4);++protected_count;}
+        if(row.at("depth").number()<4)++shallow;
+    }
+    CHECK(protected_count==first.protected_predictions+second.protected_predictions);
+    CHECK(adaptive?shallow>0:shallow==0);
+    if(adaptive&&reuse)CHECK(r.rt.FinishMeasurements().background_secondary>0);
+    loop.Close();loop.Close();rejects([&]{loop.Run({1},o);});
+}
+void schema(){
+    for(const auto & response:std::vector<std::string>{
+        R"({"tool":"bad","args":{"a":7,"b":5}})",R"({"tool":"add","args":{"a":"7","b":5}})",
+        R"({"tool":"add","args":{"a":7,"b":3.1}})",R"({"tool":"add","args":{"a":7,"a":8,"b":3}})",
+        R"({"tool":"add","args":{"a":7,"b":1,"x":2}})",R"({"tool":"add","args":{"a":7,"b":10000}})",
+        R"({"tool":"add","args":{"a":7}})",R"({"final":"no","tool":"add"})"}){
+        Rig r;r.replies={response};AgentLoop loop(r.rt,"bad",r.tools(),r.hooks());
+        rejects([&]{loop.Run({1});});CHECK(!r.executed&&r.rt.AdvanceStep(1,{}).status==StepStatus::Cancelled);
+    }
+}
+void failures(){
+    for(unsigned i=0;i<7;++i){
+        Rig r;r.replies={add,done};AgentOptions o;o.max_result_tokens=8;
+        auto h=r.hooks();
+        if(i==0)o.max_action_tokens=4;
+        if(i==1)o.max_calls=0;
+        if(i==2)o.max_result_tokens=240;
+        if(i==3){o.timeout_ms=1;r.slow=true;}
+        if(i==4)r.fail=true;
+        if(i==5)o.max_result_tokens=2;
+        if(i==6){r.slow=true;h.cancelled=[&]{return r.executed>0;};}
+        AgentLoop loop(r.rt,"fail",r.tools(),std::move(h));
+        rejects([&]{loop.Run({1,2,3},o);});rejects([&]{loop.Run({1,2,3},o);});
+        CHECK(r.executed==(i<3?0u:1u));
+    }
+}
+void prefix(){
+    Rig r(false);
+    CHECK(r.rt.SubmitAgentEvent({"p","",1,1,0,AgentStage::PLANNING,AgentEventKind::StartRequest})==EventDisposition::Accepted);
+    for(auto token:{4,5,6})CHECK(r.rt.AdvanceStep(token,{}).status==StepStatus::Produced);
+    const auto epoch=r.rt.snapshot().prefix_epoch;
+    rejects([&]{r.rt.AlignPrompt("other",{4,5,7},true);});
+    CHECK(r.rt.AlignPrompt("p",{4,5,6},true)==2); // recompute final logits
+    CHECK(r.rt.snapshot().length==2&&r.rt.snapshot().prefix_epoch!=epoch);
+    CHECK(r.rt.AdvanceStep(7,{}).status==StepStatus::Produced);
+    CHECK(r.rt.AlignPrompt("p",{4,5,7,8},true)==3);
+    CHECK(r.rt.AlignPrompt("p",{4,9,7,8},true)==1);
+    CHECK(r.rt.AlignPrompt("p",{4,9},false)==0);
+    CHECK(r.rt.snapshot().length==0&&r.rt.pending_debt()==0&&!r.rt.LatestFeatures().valid);
+}
+void mirror(){
+    PlaneResidency m;GraphRequest r;r.snapshot.owner=std::make_shared<const int>(1);
+    r.snapshot.slots.resize(8);r.begin=2;r.end=3;r.read_set={{0,1,10},{1,2,11}};
+    m.Begin(r);CHECK(!m.Hit(r.read_set[0]));m.Fenced(r);
+    m.Begin(r);CHECK(m.Hit(r.read_set[0])&&m.Hit(r.read_set[1])&&!m.Hit({0,1,11}));
+    r.begin=1;m.Begin(r);CHECK(m.Hit(r.read_set[0])&&!m.Hit(r.read_set[1]));
+    m.Forget(r.read_set[0]);CHECK(!m.Hit(r.read_set[0]));
+    m.Fenced(r);++r.device_generation;m.Begin(r);CHECK(!m.Hit(r.read_set[0]));
+    m.Fenced(r);++r.snapshot.prefix_epoch;m.Begin(r);CHECK(!m.Hit(r.read_set[0]));
+    m.Fenced(r);r.snapshot.owner=std::make_shared<const int>(1);m.Begin(r);CHECK(!m.Hit(r.read_set[0]));
+}
+void options(){
+    for(const auto target:{CliTarget::Android,CliTarget::Cuda}){
+        std::vector<std::string> args={"cli","--mode","agent","--model","m","--prompt-file","p","--ablation","B0"};
+        CHECK(ParseCli(args,target).reuse_prefix);
+        args.insert(args.end(),{"--prefix-reuse","0"});CHECK(!ParseCli(args,target).reuse_prefix);
+        args[2]="generate";rejects([&]{ParseCli(args,target);});
+        args[2]="agent";args.insert(args.end(),{"--tool-window-ms","400"});rejects([&]{ParseCli(args,target);});
+    }
+}
+}
+int main(int argc,char ** argv){
+    try{
+        CHECK(argc==2);const std::string t=argv[1];
+        if(t=="full")turns(false,true);else if(t=="cold")turns(false,false);else if(t=="joint")turns(true,true);
+        else if(t=="schema")schema();else if(t=="failures")failures();else if(t=="prefix")prefix();
+        else if(t=="mirror")mirror();else if(t=="options")options();else throw std::invalid_argument("unknown agent test");
+    }catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}
+}

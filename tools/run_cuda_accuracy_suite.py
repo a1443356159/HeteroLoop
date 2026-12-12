@@ -52,6 +52,21 @@ def verify_events(rows,mode):
     elif mode=='baseline':
         summaries=[r for r in rows if r['event']=='baseline_comparison']
         if len(summaries)!=1 or not summaries[0]['sampled_ids_equal']:raise RuntimeError('Baseline output mismatch')
+    elif mode=='agent':
+        turns=[r for r in rows if r['event']=='agent_turn']
+        math=[r for r in rows if r['event']=='agent_math']
+        answers=[r for r in rows if r['event']=='agent_answer']
+        tools=[r for r in rows if r['event']=='agent_tool']
+        if len(turns)!=2 or len(answers)!=2 or [r['calls'] for r in turns]!=[2,1]:raise RuntimeError('Incomplete agent turns')
+        if [r['call_id'] for r in math]!=['1-1','1-2','2-1'] or [r['call_id'] for r in tools]!=[r['call_id'] for r in math]:
+            raise RuntimeError('Missing or repeated tool invocation')
+        for r in math:
+            a,b=r['arguments']['a'],r['arguments']['b']
+            if r['name'] not in ('add','mul') or r['value']!=(a+b if r['name']=='add' else a*b):raise RuntimeError('Invalid tool calculation')
+        samples=[r for r in rows if r['event']=='agent_sample']
+        if not samples or any(r['depth']!=4 for r in samples if r['protected']):raise RuntimeError('Unprotected argument')
+        if sum(r['generated'] for r in turns)!=len(samples) or not all(r['result_tokens']>0 for r in turns):raise RuntimeError('Agent accounting')
+        if len([r for r in rows if r['event']=='agent_summary'])!=1:raise RuntimeError('Agent did not close')
     elif mode=='generate':
         if not any(r['event']=='generation_summary' and r['generated_tokens']>0 for r in rows):raise RuntimeError('No generated tokens')
     elif mode=='e6_matrix':
@@ -64,7 +79,7 @@ def main():
     global GPU
     import fcntl
     parser=argparse.ArgumentParser();parser.add_argument('--label',required=True);parser.add_argument('--build-label',required=True)
-    parser.add_argument('--suite',choices=['accuracy','system','kv'],default='accuracy')
+    parser.add_argument('--suite',choices=['accuracy','system','kv','agent'],default='accuracy')
     parser.add_argument('--gpu-uuid',default=GPU)
     args=parser.parse_args()
     if not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',args.gpu_uuid):raise ValueError('Explicit GPU UUID required')
@@ -96,6 +111,16 @@ def main():
         ('baseline-runtime-first','baseline',['--ablation','B0','--config','configs/demo_b0.json','--warmup-tokens','2','--measure-tokens','8','--baseline-order','runtime_first']),
         ('generate-r4','generate',['--ablation','B0','--config','configs/demo_b0.json','--max-new-tokens','8']),
         ('generate-token-confidence','generate',['--experiment','custom','--config','configs/token_adaptive.json','--token-exit-config','experiments/token_exit/experimental_logits.json','--max-new-tokens','8'])]
+    if args.suite=='agent':
+        agent=['--prompt-file','prompts/agent_math.json','--max-new-tokens','96']
+        full=['--ablation','B0','--config','configs/demo_b0.json']
+        cases=[
+            ('agent-full','agent',agent+full),
+            ('agent-cold','agent',agent+full+['--prefix-reuse','0']),
+            ('agent-joint','agent',agent+['--experiment','custom','--config','configs/token_adaptive.json',
+                '--token-exit-config','experiments/token_exit/joint_chunk.json']),
+            ('e1-primary','e1_equiv',['--ablation','B0','--config','configs/demo_b0.json','--e1-recovery-lane','primary'])]
+        controls={}
     if args.suite=='system':
         cases=[
             ('matrix-b0-b5','e6_matrix',['--tool-window-ms','400']),
@@ -155,6 +180,18 @@ def main():
                 if process.returncode:raise RuntimeError('CUDA CLI failed: '+name)
                 rows=[json.loads(line) for line in (run/'events.jsonl').read_text().splitlines() if line.strip()]
                 verify_events(rows,mode)
+                if mode=='agent':
+                    reused=name!='agent-cold'
+                    turns=[r for r in rows if r['event']=='agent_turn']
+                    if any(bool(t['reused'])!=reused or t['prefix_reuse']!=reused for t in turns):raise RuntimeError('Unexpected prefix strategy')
+                    record['agent_turns']=turns
+                    record['tool_results']=[(r['name'],r['arguments'],r['value']) for r in rows if r['event']=='agent_math']
+                    record['answers']=[r['answer'] for r in rows if r['event']=='agent_answer']
+                    record['sample_depths']={str(d):sum(r['event']=='agent_sample' and r['depth']==d for r in rows) for d in range(1,5)}
+                    if name!='agent-joint':
+                        identity=record['tool_results'],record['answers']
+                        if controls.setdefault('reference',identity)!=identity:raise RuntimeError('Prefix reuse changed the Full R4 transcript')
+                    elif not any(r['event']=='chunk_plan' for r in rows):raise RuntimeError('Joint chunk path missing')
                 if name=='accuracy-r4':
                     summary=next(r for r in rows if r['event']=='accuracy_summary')
                     if summary['logit_max_abs']!=0 or summary['top1_agreement']!=1:raise RuntimeError('Full R4 self-reference mismatch')
