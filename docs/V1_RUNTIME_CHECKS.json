@@ -1,0 +1,93 @@
+{
+  "source_commit": "74b3089c2696c59216c5e6052fa026c5a7f20593",
+  "source_archive_sha256": "0f77ae998d0ecb8a629d9f264e8b2255f366ae804fabcb6990969a77f8e10a8b",
+  "prior_commit": "08178169ee604a156a074d28741ef849d2162113",
+  "design_sha256": "319f09db606f14fadbaf3d6ad07a3af892feddbc50aaa94f73ba7a6ac5f3b2f5",
+  "scope": "Remote deterministic regressions and device builds only. No phone operations, GPU inference, accuracy, latency or energy measurements.",
+  "cuda": {
+    "host": "flint-1058",
+    "preset": "cuda-accuracy",
+    "status": "pass",
+    "binary_sha256": "ede449e8f6da5a39e1ca7381f93c5ae3fda90561ae8c0b6a11f8516ea815c2df",
+    "regression": {
+      "status": "100% tests passed, 0 tests failed out of 131",
+      "passed": 131,
+      "failed": [],
+      "log_sha256": "1c4f372011e1c7b7c00c7c49162a54f76e1efb65212d8537e9c22f068bedf166"
+    },
+    "repeat_until_fail_20": {
+      "status": "100% tests passed, 0 tests failed out of 8",
+      "passed": {
+        "token_exit_bounded_priority": 20,
+        "token_exit_mixed_rebuild": 20,
+        "modules_reader": 20,
+        "modules_transactions": 20,
+        "resource_revocation": 20,
+        "resource_expiry": 20,
+        "token_exit_reader_priority": 20,
+        "resource_boundaries": 20
+      },
+      "failed": [],
+      "log_sha256": "e296b03e218d2e5fe15cc0a07d406c401f2dc22bb829926e6a372997b0b35ff2"
+    }
+  },
+  "paired_checks": {
+    "host": "flint-1058",
+    "configuration": "Debug, Ninja, BUILD_TESTING=ON, HETEROLOOP_LLAMA=OFF",
+    "inputs": "Identical tests, CMakeLists.txt, profiles, configs and experiments from 74b3089. Only src/ differs. Each failure identifies the first failed check within a case.",
+    "before_src": "0817816",
+    "before": {
+      "status": "0% tests passed, 10 tests failed out of 10",
+      "passed": {},
+      "failed": [
+        "modules_reader",
+        "resource_boundaries",
+        "resource_expiry",
+        "token_exit_signals",
+        "token_exit_round_ancestry",
+        "token_exit_bounded_priority",
+        "router_policy",
+        "debt_policy",
+        "barrier_policy",
+        "agent"
+      ],
+      "log_sha256": "341726241a859af8d32e19c012b97c33c9d06a3c5276f3e7d3d7d4ef2f131c3d"
+    },
+    "after_src": "74b3089",
+    "after": {
+      "status": "100% tests passed, 0 tests failed out of 10",
+      "passed": {
+        "modules_reader": 1,
+        "resource_boundaries": 1,
+        "token_exit_signals": 1,
+        "token_exit_round_ancestry": 1,
+        "resource_expiry": 1,
+        "token_exit_bounded_priority": 1,
+        "router_policy": 1,
+        "debt_policy": 1,
+        "agent": 1,
+        "barrier_policy": 1
+      },
+      "failed": [],
+      "log_sha256": "745d9a31595809e8472d21ccbc9437611951bb3cb22a4fe1d332b99f38e008db"
+    }
+  },
+  "android": {
+    "host": "flint-1063",
+    "toolchain": "cmake/android_sm8850.cmake",
+    "status": "pass",
+    "targets": [
+      "heteroloop",
+      "heteroloop_replay",
+      "heteroloop_android_cli",
+      "htp-v81"
+    ],
+    "package_files_sha256": {
+      "heteroloop_android_cli": "104d0472ae9ab018b643e0c013983f42dff5b10681b965843563995f27091b76",
+      "heteroloop_replay": "2d4415718910865acec72380337aa6a230d5b3965c91f4e45e66cbd9d0677ac1",
+      "lib/libggml-htp-v81.so": "db38e12c3924626c374361bd838f4be4526fb0d4b46284f9842143afecb0e8d8",
+      "lib/libggml-opencl.so": "fff558003e95acac20c8a14655b52aabf3a6b2c618aed1390a3881b684f287e7",
+      "lib/libllama.so": "c2a991d532a888a1319ee7f7bf80673ba08d31d8ee2eabf16954bdc8bff8271f"
+    }
+  }
+}

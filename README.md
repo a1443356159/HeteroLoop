@@ -4,7 +4,7 @@ C++17 on-device inference scheduling runtime with a complete Windows/Linux host 
 
 The [architecture figure](docs/figures/heteroloop_method_overview.svg), [detailed contracts](docs/HeteroLoop_V1_Detailed_Design.md), and [system design](docs/HETEROLOOP_V1_SYSTEM_DESIGN.md) are the reference documents. [Implementation contracts and verification gates](docs/IMPLEMENTATION.md) explain how the implementation resolves their differences.
 
-The [V1 implementation review](docs/V1_IMPLEMENTATION_STATUS.md) maps the single-session runtime to the design, with a five-stage generation example, [remote build and regression results](docs/V1_INTEGRATION_CHECKS.json) and [deferred mechanism experiments](docs/DEFERRED_MECHANISM_EXPERIMENTS.md).
+The [latest design cross-check](docs/V1_RUNTIME_CROSSCHECK.md) covers dynamic exit, causal KV repair, resource admission and segmented execution, with [remote verification results](docs/V1_RUNTIME_CHECKS.json). See the [five-stage generation example](docs/V1_IMPLEMENTATION_STATUS.md) and [deferred mechanism experiments](docs/DEFERRED_MECHANISM_EXPERIMENTS.md).
 
 ## Host build
 
