@@ -2,7 +2,7 @@
 
 2026-12-12。手机与 CUDA 共用 `InferenceSession::AdvanceAdaptiveStep`、`TokenExitPolicy`、KvManager 事务、提交 owner 及底层 llama bridge。Chunk-level 默认深度方法暂不参与这条路径；后续研究依据见 [局部性研究笔记](CHUNK_LOCALITY_RESEARCH_NOTE.md)。
 
-本轮 83 项 Host 回归、19 项 CUDA 执行/系统检查、真实深度分布和性能限制见 [测试报告](TOKEN_DYNAMIC_EXIT_REPORT.md)。PJZ110 因外来进程占用未启动本程序。
+初版 83 项 Host 回归、19 项 CUDA 执行/系统检查见 [初版测试报告](TOKEN_DYNAMIC_EXIT_REPORT.md)。按轮恢复、暂停续跑与失效对照见 [新版设计](KV_RECOVERY_DESIGN.md) 和 [实验报告](KV_RECOVERY_REPORT.md)。
 
 ## 执行合同
 
@@ -10,7 +10,7 @@
 2. 信号满足退出策略则选择当前深度。否则继续 `d→d+1`，保留 FP32 hidden、跳过 embedding，并计算当前轮 head/特征；最多 R4。
 3. 中间轮的 KV 和输出不发布。最后将累计 R1…Rd 切片一次性提交，采样结果只对外返回一次；此后才登记剩余 KV debt。
 4. 每段均经过原 owner 和平台准入。升深只读取本域原生 Strict 历史，不因 logits guard 通过而授予近似 KV 读取资格。
-5. KvManager 在延长事务时校验旧输入、目标和版本；历史不满足下一轮读取或版本改变则取消未提交结果，返回 Blocked。原 Strict 追赶后从相同输入重试，之前的候选不会输出。
+5. KvManager 延长事务时先校验旧输入、目标和版本。仅缺下一轮历史时，默认保留未发布结果，在锁外补到所需轮次，再次校验原票据。依赖版本改变或校验失败时撤销候选，调用方可在 Strict 追赶后从原输入重试。先前的候选不会输出。
 
 `token_exit_decision` 记录各候选轮的信号、来源、继续/退出原因和累计图时间，`output_committed=false`；只有成功提交才出现 `token_output_commit`。重复 StepKey 返回精简回执，不重跑、不再次输出，也不承诺保留 logits/hidden/完整 GraphRequest。缓存不再为每步保留全量 snapshot/read-set。
 
@@ -31,7 +31,9 @@
 }
 ```
 
-可选 `max_hidden_delta`、`max_far_attention` 增加对应守卫。缺失、无效、错误位置/轮次的必需信号不能触发早退。默认 `conservative_gate.json` 要求 gate 和 logits 均通过；当前 GGUF 路径 gate 缺失时继续到 R4。
+可选 `max_hidden_delta`、`max_far_attention` 增加对应守卫。缺失、无效、错误位置/轮次的必需信号不能触发早退。默认 `conservative_gate.json` 要求 gate 和 logits 均通过。当前 GGUF 路径 gate 缺失时继续到 R4。
+
+历史缺口的可选字段 `history_repair` 默认为 `incremental`，只补到所需轮次并尝试续跑。消融 `continue_full` 补到 R4 并尝试续跑，`restart_full` 复现撤销候选后全深追赶的旧行为。三个策略使用相同的 logits 判据。
 
 `experimental_logits.json` 显式使用当前轮 entropy/margin，不依赖缺失 gate，适合验证动态执行和测量输出变化。**这些是实验阈值，没有训练好的 Joint Gate 或 held-out 质量校准；日志始终 `quality_calibrated=false`。** 退出不等于保证任务正确，不能把此配置的 smoke 通过当作质量验收，也不改变手机 GPU Strict 禁令。
 

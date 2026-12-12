@@ -24,9 +24,13 @@ cmake --build build/host --parallel
 ctest --test-dir build/host --output-on-failure
 ```
 
-The current suite has 83 CTest cases when Python is available, including staged token exit, continuation conflicts/cancellation, mixed-depth checkpoint rebuild, reference-domain isolation and accuracy metrics. Historical verification records retain their original test counts.
+The current suite has 89 CTest cases when Python is available, including staged token exit, per-round ancestry, synchronous and asynchronous sparse recovery, suspended-token conflicts, checkpoint rebuild, reference-domain isolation and accuracy metrics. Historical verification records retain their original test counts.
 
 ## CUDA accuracy experiments
+
+Run experiments only on the authorized cloud RTX 4090 or an admitted phone. Use Windows for source changes, synchronization and results management.
+
+[Historical KV recovery and invalidation](docs/KV_RECOVERY_DESIGN.md) covers exact prefix targets, safe continuation after a missing-history barrier and the isolated CUDA stale-suffix experiment. The [verification report](docs/KV_RECOVERY_REPORT.md) separates changes to KV, prediction error and measured computation.
 
 The CUDA CLI and Android CLI compile the same experiment driver and use the same runtime, `KvManager`, recovery, version checks and barriers. CUDA uses two logical submission lanes on one explicitly selected GPU; it does not emulate mobile heterogeneous performance. Reference provenance is scoped to the platform, so CUDA results cannot be committed to a Hexagon KV session.
 

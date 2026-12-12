@@ -102,6 +102,8 @@ JSONL 保存每 token/round/layer 的 FP16 哈希和直接位级比较。容量�
 
 ## 调度、资源与结果边界
 
+新增 `--suite kv` 覆盖 R2→R3→R4 后台恢复、三组历史缺口策略和不同源深度的 KV 失效对照。详见 [设计与实验入口](KV_RECOVERY_DESIGN.md) 及 [观测结果](KV_RECOVERY_REPORT.md)。`--accuracy-kind kv_invalidation` 只允许 CUDA 上的独立诊断实例，实验中的失效 KV 不能进入正常生成或通过 Strict。
+
 `profiles/cuda_accuracy.json` 是明确标记的**未实测、归一化调度成本输入**，只为运行控制逻辑提供完整字段，不能用其中数字报告 CUDA 速率。真实 graph/backend/admission/wall 时间从实际执行记录；研究性能调度前必须另行采集匹配 shape 的 CUDA profile。
 
 `configs/cuda_accuracy_r2_async.json` 把可选补齐限制在 recovery 队列，`cuda_accuracy_r2_primary.json` 限制在 foreground 队列，可比较同 GPU 两种逻辑调度。手机的同名配置仍受后端能力约束，不允许其绕过未标定的 GPU Strict。

@@ -1,5 +1,7 @@
 # KvManager：异步 KV 补齐的一致性与生命周期边界
 
+新增的 [分轮恢复设计](KV_RECOVERY_DESIGN.md) 定义了 `EnsureTargets`、`QueueTargets`、checkpoint 提升、按轮传播与失效范围。版本失效、数值偏差和预测质量的区别见 [CUDA 对照报告](KV_RECOVERY_REPORT.md)。
+
 本次改动把运行时、会话、HTP Owner、回放和 Android CLI 的权威 KV 入口统一为 `runtime/kv_manager.h`。`kv_store.h` 仅保留 `using KvStore = KvManager` 兼容入口；连续物理平面实现移到 `kv_planes.*`。这里描述的是代码与 Host 验证，不代表本次修改已重新通过 PLK110 硬件验收。
 
 ## 职责划分
