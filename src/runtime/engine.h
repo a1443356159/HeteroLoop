@@ -59,6 +59,8 @@ public:
     uint64_t reserved_bytes() const {return memory_->reserved();}
     unsigned pending_debt() const {return coordinator_.debt.pending_rounds();}
     unsigned recovery_depth() const;
+    // For tool drivers. nullopt preserves legacy timing, zero means unknown.
+    std::optional<uint64_t> joint_tool_window_us() const;
     size_t checkpoint_count() const {CheckCoordinator();return checkpoints_.size();}
     size_t committed_steps() const {return session_->committed_steps();}
     QoS qos() const {return coordinator_.qos.tier();}

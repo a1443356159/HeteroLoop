@@ -70,6 +70,12 @@ unsigned HeteroLoopRuntime::recovery_depth() const {
     }
     return kRounds;
 }
+std::optional<uint64_t> HeteroLoopRuntime::joint_tool_window_us() const {
+    CheckCoordinator();
+    if(!config_.token_exit.joint_scheduling)return std::nullopt;
+    if(coordinator_.agent.stage()!=AgentStage::TOOL_CALL||!chunk_.forecast())return 0;
+    return uint64_t(chunk_.forecast()->predicted_tool_window_ms*1000);
+}
 EventDisposition HeteroLoopRuntime::SubmitAgentEvent(const AgentEvent & e) {
     CheckCoordinator();
     const auto old_stage=coordinator_.agent.stage();
@@ -122,6 +128,8 @@ ChunkEstimate HeteroLoopRuntime::EstimateChunk(const Snapshot & s,const RouterIn
     }
     ctx.recovery_busy=gate_||read_demand_||blocked_target_||!queued_targets_.empty();
     ctx.full_history_on_gap=config_.token_exit.history_repair!="incremental";
+    ctx.resources.secondary_available=!gpu_->circuit_open();
+    ctx.secondary_delay_ms=std::max(0.0,next_gpu_ms_-now_);
     if(ctx.resources.qos==QoS::YELLOW&&!ctx.resources.probe_known)
         ctx.optional_delay_ms=std::max(0.0,next_optional_ms_-now_);
     ctx.free_checkpoints=pool_->Counts()[static_cast<size_t>(LeaseState::Free)];
@@ -173,7 +181,7 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
         if(step_policy.joint_scheduling&&!force_full&&s.length<config_.capacity&&proposal.AtBoundary(input,config_.policy))
             joint=EstimateChunk(s,input);
         step_policy.min_depth=proposal.Plan(input,step_policy.min_depth,config_.policy,joint?&*joint:nullptr);
-        if(proposal.demand_probability())input.future_demand_probability=*proposal.demand_probability();
+        if(proposal.forecast())input.future_demand_probability=proposal.forecast()->future_demand_probability;
     }
     const auto decision=token_exit?ExitDecision{force_full?4:step_policy.min_depth,4,false,input.stage!=AgentStage::TOOL_WAIT}:coordinator_.PlanStep(input,false);
     if(!decision.decode_allowed)return {StepStatus::Blocked,0,0,{}};
@@ -218,7 +226,7 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
             {"session",session_id_},{"position",int(s.length)},{"chunk_begin",int(chunk_.begin())},
             {"stage",int(input.stage)},{"default_depth",int(step_policy.min_depth)},{"actual_depth",int(actual_depth)},
             {"protected",force_full},{"guard_escalated",!force_full&&actual_depth>step_policy.min_depth},
-            {"cost_estimate_supplied",input.has_cost_estimate||bool(joint)},{"joint_chunk_active",bool(chunk_.demand_probability())},
+            {"cost_estimate_supplied",input.has_cost_estimate||bool(joint)},{"joint_chunk_active",bool(chunk_.forecast())},
             {"optional_kv_depth",int(recovery_depth())},
             {"quality_calibrated",false}});
     }

@@ -59,7 +59,7 @@ unsigned GuardedChunkRouter::Plan(const RouterInput & in,unsigned minimum,const 
     }
     if(boundary){
         begin_=in.position;
-        demand_probability_.reset();
+        forecast_.reset();
         if(!reset&&!lock_&&calm_>=policy.hysteresis_calm_window&&depth_>minimum){
             --depth_;
             calm_=0;
@@ -67,7 +67,7 @@ unsigned GuardedChunkRouter::Plan(const RouterInput & in,unsigned minimum,const 
         floor_=depth_;
         if(joint||in.has_cost_estimate){
             // The cost can only raise the floor. Current-token signals still gate exit.
-            if(joint)demand_probability_=joint->forecast.future_demand_probability;
+            if(joint)forecast_=joint->forecast;
             DebtAwareChunkRouter costs(policy);
             double best=std::numeric_limits<double>::infinity();
             for(unsigned d=depth_;d<=kRounds;++d){

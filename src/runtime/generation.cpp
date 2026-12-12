@@ -19,7 +19,8 @@ GenerationResult Generate(HeteroLoopRuntime & runtime,const std::vector<int32_t>
         const auto now=hooks.now_ms();if(!std::isfinite(now)||now<0)throw std::runtime_error("generation clock");
         AgentEvent e;e.session_id="generate";e.turn_id=1;e.revision=++revision;
         e.monotonic_us=uint64_t(now*1000);e.stage=stage;e.kind=kind;e.call_id=call;
-        if(kind==AgentEventKind::ToolIssued)e.predicted_window_us=uint64_t(window*1000);
+        if(kind==AgentEventKind::ToolIssued)
+            e.predicted_window_us=runtime.joint_tool_window_us().value_or(uint64_t(window*1000));
         if(runtime.SubmitAgentEvent(e)!=EventDisposition::Accepted)throw std::runtime_error("generation event rejected");
         current=stage;stage_position=0;
         if(hooks.event)hooks.event(e);

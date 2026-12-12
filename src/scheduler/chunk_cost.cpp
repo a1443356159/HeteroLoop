@@ -15,7 +15,8 @@ void ChunkForecast::Validate() const {
 ChunkEstimate Coordinator::EstimateChunk(const Snapshot & s,const ChunkContext & x) const {
     x.forecast.Validate();
     if(s.length>=kContextLimit||x.resume_depth.size()!=s.length||
-       !std::isfinite(x.optional_delay_ms)||x.optional_delay_ms<0)
+       !std::isfinite(x.optional_delay_ms)||x.optional_delay_ms<0||
+       !std::isfinite(x.secondary_delay_ms)||x.secondary_delay_ms<0)
         throw std::invalid_argument("invalid chunk context");
 
     // Price one boundary token against a single future Strict read. A longer
@@ -89,7 +90,7 @@ ChunkEstimate Coordinator::EstimateChunk(const Snapshot & s,const ChunkContext &
         ctx.tool_wait=true;ctx.htp_busy=false;ctx.deep_demand=true;
         ctx.need=RecoveryNeed::ToolDeadline;ctx.remaining_window_ms=result.budget_ms;
         if(remaining)cost.window_reason=unavailable?unavailable:"available";
-        double secondary_delay=0;
+        double secondary_delay=x.secondary_delay_ms-x.optional_delay_ms;
         for(auto & job:future){
             while(job.begin<job.end&&ctx.remaining_window_ms>0){
                 if(!policy_.TimingReady(job.begin,length,true,false,true)){
@@ -100,6 +101,13 @@ ChunkEstimate Coordinator::EstimateChunk(const Snapshot & s,const ChunkContext &
                 const auto plan=PlanRecovery(job,ctx);
                 cost.window_reason=plan.reason;
                 if(plan.action!=Affinity::GPU_BACKFILL&&plan.action!=Affinity::HTP_REPAIR){
+                    // A known secondary cooldown can expire inside the window.
+                    // Waiting consumes the budget but hides no compute.
+                    if(resources.secondary_available&&secondary_delay>0&&ctx.remaining_window_ms>secondary_delay){
+                        ctx.remaining_window_ms-=secondary_delay;
+                        secondary_delay=0;
+                        continue;
+                    }
                     ctx.remaining_window_ms=0;break;
                 }
                 if(plan.action==Affinity::GPU_BACKFILL){

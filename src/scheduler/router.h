@@ -15,7 +15,7 @@ struct RouterInput {
     double repair_round_ms=17.17,risk_lambda=10;
     bool allow_r1_exit=false;
     bool protect_output=false; // Current structured field, independent of historical features.
-    bool has_cost_estimate=false; // Only explicit estimates may bias a guarded chunk.
+    bool has_cost_estimate=false; // Legacy explicit estimate, mutually exclusive with joint scheduling.
 };
 struct ExitDecision {unsigned target_out_depth=4,target_kv_depth=4;bool chunk_lock=false;bool decode_allowed=true;};
 bool GuardAllowsShallow(const Features &,unsigned position,const PolicyConfig &);
@@ -35,13 +35,13 @@ class GuardedChunkRouter {
 public:
     bool AtBoundary(const RouterInput &,const PolicyConfig &) const;
     unsigned Plan(const RouterInput &,unsigned minimum,const PolicyConfig &,const ChunkEstimate * joint=nullptr);
-    std::optional<double> demand_probability() const {return demand_probability_;}
+    const std::optional<ChunkForecast> & forecast() const {return forecast_;}
     void Observe(unsigned actual_depth,bool confident,const PolicyConfig &);
     unsigned begin() const {return begin_;}
     unsigned eligible_floor() const {return floor_;}
 private:
     bool started_=false;
-    std::optional<double> demand_probability_;
+    std::optional<ChunkForecast> forecast_;
     unsigned begin_=0,next_=0,depth_=4,calm_=0,lock_=0,floor_=4;
     AgentStage stage_=AgentStage::PLANNING;
 };

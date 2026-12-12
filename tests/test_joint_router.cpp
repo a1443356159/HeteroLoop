@@ -118,7 +118,11 @@ void provenance(){
     x.resources.secondary_available=false;
     CHECK(k(true).masked_ms==0&&k(true).future_ms==8);
     x.resources.secondary_available=true;x.resources.qos=QoS::YELLOW;
+    CHECK(k(true).secondary_batches==4&&std::abs(k(true).masked_ms-8.4)<1e-9);
+    x.forecast.predicted_tool_window_ms=8;
     CHECK(k(true).masked_ms<8&&k(true).secondary_batches==1);
+    x.secondary_delay_ms=8;
+    CHECK(k(true).masked_ms==0);
 }
 void pressure(){
     for(bool red:{false,true}){
@@ -178,7 +182,7 @@ void retry(){
     hp->transform_result=[](const GraphRequest &,StagedResult & x){x.logits.clear();};
     CHECK(rt.AdvanceStep(1,{}).status==StepStatus::Error);
     hp->transform_result={};
-    CHECK(rt.committed_steps()==0&&events(log,"chunk_plan").empty());
+    CHECK(rt.committed_steps()==0&&events(log,"chunk_plan").empty()&&rt.joint_tool_window_us()==0);
     CHECK(rt.AdvanceStep(1,{}).status==StepStatus::Produced&&calls==3);
     RouterInput field;field.protect_output=true;
     CHECK(rt.AdvanceStep(2,field).result.request.r_end==4&&calls==3);
@@ -190,6 +194,9 @@ void generation(){
     GenerationHooks h;double now=0;h.now_ms=[&]{return ++now;};
     h.observe=[&]{ResourceSample s;s.now_ms=++now;rt.ObserveResources(s);};
     h.tool_call_tokens=1;h.is_eog=[](int32_t){return false;};
+    h.event=[](const AgentEvent & e){
+        if(e.kind==AgentEventKind::ToolIssued)CHECK(e.predicted_window_us==40000);
+    };
     h.tool_wait=[&](double ms){
         CHECK(ms==400&&rt.AdvanceStep(11,{}).status==StepStatus::Blocked);
         now+=ms;rt.FinishMeasurements();
@@ -200,6 +207,28 @@ void generation(){
     CHECK(rows[1].at("position").number()==3&&rows[1].at("future_demand_probability").number()==0);
     CHECK(rows[1].at("budget_ms").number()==0&&rt.committed_steps()==4);
 }
+void deadline(){
+    for(double predicted:{0.,70.}){
+        auto c=config();std::ostringstream log;TelemetryEmitter out(log);c.telemetry=&out;
+        c.forecast_chunk=[&](const ChunkSignals & s){
+            ChunkForecast f;
+            if(s.stage==AgentStage::TOOL_CALL)f.predicted_tool_window_ms=predicted;
+            return f;
+        };
+        HeteroLoopRuntime rt(profile(),backend(false),backend(true),c);
+        GenerationHooks h;double now=0;h.now_ms=[&]{return ++now;};
+        h.tool_call_tokens=1;h.is_eog=[](int32_t){return false;};
+        h.event=[&](const AgentEvent & e){
+            if(e.kind==AgentEventKind::ToolIssued)CHECK(e.predicted_window_us==uint64_t(predicted*1000));
+        };
+        h.tool_wait=[&](double ms){CHECK(ms==5);now+=ms;rt.FinishMeasurements();};
+        CHECK(Generate(rt,{2},{3},1,5,h).tokens.size()==1);
+        const auto stages=events(log,"stage_budget");
+        CHECK(stages.at(2).at("remaining_window_ms").number()==predicted);
+        CHECK(stages.at(3).at("early_tool_return").boolean()==(predicted>0));
+        CHECK(rt.snapshot().exact_prefix[3]==3&&rt.joint_tool_window_us()==0);
+    }
+}
 }
 int main(int argc,char ** argv){
     try{
@@ -207,6 +236,7 @@ int main(int argc,char ** argv){
         if(t=="config")validation();else if(t=="closure")closure();else if(t=="overlap")overlap();
         else if(t=="admission")admission();else if(t=="provenance")provenance();else if(t=="pressure")pressure();
         else if(t=="guard")guard();else if(t=="retry")retry();else if(t=="generation")generation();
+        else if(t=="deadline")deadline();
         else throw std::invalid_argument("unknown test");
     }catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}
 }

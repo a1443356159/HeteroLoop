@@ -37,7 +37,7 @@ struct ChunkContext {
     std::vector<unsigned> resume_depth; // zero where the checkpoint is absent or no longer valid
     size_t free_checkpoints=0;
     bool recovery_busy=false,full_history_on_gap=false;
-    double optional_delay_ms=0;
+    double optional_delay_ms=0,secondary_delay_ms=0;
 };
 class Coordinator {
 public:

@@ -105,7 +105,8 @@ void run_runtime(const CliConfig & c,const Profile & profile,const std::vector<l
     uint64_t revision=0;
     auto event=[&](AgentStage stage,AgentEventKind kind,std::string call={}){
         AgentEvent e;e.session_id="android";e.turn_id=1;e.revision=++revision;e.monotonic_us=uint64_t(MonotonicMs()*1000);e.stage=stage;e.kind=kind;e.call_id=std::move(call);
-        if(kind==AgentEventKind::ToolIssued&&window>0)e.predicted_window_us=uint64_t(window*1000);
+        if(kind==AgentEventKind::ToolIssued)
+            e.predicted_window_us=runtime.joint_tool_window_us().value_or(window>0?uint64_t(window*1000):0);
         if(runtime.SubmitAgentEvent(e)!=EventDisposition::Accepted)throw std::runtime_error("agent event rejected");
         out.Emit("agent_event",e.monotonic_us/1000.0,{{"stage",int(stage)},{"kind",int(kind)},{"call_id",e.call_id}});
     };
@@ -381,7 +382,8 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
             if(repaired){
                 for(size_t i=0;i+1<prompt.size();++i)last=advance(prompt[i]);
                 auto stage=[&](AgentStage s,AgentEventKind kind){event.stage=s;event.kind=kind;event.call_id="accuracy-tool";
-                    event.predicted_window_us=kind==AgentEventKind::ToolIssued?uint64_t(1000*(c.tool_window_ms<0?400:c.tool_window_ms)):0;
+                    event.predicted_window_us=kind==AgentEventKind::ToolIssued?
+                        runtime.joint_tool_window_us().value_or(uint64_t(1000*(c.tool_window_ms<0?400:c.tool_window_ms))):0;
                     ++event.revision;event.monotonic_us=uint64_t(MonotonicMs()*1000);
                     if(runtime.SubmitAgentEvent(event)!=EventDisposition::Accepted)throw std::runtime_error("accuracy tool event rejected");};
                 stage(AgentStage::TOOL_WAIT,AgentEventKind::ToolIssued);
