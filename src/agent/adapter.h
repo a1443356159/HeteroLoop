@@ -19,6 +19,7 @@ public:
     EventDisposition SubmitAgentEvent(const AgentEvent &);
     AgentStage stage() const {return stage_;}
     bool early_tool_return() const {return early_return_;}
+    bool tool_deadline_known() const {return stage_==AgentStage::TOOL_WAIT&&predicted_return_!=0;}
     void PredictToolWindow(uint64_t deadline_us){predicted_return_=deadline_us;early_return_=false;}
     double RemainingWindowMs(double now_ms) const {
         const auto remaining=double(predicted_return_)/1000.0-now_ms;

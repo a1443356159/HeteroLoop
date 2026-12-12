@@ -212,6 +212,33 @@ void stage_recovery(){
     ++issued.predicted_window_us;CHECK(agent.SubmitAgentEvent(issued)==EventDisposition::Stale);
     CHECK(agent.SubmitAgentEvent(returned)==EventDisposition::Accepted&&agent.early_tool_return()&&agent.RemainingWindowMs(103)==0);
 }
+void reader_priority(){
+    auto c=chunk_config();c.policy.affinity_mode="gpu_only";
+    HeteroLoopRuntime rt(profile(),backend(false,std::make_shared<MockProbe>()),backend(true,std::make_shared<MockProbe>()),c);
+    CHECK(rt.SubmitAgentEvent({"r","",1,1,0,AgentStage::TOOL_CALL,AgentEventKind::StartRequest})==EventDisposition::Accepted);
+    for(int t:{10,11,12})CHECK(rt.AdvanceStep(t,{}).result.request.r_end==2);
+    // Enqueue a deep future hint before the application requests an earlier R3 read.
+    ResourceSample s;s.now_ms=1;s.scroll_p95_ms=50;rt.ObserveResources(s);
+    CHECK(rt.qos()==QoS::RED&&rt.QueueTargets({{2,4}},1));
+    CHECK(rt.FinishMeasurements().background_primary==0);
+    ReadContract read;read.end=1;read.round=3;
+    CHECK(rt.EnsureRead(read,0).action==BarrierAction::Blocked);
+    CHECK(rt.FinishMeasurements().background_primary==1);
+    CHECK(rt.snapshot().exact_prefix[2]==1&&rt.snapshot().exact_prefix[3]==0);
+    CHECK(rt.EnsureRead(read,0).action==BarrierAction::Pass);
+    rt.Tick(2,true);CHECK(rt.FinishMeasurements().background_primary==1);
+    s.now_ms=3;s.scroll_p95_ms=0;rt.ObserveResources(s);
+    s.now_ms+=c.policy.cooldown_red_ms+1;rt.ObserveResources(s);
+    for(unsigned i=1;i<=4&&rt.snapshot().exact_prefix[3]<3;++i){rt.Tick(s.now_ms+i,true);rt.FinishMeasurements();}
+    CHECK(rt.snapshot().exact_prefix[3]==3&&rt.pending_debt()==0);
+    const auto w=rt.FinishMeasurements();
+    CHECK(w.background_secondary==5&&w.replay==0&&w.catchup==0);
+    Coordinator coordinator(profile(),c.policy,true);
+    RecoveryJob job;job.end=4;job.current_depth=2;job.expected_gain=10;
+    AdmissionContext ctx;ctx.need=RecoveryNeed::ToolDeadline;ctx.remaining_window_ms=3.2;
+    ctx.resumable_tokens=4;CHECK(coordinator.PlanRecovery(job,ctx).batch==2);
+    ctx.resumable_tokens=1;CHECK(coordinator.PlanRecovery(job,ctx).batch==1);
+}
 void checkpoint_pressure(){
     auto c=chunk_config();
     HeteroLoopRuntime rt(profile(),backend(false,std::make_shared<MockProbe>()),backend(true,std::make_shared<MockProbe>()),c);
@@ -228,6 +255,37 @@ void checkpoint_pressure(){
     CHECK(rt.snapshot().slots[0][1].version==before.slots[0][1].version);
     CHECK(rt.AdvanceStep(11,{}).result.request.r_end==2&&rt.checkpoint_count()==1);
     rt.Cancel();CHECK(rt.checkpoint_count()==0);
+}
+void tool_handler(){
+    for(const std::string mode:{"complete","incomplete","oversized","failed"}){
+        auto c=chunk_config();c.policy.timing_policy="demand_aware";
+        HeteroLoopRuntime rt(profile(),backend(false,std::make_shared<MockProbe>()),backend(true,std::make_shared<MockProbe>()),c);
+        double now=0;unsigned count=0;
+        GenerationHooks h;h.now_ms=[&]{return ++now;};h.is_eog=[](int32_t){return false;};
+        h.tool_call_tokens=3;
+        h.handle_tool_call=[&](const std::vector<int32_t> & tokens,const std::function<void()> & progress){
+            ++count;
+            CHECK(tokens.size()==2&&rt.committed_steps()==3);
+            CHECK(rt.AdvanceStep(9,{}).status==StepStatus::Blocked);
+            progress();rt.FinishMeasurements();progress();
+            if(mode=="failed")throw std::runtime_error("handler failed");
+            return std::vector<int32_t>(mode=="oversized"?16:2,8);
+        };
+        Throws([&]{Generate(rt,{4},{},2,400,h);}); // no protocol validator
+        h.tool_call_complete=[&](const auto & tokens){return mode!="incomplete"&&tokens.size()==2;};
+        Throws([&]{Generate(rt,{4},{8},2,400,h);}); // ambiguous result source
+        CHECK(!count&&rt.committed_steps()==0);
+        if(mode=="failed"||mode=="oversized"){
+            Throws([&]{Generate(rt,{4},{},2,400,h);});
+            CHECK(count==1&&rt.AdvanceStep(9,{}).status==StepStatus::Cancelled&&rt.checkpoint_count()==0);
+        }else{
+            const auto out=Generate(rt,{4},{},2,400,h);
+            if(mode=="complete"){
+                CHECK(out.handler_called&&count==1&&out.tool_call.size()==2&&out.tool_prefill_tokens==2);
+                CHECK(rt.committed_steps()==6&&rt.snapshot().exact_prefix[3]>=5);
+            }else CHECK(!count&&!out.handler_called&&out.stop_reason=="incomplete_tool_call"&&out.tokens.empty());
+        }
+    }
 }
 void agent_generation(){
     for(auto target:{CliTarget::Cuda,CliTarget::Android}){
@@ -354,5 +412,7 @@ int main(int argc,char ** argv){try{if(argc!=2)throw std::invalid_argument("test
     else if(s=="demand_resume")demand_resume();else if(s=="sparse_targets")sparse_targets();else if(s=="async_targets")async_targets();else if(s=="lost_boundary")lost_boundary();
     else if(s=="suspended_conflict")suspended_conflict();else if(s=="round_ancestry")round_ancestry();
     else if(s=="guarded_chunks")guarded_chunks();else if(s=="stage_recovery")stage_recovery();
+    else if(s=="reader_priority")reader_priority();
+    else if(s=="tool_handler")tool_handler();
     else if(s=="checkpoint_pressure")checkpoint_pressure();else if(s=="agent_generation")agent_generation();else throw std::invalid_argument("test name");
     std::cout<<s<<": PASS\n";return 0;}catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}}

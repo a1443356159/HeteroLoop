@@ -239,7 +239,18 @@ void adapter_test(){
 }
 void budgets_test(){
     Coordinator c(profile());RecoveryJob j;j.end=16;j.current_depth=2;j.expected_gain=100;AdmissionContext x;x.strict=true;CHECK(c.PlanRecovery(j,x).action==Affinity::HTP_REPAIR);
-    x.strict=false;x.deep_demand=false;CHECK(c.PlanRecovery(j,x).action==Affinity::DROP_TO_REUSE);x.deep_demand=true;x.qos=QoS::RED;CHECK(c.PlanRecovery(j,x).action==Affinity::DEFER_HOLD);x.tool_wait=true;CHECK(c.PlanRecovery(j,x).action==Affinity::HTP_REPAIR);
+    x.strict=false;x.deep_demand=false;CHECK(c.PlanRecovery(j,x).action==Affinity::DROP_TO_REUSE);
+    x.deep_demand=true;x.qos=QoS::RED;CHECK(c.PlanRecovery(j,x).action==Affinity::DEFER_HOLD);
+    x.tool_wait=true;x.strict=true;x.need=RecoveryNeed::ToolDeadline;
+    CHECK(c.PlanRecovery(j,x).action==Affinity::DEFER_HOLD);
+    x.need=RecoveryNeed::BlockedRead;CHECK(c.PlanRecovery(j,x).action==Affinity::HTP_REPAIR);
+    x.qos=QoS::URGENT;CHECK(c.PlanRecovery(j,x).action==Affinity::DEFER_HOLD);
+    x.qos=QoS::GREEN;x.strict=false;x.need=RecoveryNeed::ToolDeadline;
+    CHECK(c.PlanRecovery(j,x).batch==1);
+    x.remaining_window_ms=10000;CHECK(c.PlanRecovery(j,x).batch>1);
+    PolicyConfig shallow;shallow.fixed_output_depth=2;
+    RouterInput protected_field;protected_field.stage=AgentStage::TOOL_CALL;protected_field.protect_output=true;
+    CHECK(Coordinator(profile(),shallow).PlanStep(protected_field).target_out_depth==4);
     CHECK(c.EpochDue(0,false));CHECK(!c.EpochDue(19,false));CHECK(c.EpochDue(20,false));CHECK(c.EpochDue(21,true));
     CHECK(!FeatureFlags::Ablation(2).demand_admission&&!FeatureFlags::Ablation(2).resource_admission);CHECK(FeatureFlags::Ablation(3).demand_admission);CHECK(FeatureFlags::Ablation(4).resource_admission);
     DebtAwareChunkRouter router;const auto start=std::chrono::steady_clock::now();for(unsigned i=0;i<10000;++i)router.Decide(safe(i));auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();CHECK(elapsed/10000<0.5);

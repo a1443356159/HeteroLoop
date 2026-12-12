@@ -8,12 +8,16 @@
 
 namespace heteroloop {
 enum class Affinity { GPU_BACKFILL, HTP_REPAIR, DEFER_HOLD, DROP_TO_REUSE };
+// A read can be urgent while resource pressure is GREEN, RED or a hard stop.
+enum class RecoveryNeed { Optional, ToolDeadline, BlockedRead };
 struct Admission {Affinity action=Affinity::DEFER_HOLD;unsigned batch=1;double utility=0;};
 struct AdmissionContext {
     QoS qos=QoS::GREEN;bool strict=false,tool_wait=false,deep_demand=true,htp_busy=false,idle=true,allow_b8=false;
     bool calibrated_strict=false;
     unsigned context_length=512;
     double now_ms=0,remaining_window_ms=0;
+    RecoveryNeed need=RecoveryNeed::Optional;
+    std::optional<unsigned> resumable_tokens; // otherwise estimate from job metadata
 };
 class Coordinator {
 public:

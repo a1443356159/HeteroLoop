@@ -11,7 +11,7 @@ FeatureFlags FeatureFlags::Ablation(unsigned b){
 }
 ExitDecision Coordinator::PlanStep(const RouterInput & in,bool commit){
     if(in.qos==QoS::URGENT)return {4,4,false,false};
-    if(flags_.htp_full)return {4,4,false,in.stage!=AgentStage::TOOL_WAIT};
+    if(flags_.htp_full||in.protect_output)return {4,4,false,in.stage!=AgentStage::TOOL_WAIT};
     if(policy_.fixed_output_depth)return {policy_.fixed_output_depth,4,false,in.stage!=AgentStage::TOOL_WAIT};
     if(!flags_.adaptive_depth)return {4,4,false,in.stage!=AgentStage::TOOL_WAIT};
     auto preview=router_;const auto result=preview.Decide(in);
@@ -20,9 +20,10 @@ ExitDecision Coordinator::PlanStep(const RouterInput & in,bool commit){
 }
 Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext & c) const {
     if(flags_.profile_only)return {};
-    if(flags_.demand_admission&&!c.deep_demand&&!c.strict)return {Affinity::DROP_TO_REUSE,1,0};
     if(c.qos==QoS::URGENT)return {Affinity::DEFER_HOLD,1,0};
-    if(c.qos==QoS::RED)return c.strict||c.tool_wait?Admission{Affinity::HTP_REPAIR,1,0}:Admission{};
+    const bool blocking=c.need==RecoveryNeed::BlockedRead;
+    if(c.qos==QoS::RED)return blocking?Admission{Affinity::HTP_REPAIR,1,0}:Admission{};
+    if(flags_.demand_admission&&!blocking&&!c.deep_demand&&!c.strict)return {Affinity::DROP_TO_REUSE,1,0};
     const unsigned query_len=std::min(kContextLimit,std::max({c.context_length,j.end,1u}));
     // A same-implementation secondary lane (CUDA/CUDA) can produce canonical
     // reference KV. Adreno/Hexagon still needs its separate calibrated contract.
@@ -34,7 +35,7 @@ Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext
     const bool has_b8_profile=profile_.GetProfile(b8_key).has_value();
     for(unsigned b:{1u,2u,4u,8u}) {
         if(b>j.end-j.begin)continue;
-        const double rounds=j.target_depth-j.current_depth;
+        const double rounds=c.resumable_tokens&&b>*c.resumable_tokens?j.target_depth:j.target_depth-j.current_depth;
         const double htp=profile_.HtpRound(query_len)*b*rounds;
         for(auto a:{Affinity::GPU_BACKFILL,Affinity::HTP_REPAIR}) {
             if((a==Affinity::GPU_BACKFILL&&policy_.affinity_mode=="htp_only")||(a==Affinity::HTP_REPAIR&&policy_.affinity_mode=="gpu_only"))continue;
@@ -47,6 +48,9 @@ Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext
                 continue;
             }
             const double cost=a==Affinity::GPU_BACKFILL?(profile_.GpuBatch(query_len,b)*rounds+profile_.staging_ms()):htp;
+            // A late return must still make progress. Limit non-preemptible
+            // work to a single position if no larger batch fits the hint.
+            if(c.need==RecoveryNeed::ToolDeadline&&b>1&&cost>c.remaining_window_ms)continue;
             const double exposed=std::max(0.0,cost-c.remaining_window_ms);
             const double fg=flags_.resource_admission&&c.qos==QoS::YELLOW?(a==Affinity::GPU_BACKFILL?b*policy_.yellow_gpu_penalty:b*policy_.yellow_htp_penalty):0;
             const double busy=a==Affinity::HTP_REPAIR&&c.htp_busy?cost:0;

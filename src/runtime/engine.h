@@ -94,6 +94,7 @@ private:
     std::map<unsigned,Checkpoint> checkpoints_;
     std::vector<int32_t> tokens_;
     std::vector<KvTarget> queued_targets_;
+    std::optional<KvTarget> blocked_target_; // reader priority never replaces caller hints
     std::optional<Pending> pending_;
     std::optional<HtpPending> htp_pending_;
     std::optional<Features> latest_features_;
