@@ -11,7 +11,7 @@ class PlaneResidency {
     std::vector<std::array<uint64_t,kRounds>> versions_;
     std::shared_ptr<KvTransaction> pending_;
     std::shared_ptr<KvTransaction> paired_;
-    unsigned paired_position_=0;
+    unsigned paired_position_=0,paired_end_=0;
     unsigned begin_=0,end_=0,first_=0,last_=0;
     void Reconcile(const GraphRequest & r){
         const auto & s=r.snapshot;
@@ -27,7 +27,8 @@ class PlaneResidency {
             for(unsigned p=begin_;p<end_&&p<versions_.size();++p)
                 for(unsigned q=first_;q<last_;++q)versions_[p][q]=version;
             if(const auto recovered=PublishedRowVersion(paired_))
-                for(unsigned q=2;q<4;++q)versions_.at(paired_position_)[q]=recovered;
+                for(unsigned p=paired_position_;p<paired_end_;++p)
+                    for(unsigned q=2;q<4;++q)versions_.at(p)[q]=recovered;
         }
         paired_.reset();
         pending_.reset();
@@ -49,7 +50,7 @@ public:
     // Begin(previous) invalidated these planes before Begin(current).
     // Reuse them only if both sibling tickets subsequently committed.
     void RememberPaired(const GraphRequest & previous){
-        paired_position_=previous.begin;paired_=previous.kv_transaction;
+        paired_position_=previous.begin;paired_end_=previous.end;paired_=previous.kv_transaction;
     }
     std::vector<uint8_t> ResidentRows(const GraphRequest & r){
         Reconcile(r);

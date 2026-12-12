@@ -201,7 +201,7 @@ def consumer_summary(rows,mode,name):
 
 
 def loop_summary(rows):
-    """Validate the six schedules and report fully drained decode rates."""
+    """Validate balanced schedules and report fully drained decode rates."""
     expected={'native':(32,0,0,0,0), 'full':(32,0,0,0,32), 'shallow':(32,0,0,0,32),
               'serial':(64,0,32,32,64), 'delayed4':(40,0,32,8,40), 'paired':(33,31,32,32,64)}
     final,=[r for r in rows if r['event']=='loop_summary']
@@ -211,16 +211,24 @@ def loop_summary(rows):
         native['sequences']!=1 or not native['fp16_kv'] or native['engine']!='llama_decode'):
         raise RuntimeError('Expected one primary and one native control')
     meta,=[r for r in rows if r['event']=='throughput_inputs']
+    # Retain replay support for archived six-arm runs.
+    multi=meta['measured_passes']==8
+    if multi:expected.update(pack2=(33,16,32,17,49),pack4=(33,9,32,10,42))
+    arms=len(expected)
+    passes=range(arms+1)
     inputs=meta['input_ids']
     if (not final['paired_verified'] or final['pending'] or len(inputs)!=172 or
-        meta['warmup_passes']!=1 or meta['measured_passes']!=6):
+        meta['warmup_passes']!=1 or meta['measured_passes']!=arms):
         raise RuntimeError('Unverified loop run')
     boundary=[r for r in rows if r['event']=='loop_boundary']
-    if len(boundary)!=2 or {r['path'] for r in boundary}!={'paired','delayed4'}:
+    if len(boundary)!=arms-4 or {r['path'] for r in boundary}!=set(list(expected)[4:]):
         raise RuntimeError('Incomplete boundary run')
     for r in boundary:
         counts=[r[k]['values'] for k in ('kv_fp16','probe_fp32','r2_logits')]
-        pair=r['path']=='paired'
+        pair=r['path']!='delayed4'
+        if multi and r['path'] in ('pack2','pack4'):
+            if r['width_counts']!=([18,0,17,0,0] if r['path']=='pack2' else [26,0,1,0,8]):
+                raise RuntimeError('Missing non-power-of-two tail handling')
         if (counts!=[35*4*24*4096,49152,35*49152] or r['steps']!=35 or
             r['pending_at_last_output']!=(1 if pair else 3) or r['graphs']!=(36 if pair else 45) or
             any(r[k]['changed'] for k in ('kv_fp16','probe_fp32','r2_logits'))):
@@ -228,20 +236,24 @@ def loop_summary(rows):
     def table(event):
         vals=[r for r in rows if r['event']==event]
         data={(r['ar'],r['trial'],r['path']):r for r in vals}
-        if len(vals)!=len(data) or len(vals)!=(84 if event=='loop_trial' else 42):
+        if len(vals)!=len(data) or len(vals)!=2*len(passes)*(arms if event=='loop_trial' else arms-3):
             raise RuntimeError('Missing or repeated loop records')
         return data
     trials,kv,outputs=map(table,['loop_trial','loop_kv_check','loop_output_check'])
     quality=[r for r in rows if r['event']=='loop_depth_gap']
-    if len(quality)!=14:raise RuntimeError('Missing depth comparison')
+    if len(quality)!=2*len(passes):raise RuntimeError('Missing depth comparison')
     result={}
     for ar in (False,True):
         mode=result['greedy' if ar else 'fixed']={}
         for index,(path,counts) in enumerate(expected.items()):
-            series=[trials[ar,t,path] for t in range(7)]
+            series=[trials[ar,t,path] for t in passes]
             for t,r in enumerate(series):
+                if multi and path in ('pack2','pack4'):
+                    widths=[16,1,15,0,0] if path=='pack2' else [23,1,1,0,7]
+                    if r['width_counts']!=widths or r['peak_pending']!=int(path[-1]):
+                        raise RuntimeError('Unexpected queue or joint graph widths: '+path)
                 if (r['warmup']!=(t==0) or r['steps']!=32 or r['wall_ms']<=r['drain_ms'] or
-                    r['order']!=(index-t)%6 or r['pending_at_last_output']!={'serial':1,'paired':1,'delayed4':4}.get(path,0) or
+                    r['order']!=(index-t)%arms or r['pending_at_last_output']!={'serial':1,'paired':1,'delayed4':4,'pack2':1,'pack4':1}.get(path,0) or
                     not 0<r['workspace_ms']<r['wall_ms'] or not 0<r['backend_ms']<=r['wall_ms'] or
                     len(r['output_gaps_ms'])!=32 or len(r['outputs'])!=32 or len(r['inputs'])!=32 or
                     tuple(r[k] for k in ('graphs','pairs','repaired','repair_batches','commits'))!=counts):
@@ -261,6 +273,7 @@ def loop_summary(rows):
                          p50_output_ms=statistics.median(gaps),max_output_ms=gaps[-1],
                          prefill_decode_tps=32000/statistics.median(r['prefill_ms']+r['wall_ms'] for r in timed),
                          repeatable=all(r['outputs']==series[0]['outputs'] for r in timed))
+            if multi:stats.update(width_counts=series[0]['width_counts'],peak_pending=series[0]['peak_pending'])
             if path=='shallow':
                 for t,r in enumerate(series):
                     q,=[x for x in quality if x['trial']==t and x['ar']==ar]
@@ -271,9 +284,9 @@ def loop_summary(rows):
                 subset=[x for x in quality if x['ar']==ar and x['trial']>0]
                 stats.update(r4_matching_top1=statistics.median(x['matching_top1'] for x in subset),
                              mean_kl_r4_r2=statistics.median(x['mean_kl_r4_r2'] for x in subset))
-            if path not in ('serial','delayed4','paired'):continue
-            checks=[kv[ar,t,path] for t in range(7)]
-            out=[outputs[ar,t,path] for t in range(7)]
+            if index<3:continue
+            checks=[kv[ar,t,path] for t in passes]
+            out=[outputs[ar,t,path] for t in passes]
             if any(x['kv_fp16']['values']!=32*4*24*4096 or x['probe_fp32']['values']!=49152 or
                    x['reference_input_ids']!=r['inputs'] or y['r2_logits']['values']!=32*49152 or
                    not y['same_top1'] for x,y,r in zip(checks,out,series)):

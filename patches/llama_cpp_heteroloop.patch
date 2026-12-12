@@ -27,12 +27,12 @@ new file mode 100644
 +    bool graph_cache_enabled=true;
 +    bool prefill=false;
 +    bool native_prefill=false,device_append=false;
-+    // One graph, two independent rows per physical layer. Row 0 at begin
-+    // runs R1/2 from token input, row 1 at previous_position runs R3/4 from hidden.
++    // Row 0 runs R1/2. A contiguous causal group at previous_position
++    // resumes R3/4 from its own H2 rows, independent of row 0.
 +    bool pair_previous_r2=false;
-+    unsigned previous_position=0;
++    unsigned previous_position=0,previous_count=1;
 +    bool preview_r3=false,partial_projection=false;
-+    // Optional CUDA host staging, [round][layer][K,V][batch][2048].
++    // Optional CUDA host staging, [round][layer][K,V][round width][2048].
 +    // Caller owns storage through the synchronization below.
 +    uint16_t * transfer=nullptr;
 +    size_t transfer_words=0;
@@ -97,7 +97,7 @@ diff --git a/src/llama-heteroloop.cpp b/src/llama-heteroloop.cpp
 new file mode 100644
 --- /dev/null
 +++ b/src/llama-heteroloop.cpp
-@@ -0,0 +1,505 @@
+@@ -0,0 +1,522 @@
 +#include "llama-heteroloop.h"
 +#include "llama-model.h"
 +#include "ggml-alloc.h"
@@ -330,6 +330,7 @@ new file mode 100644
 +     <<".head"<<!r.skip_lm_head<<".features"<<r.export_features<<".prefill"<<r.prefill<<".native"<<r.native_prefill
 +     <<".continuation"<<r.token_continuation<<".current"<<r.current_round_features<<".probe"<<r.export_attention_probe
 +     <<".paired"<<r.pair_previous_r2;
++    if(r.pair_previous_r2)s<<".history"<<r.previous_count;
 +    if(r.preview_r3)s<<".r3preview"<<r.partial_projection;
 +    return s.str();
 +}
@@ -361,8 +362,10 @@ new file mode 100644
 +        return GGML_STATUS_FAILED;
 +    const bool paired=r.pair_previous_r2;
 +    if(r.preview_r3&&(r.batch!=1||r.r_begin||r.r_end!=2||r.prefill||r.skip_lm_head))return GGML_STATUS_FAILED;
-+    if(paired&&(r.previous_position>=r.begin||r.batch!=1||r.r_begin||r.r_end!=2||r.prefill||
-+       r.device_append||r.native_prefill||r.hidden.size()!=D||!r.transfer||r.transfer_words!=size_t(R)*L*D*2))
++    const unsigned history=paired?r.previous_count:0;
++    if(paired&&((history!=1&&history!=2&&history!=4)||history>r.begin||r.previous_position>r.begin-history||
++       r.batch!=1||r.r_begin||r.r_end!=2||r.prefill||r.device_append||r.native_prefill||
++       r.hidden.size()!=size_t(D)*history||!r.transfer||r.transfer_words!=size_t(1+history)*2*L*D*2))
 +        return GGML_STATUS_FAILED;
 +    const bool resume=r.r_begin!=0;
 +    if(resume!=r.skip_tok_embd||(resume?r.hidden.size()!=size_t(D)*r.batch:r.tokens.size()!=r.batch))return GGML_STATUS_FAILED;
@@ -416,12 +419,12 @@ new file mode 100644
 +                    built->t_tokens=built->make_input(GGML_TYPE_I32,n,1);
 +                    h=ggml_get_rows(c,model.tok_embd,built->t_tokens);
 +                }
-+                const int rows=paired?2:n;
++                const int rows=n+int(history);
 +                if(paired){
-+                    built->t_hidden_in=built->make_input(GGML_TYPE_F32,D,1);
++                    built->t_hidden_in=built->make_input(GGML_TYPE_F32,D,history);
 +                    h=ggml_concat(c,h,built->t_hidden_in,1);
-+                    built->previous_row=built->make_input(GGML_TYPE_I64,1,1);
-+                    built->previous_mask=built->make_input(GGML_TYPE_F16,padded,1);
++                    built->previous_row=built->make_input(GGML_TYPE_I64,history,1);
++                    built->previous_mask=built->make_input(GGML_TYPE_F16,padded,history);
 +                }
 +                built->t_pos=built->make_input(GGML_TYPE_I32,rows,1);
 +                built->t_row_ids=built->make_input(GGML_TYPE_I64,n,1);
@@ -444,17 +447,18 @@ new file mode 100644
 +                            const auto & p=planes[(q+(previous?2:0))*L+l];
 +                            auto * ids=previous?built->previous_row:built->t_row_ids;
 +                            auto * mask=previous?built->previous_mask:built->t_causal_mask;
++                            const int width=previous?int(history):n;
 +                            auto select=[&](T * t){
-+                                return paired?ggml_view_2d(c,t,D,1,D*sizeof(float),previous?D*sizeof(float):0):t;
++                                return paired?ggml_view_2d(c,t,D,width,D*sizeof(float),previous?D*sizeof(float):0):t;
 +                            };
-+                            auto * kw=ggml_set_rows(c,p.k,ggml_reshape_2d(c,select(key),D,n),ids);
++                            auto * kw=ggml_set_rows(c,p.k,ggml_reshape_2d(c,select(key),D,width),ids);
 +                            auto * vw=ggml_set_rows(c,p.v,select(value),ids);
 +                            auto view=[&](T * t){return ggml_permute(c,ggml_view_3d(c,t,HD,H,padded,
 +                                ggml_row_size(t->type,HD),ggml_row_size(t->type,D),0),0,2,1,3);};
-+                            auto * queries=paired?ggml_reshape_3d(c,select(query),HD,H,1):query;
++                            auto * queries=paired?ggml_reshape_3d(c,select(query),HD,H,width):query;
 +                            auto * attn=ggml_flash_attn_ext(c,ggml_permute(c,queries,0,2,1,3),view(kw),view(vw),mask,1.f/std::sqrt(float(HD)),0,0);
 +                            ggml_prec_set_acc(attn,GGML_PREC_F32);
-+                            return ggml_reshape_2d(c,attn,D,n);
++                            return ggml_reshape_2d(c,attn,D,width);
 +                        };
 +                        auto * joined=attend(false);
 +                        if(paired)joined=ggml_concat(c,joined,attend(true),1);
@@ -523,16 +527,20 @@ new file mode 100644
 +        if(!resume)ggml_backend_tensor_set(g->t_tokens,r.tokens.data(),0,r.tokens.size()*sizeof(llama_token));
 +        std::vector<int32_t> positions(n);std::vector<int64_t> rows(n);
 +        for(int i=0;i<n;++i){positions[i]=int32_t(r.begin)+i;rows[i]=positions[i];}
-+        if(paired)positions.push_back(int32_t(r.previous_position));
++        for(unsigned i=0;i<history;++i)positions.push_back(int32_t(r.previous_position+i));
 +        ggml_backend_tensor_set(g->t_pos,positions.data(),0,positions.size()*sizeof(int32_t));
 +        ggml_backend_tensor_set(g->t_row_ids,rows.data(),0,rows.size()*sizeof(int64_t));
 +        std::vector<ggml_fp16_t> mask(size_t(padded)*n,ggml_fp32_to_fp16(-INFINITY));
 +        for(int i=0;i<n;++i)std::fill_n(mask.begin()+size_t(i)*padded,positions[i]+1,ggml_fp32_to_fp16(0));
 +        ggml_backend_tensor_set(g->t_causal_mask,mask.data(),0,mask.size()*sizeof(ggml_fp16_t));
 +        if(paired){
-+            const int64_t previous=r.previous_position;
-+            std::fill(mask.begin()+previous+1,mask.end(),ggml_fp32_to_fp16(-INFINITY));
-+            ggml_backend_tensor_set(g->previous_row,&previous,0,sizeof(previous));
++            std::array<int64_t,4> previous{};
++            mask.assign(size_t(padded)*history,ggml_fp32_to_fp16(-INFINITY));
++            for(unsigned i=0;i<history;++i){
++                previous[i]=r.previous_position+i;
++                std::fill_n(mask.begin()+size_t(i)*padded,previous[i]+1,ggml_fp32_to_fp16(0));
++            }
++            ggml_backend_tensor_set(g->previous_row,previous.data(),0,history*sizeof(int64_t));
 +            ggml_backend_tensor_set(g->previous_mask,mask.data(),0,mask.size()*sizeof(ggml_fp16_t));
 +        }
 +        const auto graph_started=std::chrono::steady_clock::now();
@@ -562,22 +570,31 @@ new file mode 100644
 +            // All K/V writes were fenced above. The owner will publish their
 +            // versions only if this exact append transaction is still current.
 +        }else if(r.transfer){
-+            const size_t words=size_t(n)*D;
-+            if(r.transfer_words!=size_t(plane_end-r.r_begin)*L*2*words)return GGML_STATUS_FAILED;
-+            for(unsigned q=r.r_begin;q<plane_end;++q)for(int l=0;l<L;++l){
-+                const auto & plane=planes[q*L+l];
-+                auto * dst=r.transfer+size_t((q-r.r_begin)*L+l)*2*words;
-+                const size_t offset=size_t(paired&&q>=2?r.previous_position:r.begin)*D*2;
-+                ggml_backend_tensor_get_async(backend,plane.k,dst,offset,words*2);
-+                ggml_backend_tensor_get_async(backend,plane.v,dst+words,offset,words*2);
++            // Prefix sums in words keep the singleton foreground and wider
++            // recovery planes disjoint, even when the graph is reused.
++            std::array<size_t,R+1> base{};
++            auto width=[&](unsigned q){return paired&&q>=2?history:unsigned(n);};
++            auto first=[&](unsigned q){return paired&&q>=2?r.previous_position:r.begin;};
++            for(unsigned q=r.r_begin;q<plane_end;++q)base[q+1]=base[q]+size_t(width(q))*D*L*2;
++            if(r.transfer_words!=base[plane_end])return GGML_STATUS_FAILED;
++            for(unsigned q=r.r_begin;q<plane_end;++q){
++                const size_t words=size_t(width(q))*D;
++                for(int l=0;l<L;++l){
++                    const auto & plane=planes[q*L+l];
++                    auto * dst=r.transfer+base[q]+size_t(l)*2*words;
++                    const size_t offset=size_t(first(q))*D*2;
++                    ggml_backend_tensor_get_async(backend,plane.k,dst,offset,words*2);
++                    ggml_backend_tensor_get_async(backend,plane.v,dst+words,offset,words*2);
++                }
 +            }
 +            ggml_backend_synchronize(backend);
 +            // Prefill publishes packed rows atomically. Other consumers still
 +            // require ordinary slices for checkpoints, continuation and E1.
-+            if(!r.prefill)for(int i=0;i<n;++i)for(unsigned q=r.r_begin;q<plane_end;++q){
-+                llama_hl_slice s;s.position=paired&&q>=2?r.previous_position:r.begin+i;s.round=q+1;s.data.resize(L*D*2);
++            if(!r.prefill)for(unsigned i=0;i<std::max(unsigned(n),history);++i)for(unsigned q=r.r_begin;q<plane_end;++q){
++                if(i>=width(q))continue;
++                llama_hl_slice s;s.position=first(q)+i;s.round=q+1;s.data.resize(L*D*2);
 +                for(int l=0;l<L*2;++l){
-+                    const auto * src=r.transfer+(size_t(q-r.r_begin)*L*2+l)*words+i*D;
++                    const auto * src=r.transfer+base[q]+(size_t(l)*width(q)+i)*D;
 +                    std::memcpy(s.data.data()+l*D,src,D*2);
 +                }
 +                out.slices.push_back(std::move(s));

@@ -22,12 +22,12 @@ struct llama_hl_request {
     bool graph_cache_enabled=true;
     bool prefill=false;
     bool native_prefill=false,device_append=false;
-    // One graph, two independent rows per physical layer. Row 0 at begin
-    // runs R1/2 from token input, row 1 at previous_position runs R3/4 from hidden.
+    // Row 0 runs R1/2. A contiguous causal group at previous_position
+    // resumes R3/4 from its own H2 rows, independent of row 0.
     bool pair_previous_r2=false;
-    unsigned previous_position=0;
+    unsigned previous_position=0,previous_count=1;
     bool preview_r3=false,partial_projection=false;
-    // Optional CUDA host staging, [round][layer][K,V][batch][2048].
+    // Optional CUDA host staging, [round][layer][K,V][round width][2048].
     // Caller owns storage through the synchronization below.
     uint16_t * transfer=nullptr;
     size_t transfer_words=0;

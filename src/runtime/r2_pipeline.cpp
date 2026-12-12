@@ -17,6 +17,25 @@ void check(const StagedResult & x,bool output){
 }
 }
 
+R2ReadySpan R2ReadySpan::Inspect(const Snapshot & s,unsigned target_end,unsigned cap,const Lookup & lookup){
+    R2ReadySpan span{s.exact_prefix[3],0};
+    if(s.layout.segmented()||s.reference_domain!=ReferenceDomain::CUDA||s.length>s.slots.size()||
+       s.exact_prefix[1]!=s.length||s.exact_prefix[2]!=span.begin||target_end>s.length)return span;
+    for(unsigned p=span.begin;p<target_end&&span.ready<std::min(cap,4u);++p){
+        const auto stamp=lookup(p);
+        const auto & cell=s.slots[p][1];
+        if(!stamp||stamp->position!=p||stamp->round!=2||stamp->prefix_epoch!=s.prefix_epoch||
+           !strict_slot(cell)||cell.epoch!=s.prefix_epoch||!cell.version||cell.version!=stamp->version)break;
+        ++span.ready;
+    }
+    return span;
+}
+unsigned R2ReadySpan::Width(unsigned limit,unsigned steps_left,bool coalesce) const {
+    const unsigned cap=std::min(4u,limit),n=std::min(ready,cap);
+    // Near the output boundary, use smaller graphs to avoid a large drain.
+    if(coalesce&&n<cap&&(!steps_left||steps_left>n))return 0;
+    return n>=4?4:n>=2?2:n;
+}
 R2Pipeline::R2Pipeline(KvManager & kv,HtpOwner & owner,PolicyConfig p,LoopSchedule mode)
     :kv_(kv),owner_(owner),policy_(std::move(p)),mode_(mode){
     const auto s=kv_.AcquireSnapshot();
@@ -78,14 +97,27 @@ void R2Pipeline::CatchUp(unsigned n){
     auto r=Resume(n);Ticket guard{kv_,r};
     auto x=owner_.Submit(r).get();check(x,false);Record(x);Publish(x);
 }
-StagedResult R2Pipeline::Advance(int32_t token){
+StagedResult R2Pipeline::Advance(int32_t token,unsigned steps_left){
     if((mode_==LoopSchedule::Serial&&!queue_.empty())||
        (mode_==LoopSchedule::Delayed4&&queue_.size()==4))Drain();
     const bool full=mode_==LoopSchedule::Full;
     auto r=Input({token},full?4:2);Ticket current{kv_,r};
     StagedResult x;
-    if(mode_==LoopSchedule::Paired&&!queue_.empty()){
-        auto b=Resume(1);Ticket previous{kv_,b};
+    const unsigned cap=std::min(policy_.max_gpu_batch,mode_==LoopSchedule::Pack4?4u:
+        mode_==LoopSchedule::Pack2?2u:mode_==LoopSchedule::Paired?1u:0u);
+    unsigned width=0;
+    if(cap&&!queue_.empty()){
+        const auto front=queue_.front().boundary.position;
+        const auto span=R2ReadySpan::Inspect(r.snapshot,r.begin,cap,[&](unsigned p)->std::optional<KvResumeBoundary>{
+            if(p<front||p-front>=queue_.size())return {};
+            return queue_[p-front].boundary;
+        });
+        if(span.begin!=front||span.ready!=std::min(cap,pending()))throw std::runtime_error("stale queued R2 checkpoint");
+        width=span.Width(cap,steps_left,true);
+    }
+    ++timing_.widths[width];
+    if(width){
+        auto b=Resume(width);Ticket previous{kv_,b};
         auto pair=owner_.RunPairedR2(r,b);
         x=std::move(pair.first);check(x,true);check(pair.second,false);
         // The older write covers only R3/4. The newer ticket reads R1/2.
@@ -100,6 +132,7 @@ StagedResult R2Pipeline::Advance(int32_t token){
         const auto receipt=kv_.Receipt(x.request);
         if(!receipt||!receipt->commit_seq)throw std::runtime_error("missing checkpoint stamp");
         queue_.push_back({{r.begin,2,receipt->commit_seq,epoch_},std::move(x.hidden)});
+        timing_.peak_pending=std::max(timing_.peak_pending,pending());
     }
     return x;
 }

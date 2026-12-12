@@ -11,9 +11,13 @@ namespace heteroloop {
 namespace {
 using Tokens=std::vector<int32_t>;
 constexpr unsigned prompt=128,steps=32;
-constexpr const char * names[]={"native","full","shallow","serial","delayed4","paired"};
+constexpr const char * names[]={"native","full","shallow","serial","delayed4","paired","pack2","pack4"};
 constexpr LoopSchedule schedules[]={LoopSchedule::Full,LoopSchedule::Full,LoopSchedule::Shallow,
-    LoopSchedule::Serial,LoopSchedule::Delayed4,LoopSchedule::Paired};
+    LoopSchedule::Serial,LoopSchedule::Delayed4,LoopSchedule::Paired,LoopSchedule::Pack2,LoopSchedule::Pack4};
+static_assert(std::size(names)==kLoopArms&&std::size(schedules)==kLoopArms);
+Json::Array histogram(const LoopTiming & t){
+    Json::Array counts;for(auto n:t.widths)counts.emplace_back(int(n));return counts;
+}
 struct Run {
     Tokens inputs,outputs;
     std::vector<std::vector<float>> scores;
@@ -68,6 +72,7 @@ void RunCudaLoopSuite(const CliConfig & c,const Tokens & input,TelemetryEmitter 
     const auto host=ReadSystemMemory();
     if(!host.mem_known)throw std::runtime_error("no host memory observation");
     const auto policy=c.Effective(c.ablation);
+    if(policy.max_gpu_batch<4)throw std::invalid_argument("loop-suite requires max_gpu_batch >= 4");
     auto mem=std::make_shared<PhysicalMemoryLedger>(host.mem_available,host.mem_available,uint64_t(policy.mem_floor_mib)*MiB);
     // All arms share a bounded staging and untimed reference budget. No
     // secondary instance is initialized. Diagnostic vectors live on the host.
@@ -94,7 +99,7 @@ void RunCudaLoopSuite(const CliConfig & c,const Tokens & input,TelemetryEmitter 
             const auto token=ar?current:history.at(i);
             v.inputs.push_back(token);
             if(arm){
-                auto x=pipe.Advance(token);
+                auto x=pipe.Advance(token,count-i);
                 current=top(x);
                 v.scores.push_back(std::move(x.logits));
             }else{
@@ -134,12 +139,12 @@ void RunCudaLoopSuite(const CliConfig & c,const Tokens & input,TelemetryEmitter 
         return v;
     };
     bool verified=true;
-    for(bool ar:{false,true})for(unsigned t=0;t<=6;++t){
-        // Six balanced cyclic orders after warmup. Never compare a divergent
+    for(bool ar:{false,true})for(unsigned t=0;t<=kLoopArms;++t){
+        // Balanced cyclic orders after warmup. Never compare a divergent
         // R4 generation to repaired KV from the shallow model's trajectory.
-        std::array<Run,6> runs;
-        for(unsigned j=0;j<6;++j){
-            const unsigned arm=(t+j)%6;
+        std::array<Run,kLoopArms> runs;
+        for(unsigned j=0;j<kLoopArms;++j){
+            const unsigned arm=(t+j)%kLoopArms;
             auto & v=runs[arm];v=run(arm,ar,fixed,steps);
             const auto & m=v.timing;
             out.Emit("loop_trial",MonotonicMs(),{{"path",names[arm]},{"ar",ar},{"trial",int(t)},{"warmup",!t},
@@ -147,12 +152,13 @@ void RunCudaLoopSuite(const CliConfig & c,const Tokens & input,TelemetryEmitter 
                 {"prefill_ms",v.prefill},{"wall_ms",v.wall},{"pending_at_last_output",int(v.pending)},
                 {"drain_ms",v.drain},{"tps",1000*steps/v.wall},{"output_gaps_ms",std::move(v.gaps)},
                 {"graphs",int(m.graphs)},{"pairs",int(m.paired)},{"repair_batches",int(m.repair_batches)},
+                {"width_counts",histogram(m)},{"peak_pending",int(m.peak_pending)},
                 {"repaired",int(m.repair_tokens)},{"commits",int(v.commits)},{"graph_ms",m.graph_ms},
                 {"backend_ms",m.backend_ms},{"workspace_ms",m.workspace_ms},{"readback_ms",m.readback_ms}});
         }
         if(runs[0].outputs!=runs[1].outputs||runs[0].inputs!=runs[1].inputs)
             throw std::runtime_error("llama_decode and Full R4 token streams differ");
-        for(unsigned a=3;a<6;++a){
+        for(unsigned a=3;a<kLoopArms;++a){
             const auto & r=runs[a];
             const auto & shallow=runs[2];
             if(r.inputs!=shallow.inputs)throw std::runtime_error("mixed AR input diverged");
@@ -174,7 +180,7 @@ void RunCudaLoopSuite(const CliConfig & c,const Tokens & input,TelemetryEmitter 
         }
         out.Emit("loop_depth_gap",MonotonicMs(),{{"trial",int(t)},{"ar",ar},{"r4_top1",ids(ref.outputs)},
             {"same_history",ids(ref.inputs)},{"matching_top1",int(matches)},{"mean_kl_r4_r2",kl/steps}});
-        for(unsigned a=3;a<6;++a){
+        for(unsigned a=3;a<kLoopArms;++a){
             const auto & r=runs[a];
             if(ref.inputs!=r.inputs)throw std::runtime_error("unpaired reference");
             Difference words,probe;words.Add(ref.kv,r.kv);probe.Add(ref.probe,r.probe);
@@ -190,7 +196,7 @@ void RunCudaLoopSuite(const CliConfig & c,const Tokens & input,TelemetryEmitter 
     constexpr unsigned tail=35;
     const Tokens extra(input.begin()+prompt,input.begin()+prompt+tail);
     const auto ref=run(1,false,extra,tail),shallow=run(2,false,extra,tail);
-    for(unsigned arm:{4u,5u}){
+    for(unsigned arm=4;arm<kLoopArms;++arm){
         const auto v=run(arm,false,extra,tail);
         Difference words,probe,logits;
         words.Add(ref.kv,v.kv);probe.Add(ref.probe,v.probe);
@@ -198,6 +204,7 @@ void RunCudaLoopSuite(const CliConfig & c,const Tokens & input,TelemetryEmitter 
         if(words.changed||probe.changed||logits.changed||v.outputs!=shallow.outputs)verified=false;
         out.Emit("loop_boundary",MonotonicMs(),{{"steps",int(tail)},{"path",names[arm]},
             {"pending_at_last_output",int(v.pending)},{"graphs",int(v.timing.graphs)},
+            {"width_counts",histogram(v.timing)},
             {"kv_fp16",words.Summary()},{"probe_fp32",probe.Summary()},{"r2_logits",logits.Summary()}});
     }
     out.Emit("loop_summary",MonotonicMs(),{{"paired_verified",verified},{"simulated",false},

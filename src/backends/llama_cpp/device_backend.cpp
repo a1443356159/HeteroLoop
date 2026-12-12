@@ -54,10 +54,13 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         q.tokens=r.tokens;q.hidden=r.hidden;
         q.preview_r3=r.preview_r3;
         q.partial_projection=r.preview_r3&&r.snapshot.reference_domain==ReferenceDomain::CUDA;
-        if(previous){q.pair_previous_r2=true;q.previous_position=previous->request.begin;q.hidden=previous->request.hidden;}
+        if(previous){
+            q.pair_previous_r2=true;q.previous_position=previous->request.begin;
+            q.previous_count=previous->request.end-previous->request.begin;q.hidden=previous->request.hidden;
+        }
         std::shared_ptr<uint16_t> storage;
         if(binding->transfer_storage&&!q.device_append){
-            const auto words=size_t(q.batch)*(previous?4:q.r_end-q.r_begin)*24*4096;
+            const auto words=(size_t(q.batch)*(q.r_end-q.r_begin)+(previous?2*q.previous_count:0))*24*4096;
             storage=binding->transfer_storage(words);
             if(storage){q.transfer=storage.get();q.transfer_words=words;}
         }

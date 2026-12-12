@@ -415,16 +415,17 @@ void loop_pair(){
         return front;
     };
     HtpOwner owner(std::make_unique<LlamaCppAdapter>(hooks,false,ReferenceDomain::CUDA),kv);
-    for(auto mode:{LoopSchedule::Paired,LoopSchedule::Serial,LoopSchedule::Delayed4}){
+    for(auto mode:{LoopSchedule::Paired,LoopSchedule::Serial,LoopSchedule::Delayed4,LoopSchedule::Pack2,LoopSchedule::Pack4}){
         owner.Control([](KvManager & store){store.RetainPrompt({1},false);}).get();
         R2Pipeline pipe(kv,owner,{},mode);
         pipe.Prefill({7,8});
-        for(int i=0;i<7;++i)pipe.Advance(9+i);
+        for(int i=0;i<7;++i)pipe.Advance(9+i,7-i);
         CHECK(pipe.pending()==(mode==LoopSchedule::Delayed4?3u:1u));
         pipe.Drain();
         CHECK(kv.AcquireSnapshot().exact_prefix[3]==9&&pipe.timing().repair_tokens==7);
-        CHECK(pipe.timing().paired==(mode==LoopSchedule::Paired?6u:0u));
-        CHECK(pipe.timing().graphs==(mode==LoopSchedule::Paired?8u:mode==LoopSchedule::Serial?14u:10u));
+        CHECK(pipe.timing().paired==(mode==LoopSchedule::Paired?6u:mode==LoopSchedule::Pack2?3u:mode==LoopSchedule::Pack4?2u:0u));
+        CHECK(pipe.timing().graphs==(mode==LoopSchedule::Delayed4?10u:mode==LoopSchedule::Serial?14u:8u));
+        if(mode==LoopSchedule::Pack4)CHECK(pipe.timing().widths[4]==1&&pipe.timing().widths[2]==1&&pipe.timing().peak_pending==4);
         for(unsigned p=2;p<9;++p)for(unsigned q=1;q<=4;++q)CHECK(kv.ReadSlice(p,q).front()==10*p+q);
         const auto seq=kv.published_seq();CHECK(pipe.Probe(11).size()==2);
         CHECK(kv.published_seq()==seq&&!kv.Stats().pending&&!kv.Stats().resident_misses);
