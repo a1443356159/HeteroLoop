@@ -99,6 +99,16 @@ private:
     double scroll99_=0,webgl99_=0,jank_=0,jank_threshold_=0;
     unsigned frames_=0;
 };
+// Repeated coordinator polls can see one datagram many times. Count distinct
+// producer timestamps, and only pair signals actually observed together.
+class FrameCoverage {
+public:
+    void Observe(const ResourceSample &);
+    Json::Object Summary() const;
+private:
+    unsigned polls_=0,active_=0,paired_=0,tails_=0,paired_tails_=0;
+    double last_active_=-1,last_paired_=-1,last_tail_=-1,last_paired_tail_=-1;
+};
 // Single-slot mailbox: collector never calls the coordinator or ObserveResources.
 // Drain and deliver from the coordinator thread; old pending samples are coalesced.
 class ProbeSamplerThread {

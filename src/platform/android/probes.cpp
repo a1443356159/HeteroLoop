@@ -359,6 +359,27 @@ ResourceSample ForegroundFrameProbe::Sample(double now,const ProcMemSample & m,c
     }
     s.foreground_active=fresh&&active_;s.foreground_timestamp_ms=timestamp_;return s;
 }
+void FrameCoverage::Observe(const ResourceSample & s){
+    ++polls_;
+    const auto ts=s.foreground_timestamp_ms;
+    if(!s.foreground_active||!std::isfinite(ts)||ts<0||ts>s.now_ms||
+       !std::isfinite(s.scroll_p95_ms)||!std::isfinite(s.webgl_p95_ms))return;
+    auto record=[ts](double & last,unsigned & count){if(ts>last){last=ts;++count;}};
+    record(last_active_,active_);
+    const bool paired=s.probe_known&&std::isfinite(s.rho_htp)&&s.rho_htp>0;
+    if(paired)record(last_paired_,paired_);
+    if(s.tail_known&&s.frame_count){
+        record(last_tail_,tails_);
+        if(paired)record(last_paired_tail_,paired_tails_);
+    }
+}
+Json::Object FrameCoverage::Summary() const {
+    return {{"polls",double(polls_)},{"active_windows",double(active_)},{"active_tail_windows",double(tails_)},
+        {"paired_windows",double(paired_)},{"paired_tail_windows",double(paired_tails_)},
+        {"paired_tail_fraction",active_?Json(double(paired_tails_)/active_):Json()},
+        {"evidence",!active_?"no_active_windows":!paired_?"no_matched_feedback":!paired_tails_?"paired_p95_only":"paired_v2"},
+        {"slo_acceptance_signed",false}};
+}
 ProbeSamplerThread::ProbeSamplerThread(double epoch,std::function<ResourceSample()> collect) {
     if(!std::isfinite(epoch)||epoch<=0||!collect)throw std::invalid_argument("sampler configuration");
     thread_=std::thread([this,epoch,collect=std::move(collect)]{

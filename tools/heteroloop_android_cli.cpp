@@ -72,7 +72,7 @@ void bind_probes(const CliConfig & c,RuntimeConfig & config,HtpInflationTracker 
             {"features",!r.export_features?"off":!r.current_round_features?"legacy":r.export_attention_probe?"current_attention":"current"}});
     };
 }
-void observe_resources(const CliConfig & c,HeteroLoopRuntime & runtime,ForegroundFrameProbe & foreground,ThermalMonitor * thermal,
+ResourceSample observe_resources(const CliConfig & c,HeteroLoopRuntime & runtime,ForegroundFrameProbe & foreground,ThermalMonitor * thermal,
     ProcMemReader & proc,HtpInflationTracker & inflation,TelemetryEmitter & out) {
     const auto now=MonotonicMs();foreground.Poll(now);const auto m=c.target==CliTarget::Cuda?ReadSystemMemory():proc.Read();const auto t=thermal?thermal->Read():ThermalSample{};
     const auto sample=foreground.Sample(now,m,t,inflation);runtime.ObserveResources(sample);
@@ -91,6 +91,7 @@ void observe_resources(const CliConfig & c,HeteroLoopRuntime & runtime,Foregroun
         {"jank_ratio",sample.tail_known&&sample.frame_count?Json(sample.jank_ratio):Json()},
         {"scroll_p95_ms",std::isfinite(sample.scroll_p95_ms)?Json(sample.scroll_p95_ms):Json()},
         {"webgl_p95_ms",std::isfinite(sample.webgl_p95_ms)?Json(sample.webgl_p95_ms):Json()},{"qos",int(runtime.qos())}});
+    return sample;
 }
 void run_runtime(const CliConfig & c,const Profile & profile,const std::vector<llama_token> & tokens,PolicyConfig policy,double window,TelemetryEmitter & out) {
     auto thermal=thermal_monitor(c);
@@ -108,7 +109,8 @@ void run_runtime(const CliConfig & c,const Profile & profile,const std::vector<l
         if(runtime.SubmitAgentEvent(e)!=EventDisposition::Accepted)throw std::runtime_error("agent event rejected");
         out.Emit("agent_event",e.monotonic_us/1000.0,{{"stage",int(stage)},{"kind",int(kind)},{"call_id",e.call_id}});
     };
-    auto observe=[&]{observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);};
+    FrameCoverage coverage;
+    auto observe=[&]{coverage.Observe(observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out));};
     event(AgentStage::TOOL_CALL,AgentEventKind::StartRequest);
     const auto start=MonotonicMs();int32_t next_token=0;
     for(size_t i=0;i<tokens.size();++i){
@@ -142,6 +144,7 @@ void run_runtime(const CliConfig & c,const Profile & profile,const std::vector<l
         first_output_ms=MonotonicMs()-returned;
     }
     observe();
+    out.Emit("resource_coverage",MonotonicMs(),coverage.Summary());
     out.Emit("device_summary",MonotonicMs(),{{"mode",DeviceModeName(c.mode)},{"simulation",false},{"acceptance_signed",false},{"fixed_history",true},{"tokens",int(tokens.size())},{"tool_window_ms",window},{"strict_pass",barrier.action==BarrierAction::Pass},{"tool_return_to_read_ms",read_ms},{"tool_return_to_first_output_ms",first_output_ms<0?Json():Json(first_output_ms)},{"wall_ms",MonotonicMs()-start},{"reserved_bytes",double(memory->reserved())},{"ledger_peak_bytes",double(memory->peak())}});
     if(barrier.action!=BarrierAction::Pass)throw std::runtime_error("native Strict failed");
     runtime.FinishMeasurements();

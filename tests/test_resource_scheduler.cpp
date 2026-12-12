@@ -102,6 +102,21 @@ void publisher(){
     CHECK(pub.Packet(940,true).empty()&&receiver.Receive(pub.Packet(940,false),940));
     CHECK(!receiver.Sample(940,m,t,h).foreground_active);
 }
+void coverage(){
+    FrameCoverage stats;ResourceSample s;
+    stats.Observe(s);CHECK(stats.Summary().at("paired_tail_fraction").is_null());
+    s.now_ms=100;s.foreground_active=true;s.foreground_timestamp_ms=90;s.probe_known=false;
+    stats.Observe(s);stats.Observe(s);
+    CHECK(stats.Summary().at("evidence").string()=="no_matched_feedback");
+    s.probe_known=true;stats.Observe(s);
+    CHECK(stats.Summary().at("evidence").string()=="paired_p95_only");
+    s.foreground_timestamp_ms=100;s.tail_known=true;s.frame_count=100;
+    stats.Observe(s);stats.Observe(s);
+    auto summary=stats.Summary();
+    CHECK(summary.at("active_windows").number()==2&&summary.at("paired_windows").number()==2);
+    CHECK(summary.at("paired_tail_windows").number()==1&&summary.at("paired_tail_fraction").number()==0.5);
+    CHECK(!summary.at("slo_acceptance_signed").boolean());
+}
 const Json::Object hashes={{"ouro-q4.gguf",std::string(64,'a')},{"heteroloop_android_cli",std::string(64,'b')},
     {"lib/libggml-htp-v81.so",std::string(64,'c')}};
 const Json manifest=Json::Object{{"status","pass"},{"package_sha256",hashes}};
@@ -211,7 +226,7 @@ int main(int argc,char ** argv){
     try{
         if(argc!=2)throw std::invalid_argument("test name");
         const std::map<std::string,void(*)()> tests={{"candidates",candidates},{"memory",memory},{"tail",tail},
-            {"publisher",publisher},{"inflation",inflation},{"feedback",feedback},{"runtime",runtime},{"revocation",revocation}};
+            {"publisher",publisher},{"inflation",inflation},{"feedback",feedback},{"runtime",runtime},{"revocation",revocation},{"coverage",coverage}};
         tests.at(argv[1])();return 0;
     }catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}
 }
