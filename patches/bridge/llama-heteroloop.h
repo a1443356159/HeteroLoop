@@ -52,6 +52,9 @@ struct llama_hl_slice {
 };
 struct llama_hl_result {
     double graph_compute_ms=0,readback_ms=0;
+    // CPU wall spans. confidence_ms is nested in features_ms.
+    double setup_ms=0,input_ms=0,output_ms=0,features_ms=0,confidence_ms=0,kv_ms=0;
+    bool graph_cache_hit=false;
     std::vector<float> hidden,logits;
     std::vector<float> preview_q,preview_k;
     std::vector<llama_hl_slice> slices;

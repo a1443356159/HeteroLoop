@@ -381,7 +381,7 @@ void check_recovery_contract(HeteroLoopRuntime & rt,int32_t token,const std::str
 }
 void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter & out) {
 #ifdef HETEROLOOP_CUDA_CLI
-    if(c.accuracy_kind=="joint_projection"){
+    if(c.accuracy_kind=="joint_projection"||c.accuracy_kind=="decode_profile"){
         std::vector<WideExample> examples;
         for(const auto & row:LoadAccuracyDataset(c.dataset_file,c.max_examples)){
             auto prefix=tokenize_text(c,row.prompt);
@@ -393,7 +393,9 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
             inputs.insert(inputs.end(),targets.begin(),targets.end()-1);
             examples.push_back({row.id,std::move(prefix),std::move(inputs),std::move(targets)});
         }
-        RunCudaWideSuite(c,examples,out,false);return;
+        if(c.accuracy_kind=="decode_profile")RunCudaDecodeProfile(c,profile,examples,out);
+        else RunCudaWideSuite(c,examples,out,false);
+        return;
     }
 #endif
     if(c.accuracy_kind=="kv_invalidation"){
@@ -456,18 +458,31 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
                 if(runtime.SubmitAgentEvent(event)!=EventDisposition::Accepted)throw std::runtime_error("accuracy stage rejected");
             }
             double decode_ms=0;
+#ifdef HETEROLOOP_CUDA_CLI
+            // Optional audit of the historical per-example timing protocol.
+            const bool audit=dedicated&&c.consumer&&c.consumer->selected_history()&&!c.consumer->budget.rounds;
+            std::vector<DecodeSample> samples;
+            if(audit)samples.reserve(scored);
+#endif
             auto advance=[&](int32_t token){
                 const auto started=MonotonicMs();
                 // Use the Agent benchmark's CUDA clock for the matching quality
                 // comparison. Mobile foreground evidence is unavailable here.
                 if(dedicated)runtime.Tick(started,true);
                 else observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);
+#ifdef HETEROLOOP_CUDA_CLI
+                const auto clock_ms=audit?MonotonicMs()-started:0;
+#endif
                 auto step=runtime.AdvanceStep(token,{});
                 if(step.status==StepStatus::Blocked&&!runtime.selected_history()){ReadContract read;read.end=runtime.snapshot().length;read.round=4;read.prefix_epoch=runtime.snapshot().prefix_epoch;
                     if(runtime.EnsureRead(read,policy.strict_escalation_ms).action!=BarrierAction::Pass)throw std::runtime_error("accuracy Strict catch-up failed");
                     step=runtime.AdvanceStep(token,{});
                 }
-                decode_ms+=MonotonicMs()-started;
+                const auto duration=MonotonicMs()-started;
+                decode_ms+=duration;
+#ifdef HETEROLOOP_CUDA_CLI
+                if(audit)samples.emplace_back(step,duration,clock_ms);
+#endif
                 if(step.status!=StepStatus::Produced||step.result.logits.empty())throw std::runtime_error("accuracy model step failed");
                 return step;
             };
@@ -554,6 +569,9 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
                 }
                 if(pos+1<scored)last=advance(completion[pos]);
             }
+#ifdef HETEROLOOP_CUDA_CLI
+            for(unsigned p=0;p<samples.size();++p)samples[p].Emit(out,baseline?"cold_full":"cold_reuse",row.id,0,p);
+#endif
             if(dedicated)out.Emit("matched_decode",MonotonicMs(),{{"id",row.id},{"reference",baseline},
                 {"tokens",int(scored)},{"decode_ms",decode_ms},{"includes_cold_graphs",true}});
             runtime.FinishMeasurements();

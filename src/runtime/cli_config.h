@@ -28,7 +28,7 @@ struct CliConfig {
     bool agent_handoff=false;
     unsigned agent_trials=0;
     unsigned prefill_batch=1;
-    std::string throughput_path;
+    std::string throughput_path,decode_control;
     DeviceMode mode=DeviceMode::Unit;
     Json::Object file_values,overrides;
     PolicyConfig Effective(unsigned arm) const;

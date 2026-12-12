@@ -2,7 +2,7 @@ diff --git a/include/llama-heteroloop.h b/include/llama-heteroloop.h
 new file mode 100644
 --- /dev/null
 +++ b/include/llama-heteroloop.h
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,100 @@
 +#pragma once
 +// Internal C++ extension for the inspected llama.cpp fork; no HTP/OpenCL kernel changes.
 +#include "llama.h"
@@ -57,6 +57,9 @@ new file mode 100644
 +};
 +struct llama_hl_result {
 +    double graph_compute_ms=0,readback_ms=0;
++    // CPU wall spans. confidence_ms is nested in features_ms.
++    double setup_ms=0,input_ms=0,output_ms=0,features_ms=0,confidence_ms=0,kv_ms=0;
++    bool graph_cache_hit=false;
 +    std::vector<float> hidden,logits;
 +    std::vector<float> preview_q,preview_k;
 +    std::vector<llama_hl_slice> slices;
@@ -104,7 +107,7 @@ diff --git a/src/llama-heteroloop.cpp b/src/llama-heteroloop.cpp
 new file mode 100644
 --- /dev/null
 +++ b/src/llama-heteroloop.cpp
-@@ -0,0 +1,612 @@
+@@ -0,0 +1,631 @@
 +#include "llama-heteroloop.h"
 +#include "llama-model.h"
 +#include "ggml-alloc.h"
@@ -432,6 +435,9 @@ new file mode 100644
 +        const int padded=(extent+31)/32*32;
 +        for(unsigned q=r.r_begin;q<plane_end;++q)for(int l=0;l<L;++l)
 +            if(!plane_ok(planes[q*L+l],unsigned(padded)))return GGML_STATUS_FAILED;
++        using Clock=std::chrono::steady_clock;
++        const auto ms=[](auto a,auto b){return std::chrono::duration<double,std::milli>(b-a).count();};
++        const auto setup_started=Clock::now();
 +        const std::string key=cache_key(model,planes,r);
 +        CachedGraph * g=nullptr;
 +        std::unique_ptr<CachedGraph> transient;
@@ -441,6 +447,7 @@ new file mode 100644
 +            auto it=bcache.find(key);
 +            if(it!=bcache.end())g=it->second.get();
 +        }
++        out.graph_cache_hit=g!=nullptr;
 +        if(!g) {
 +            auto built=std::make_unique<CachedGraph>(r.native_prefill,(r.partial_prefill&&n>16)||history>16);
 +            if(r.native_prefill||r.partial_prefill||history>3||(r.prefill&&r.batch>4)){
@@ -609,6 +616,8 @@ new file mode 100644
 +                (void)inserted;g=it->second.get();
 +            } else {transient=std::move(built);g=transient.get();}
 +        }
++        const auto inputs_started=Clock::now();
++        out.setup_ms=ms(setup_started,inputs_started);
 +        if(resume||paired)ggml_backend_tensor_set(g->t_hidden_in,r.hidden.data(),0,r.hidden.size()*sizeof(float));
 +        if(!resume)ggml_backend_tensor_set(g->t_tokens,r.tokens.data(),0,r.tokens.size()*sizeof(llama_token));
 +        std::vector<int32_t> positions(n);std::vector<int64_t> rows(n);
@@ -630,6 +639,7 @@ new file mode 100644
 +            ggml_backend_tensor_set(g->previous_mask,mask.data(),0,mask.size()*sizeof(ggml_fp16_t));
 +        }
 +        const auto graph_started=std::chrono::steady_clock::now();
++        out.input_ms=ms(inputs_started,graph_started);
 +        const auto status=ggml_backend_graph_compute(backend,g->graph);
 +        ggml_backend_synchronize(backend);
 +        out.graph_compute_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-graph_started).count();
@@ -642,8 +652,16 @@ new file mode 100644
 +            ggml_backend_tensor_get(g->t_preview_k,out.preview_k.data(),0,2*HD*sizeof(float));
 +        }
 +        if(g->t_logits){out.logits.resize(size_t(ggml_nelements(g->t_logits)));ggml_backend_tensor_get(g->t_logits,out.logits.data(),0,out.logits.size()*sizeof(float));}
++        const auto feature_started=Clock::now();
++        out.output_ms=ms(readback_started,feature_started);
 +        if(r.export_features) {
-+            if(g->t_feature_logits){std::vector<float> first(size_t(g->t_feature_logits->ne[0]));ggml_backend_tensor_get(g->t_feature_logits,first.data(),0,first.size()*sizeof(float));features(first,out);}
++            if(g->t_feature_logits){
++                std::vector<float> first(size_t(g->t_feature_logits->ne[0]));
++                ggml_backend_tensor_get(g->t_feature_logits,first.data(),0,first.size()*sizeof(float));
++                const auto start=Clock::now();
++                features(first,out);
++                out.confidence_ms=ms(start,Clock::now());
++            }
 +            if(g->t_gate){float probability=0;ggml_backend_tensor_get(g->t_gate,&probability,0,sizeof(probability));out.exit_gate_prob=probability;}
 +            if(g->t_probe_q)out.far_attention_mass=far_mass(g->t_probe_q,g->t_probe_k,r.begin,r.batch);
 +            if(g->t_hidden_before){
@@ -652,6 +670,8 @@ new file mode 100644
 +                out.hidden_delta=std::sqrt(squared/std::max(scale,1e-20));
 +            }
 +        }
++        const auto kv_started=Clock::now();
++        out.features_ms=ms(feature_started,kv_started);
 +        if(r.device_append){
 +            // All K/V writes were fenced above. The owner will publish their
 +            // versions only if this exact append transaction is still current.
@@ -713,7 +733,9 @@ new file mode 100644
 +            for(int l=0;l<L;++l)if(!llama_hl_slice_io(planes[q*L+l],p,false,s.data.data()+l*D*2,s.data.data()+l*D*2+D))return GGML_STATUS_FAILED;
 +            out.slices.push_back(std::move(s));
 +        }
-+        out.readback_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-readback_started).count();
++        const auto finished=Clock::now();
++        out.kv_ms=ms(kv_started,finished);
++        out.readback_ms=ms(readback_started,finished);
 +        return GGML_STATUS_SUCCESS;
 +    }catch(const std::exception &){return GGML_STATUS_FAILED;}
 +}

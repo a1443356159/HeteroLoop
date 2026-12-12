@@ -28,9 +28,11 @@ StagedResult InferenceSession::RunPrepared(GraphRequest r,const R2Launch & launc
 StepOutput InferenceSession::Finish(const StepKey & key,int32_t input,StagedResult x,bool retry_conflict) {
     CancelPending cancel{store_,x.request};
     if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
+    const auto sampling=Timer::now();
     if(x.status!=BackendStatus::OK||!Finite(x.logits))return {StepStatus::Error,0,0,std::move(x)};
     const auto sampled=int32_t(std::max_element(x.logits.begin(),x.logits.end())-x.logits.begin());
     const auto publication=Timer::now();
+    x.decode.sampling=std::chrono::duration<double,std::milli>(publication-sampling).count();
     const auto status=owner_.Commit(x).get();
     x.publish_ms=Since(publication);
     if(status!=CommitStatus::Committed){
@@ -136,12 +138,14 @@ StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t inp
     auto x=RunPrepared(std::move(*view.request),launch);CancelPending cancel{store_,x.request};prepare_ms+=x.prepare_ms;x.prepare_ms=prepare_ms;
     for(;;){
         if(cancelled_||x.status==BackendStatus::CANCELLED)return {StepStatus::Cancelled,0,0,{}};
+        const auto deciding=Timer::now();
         if(x.status!=BackendStatus::OK||!Finite(x.logits)||!Finite(x.hidden))return {StepStatus::Error,0,0,{}};
         uint64_t bytes=(x.hidden.size()+x.logits.size()+x.request.hidden.size())*sizeof(float);
         for(const auto & s:x.slices)bytes+=s.data.size()*sizeof(uint16_t);
         if(bytes>envelope/2)return {StepStatus::Error,0,0,{}};
         const auto decision=allow_early_exit?EvaluateTokenExit(exit_policy,x.features,key.position,x.request.r_end):TokenExitDecision{true,"protected_stage"};
         if(trace)trace(x,decision);
+        x.decode.decision+=Since(deciding);
         if(decision.exit){x.host_reservation=std::move(charge);return Finish(key,input,std::move(x),true);}
         if(admitted&&!admitted())return {StepStatus::Blocked,0,0,{}};
         auto next=request(x.request.r_end,x.request.r_end+1);next.token_continuation=true;next.skip_tok_embd=true;next.hidden=x.hidden;
@@ -161,6 +165,7 @@ StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t inp
         auto y=RunPrepared(std::move(*continuation.request));
         auto slices=std::move(x.slices);for(auto & s:y.slices)slices.push_back(std::move(s));y.slices=std::move(slices);
         y.elapsed_ms+=x.elapsed_ms;y.graph_compute_ms+=x.graph_compute_ms;y.backend_wall_ms+=x.backend_wall_ms;
+        y.decode.Add(x.decode);
         y.import_ms+=x.import_ms;y.readback_ms+=x.readback_ms;y.workspace_ms+=x.workspace_ms;
         prepare_ms+=y.prepare_ms;y.prepare_ms=prepare_ms;
         y.admission_wait_ms+=x.admission_wait_ms;y.admission_probe_ms+=x.admission_probe_ms;y.queue_wait_ms+=x.queue_wait_ms;

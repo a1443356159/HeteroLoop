@@ -29,11 +29,44 @@ def gpu_state():
     if uuid!=GPU or '4090' not in name:raise RuntimeError('Unexpected CUDA target')
     return dict(uuid=uuid,name=name,driver=driver,temperature_c=float(temp),used_mib=int(used),total_mib=int(total),utilization=int(util),timestamp=time.time())
 
+def verify_decode_profile(rows):
+    def get(k):return [x for x in rows if x['event']==k]
+    cfg,=get('decode_profile')
+    arm=cfg['arm']
+    ids=[x['id']for x in get('decode_history')]
+    samples=get('decode_sample')
+    if (len(ids)!=cfg['examples'] or not ids or len(set(ids))!=len(ids) or
+            any(x['inputs'][1:]!=x['targets'][:-1] or len(x['targets'])!=64 for x in get('decode_history'))):
+        raise RuntimeError('Invalid fixed histories')
+    if [(x['trial'],x['id'],x['index'])for x in samples]!=[(t,j,i)for t in range(4)for j in ids for i in range(64)]:
+        raise RuntimeError('Missing single-token decode samples')
+    if any(x['arm']!=arm or x['wall_ms']<=0 or x['depth'] not in (2,3,4) or
+           x['confidence_ms']>x['features_ms'] or x['backend_ms']>x['wall_ms'] or
+           (arm!='native' and (x['graph_ms']<=0 or x['graph_ms']>x['backend_ms'] or
+                x['graphs']!=(x['depth']-1 if arm in ('reuse','quiet','guard2') else 1)))
+           for x in samples):
+        raise RuntimeError('Invalid clock or graph count')
+    if (arm in ('guard2','fixed2') and any(x['depth']!=2 for x in samples)) or (
+            arm in ('full','staged4','native') and any(x['depth']!=4 for x in samples)):
+        raise RuntimeError('Incorrect forced depth')
+    expected=[(s['trial'],s['id'])for s in get('decode_span')]
+    if expected!=[(t,j) for t in range(4) for j in ids]:
+        raise RuntimeError('Missing outer timing spans')
+    for i,x in enumerate(get('decode_span')):
+        chunk=samples[64*i:64*(i+1)]
+        if x['wall_ms']<sum(y['wall_ms']for y in chunk)-.001:
+            raise RuntimeError('Outer clock shorter than step sum')
+    if get('recovery_complete') or get('selected_pair') or get('consumer_guard'):
+        raise RuntimeError('Unexpected repairs in decode profile')
+
+
 def verify_events(rows,mode):
     if not any(r['event']=='device_run' and r['reference_domain']=='cuda' and not r['heterogeneous_hardware'] and r['simulation'] is False for r in rows):raise RuntimeError('Missing real CUDA identity')
     admission=[r for r in rows if r['event']=='cuda_admission']
     if not admission or not all(r['allowed'] for r in admission):raise RuntimeError('CUDA graph admission failed/missing')
-    if mode in ('throughput','accuracy') and any(r['event']=='wide_depth' for r in rows):
+    if mode=='accuracy' and any(r['event']=='decode_profile' for r in rows):
+        verify_decode_profile(rows)
+    elif mode in ('throughput','accuracy') and any(r['event']=='wide_depth' for r in rows):
         wide_summary(rows,mode=='throughput')
     elif mode=='e1_equiv':
         equivalent=[r for r in rows if r['event']=='e1_equivalence']
@@ -666,7 +699,7 @@ def main():
     global GPU
     import fcntl
     parser=argparse.ArgumentParser();parser.add_argument('--label',required=True);parser.add_argument('--build-label',required=True)
-    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead','packing','agent-pack','partial','wide','wide-quality','wide-agent','wide-r4','selective','selective-quality','selective-dedicated'],default='accuracy')
+    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead','packing','agent-pack','partial','wide','wide-quality','wide-agent','wide-r4','selective','selective-quality','selective-dedicated','decode-cold','decode-profile','decode-controls'],default='accuracy')
     parser.add_argument('--gpu-uuid',default=GPU)
     args=parser.parse_args()
     if not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',args.gpu_uuid):raise ValueError('Explicit GPU UUID required')
@@ -745,6 +778,14 @@ def main():
         else:
             cases=[(f'quality-{arm}','accuracy',prediction(arm)+['--dataset-file','prompts/wide_validation.jsonl',
                     '--accuracy-kind','selected_dedicated' if args.suite=='selective-dedicated' else 'selected_history']) for arm in arms]
+    if args.suite in ('decode-profile','decode-controls','decode-cold'):
+        opts=['--experiment','custom','--config','configs/token_adaptive.json',
+              '--token-exit-config','experiments/token_exit/experimental_logits.json',
+              '--consumer-config','experiments/consumer/selected_reuse.json','--max-span-len','32',
+              '--dataset-file','prompts/wide_validation.jsonl']
+        arms=('reuse','full','fixed2','guard2') if args.suite=='decode-profile' else ('staged4','quiet','native')
+        cases=([('quality-reuse','accuracy',opts+['--accuracy-kind','selected_dedicated'])] if args.suite=='decode-cold' else
+               [(arm,'accuracy',opts+['--accuracy-kind','decode_profile','--decode-control',arm]) for arm in arms])
     if args.suite=='wide-r4':
         cases=[(f'{prompt}-r4','agent',['--ablation','B0','--config','configs/demo_b0.json',
                 '--agent-handoff','1','--agent-trials','3','--max-new-tokens','128','--prefill-batch','128',
@@ -883,6 +924,13 @@ def main():
                 if process.returncode:raise RuntimeError('CUDA CLI failed: '+name)
                 rows=[json.loads(line) for line in (run/'events.jsonl').read_text().splitlines() if line.strip()]
                 verify_events(rows,mode)
+                if args.suite.startswith('decode-'):
+                    if args.suite=='decode-cold':
+                        record['selective']=selective_summary(rows,name,True)
+                    else:
+                        cfg,=[x for x in rows if x['event']=='decode_profile']
+                        if cfg['arm']!=name or cfg['examples']!=12:raise RuntimeError('Profile arm or dataset mismatch')
+                    record['events_sha256']=digest(run/'events.jsonl')
                 if args.suite in ('selective','selective-quality','selective-dedicated'):
                     record['selective']=selective_summary(rows,name,args.suite=='selective-dedicated')
                     record['events_sha256']=digest(run/'events.jsonl')

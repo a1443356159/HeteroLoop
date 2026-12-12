@@ -75,6 +75,12 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         if(status!=GGML_STATUS_SUCCESS){x.status=BackendStatus::SYNC_FAIL;return x;}
         x.graph_compute_ms=y.graph_compute_ms;
         x.readback_ms=y.readback_ms;
+        x.decode.setup=y.setup_ms;x.decode.inputs=y.input_ms;x.decode.outputs=y.output_ms;
+        x.decode.features=y.features_ms;x.decode.confidence=y.confidence_ms;x.decode.kv=y.kv_ms;
+        x.decode.graphs=1;x.decode.misses=!y.graph_cache_hit;
+        // Frozen rows are populated only for misses on the CUDA primary.
+        if(r.snapshot_rows)for(const auto & v:*r.snapshot_rows)if(v)x.decode.import_bytes+=v->data.size()*sizeof(uint16_t);
+        for(const auto & s:y.slices)x.decode.kv_bytes+=unsigned(s.data.size()*sizeof(uint16_t));
         if(r.prefill&&storage){x.packed_prefill=std::move(storage);x.packed_words=q.transfer_words;}
         const auto reconciling=std::chrono::steady_clock::now();
         if(binding->reconcile_workspace&&!binding->reconcile_workspace()){x.status=BackendStatus::UNAVAILABLE;return x;}

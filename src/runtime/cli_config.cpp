@@ -118,6 +118,7 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
             else c.reuse_tool_results=v=="1";
         }
         else if(a=="--accuracy-kind"&&target!=CliTarget::Replay)c.accuracy_kind=v;
+        else if(a=="--decode-control"&&target==CliTarget::Cuda)c.decode_control=v;
         else if(a=="--e1-recovery-lane"&&target!=CliTarget::Replay)c.e1_recovery_lane=v;
         else if(a=="--max-examples"&&target!=CliTarget::Replay){const auto n=number(v,1,1000000);if(n!=std::floor(n))throw std::invalid_argument("integer example count required");c.max_examples=unsigned(n);}
         else if((a=="--cuda-device"||a=="--cuda-vram-floor-mib")&&target==CliTarget::Cuda){const auto n=number(v,a=="--cuda-device"?0:512,a=="--cuda-device"?1024:1048576);if(n!=std::floor(n))throw std::invalid_argument("integer CUDA option required");if(a=="--cuda-device")c.cuda_device=unsigned(n);else c.cuda_vram_floor_mib=unsigned(n);}
@@ -158,7 +159,15 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
     }
     if(c.experiment!="ablation"&&c.experiment!="custom")throw std::invalid_argument("experiment must be ablation or custom");
     if(c.e1_recovery_lane!="primary"&&c.e1_recovery_lane!="secondary")throw std::invalid_argument("E1 recovery lane must be primary or secondary");
-    const bool matched_history=c.accuracy_kind=="selected_history"||c.accuracy_kind=="selected_dedicated";
+    const bool profile_decode=c.accuracy_kind=="decode_profile";
+    if(profile_decode){
+        const auto & arm=c.decode_control;
+        if(target!=CliTarget::Cuda||c.capacity!=512||!c.consumer||!c.consumer->selected_history()||
+           c.consumer->budget.rounds||!c.foreground_socket.empty()||
+           (arm!="full"&&arm!="reuse"&&arm!="guard2"&&arm!="fixed2"&&arm!="quiet"&&arm!="native"&&arm!="staged4"))
+            throw std::invalid_argument("decode_profile requires CUDA 512, a zero-budget selected consumer and a valid control");
+    }else if(!c.decode_control.empty())throw std::invalid_argument("decode-control requires decode_profile");
+    const bool matched_history=profile_decode||c.accuracy_kind=="selected_history"||c.accuracy_kind=="selected_dedicated";
     if(c.accuracy_kind!="completion"&&c.accuracy_kind!="repaired_prefix"&&c.accuracy_kind!="kv_invalidation"&&
        c.accuracy_kind!="progressive_prefix"&&c.accuracy_kind!="recovery_contract"&&c.accuracy_kind!="joint_projection"&&
        !matched_history)
@@ -267,6 +276,7 @@ std::string CliHelp(CliTarget t) {
     o<<" [--experiment ablation|custom] [--profile FILE] [--config FILE] [--ablation B0..B5] [--output JSONL] [--tool-window-ms N] [--warmup-tokens 2] [--measure-tokens 8] [--baseline-order reference_first|runtime_first]\nPrecedence: defaults < B arm < JSON files < CLI; B-arm feature flags and deployment safety bounds cannot be overridden. B0 requires R4; matrix fixes B1..B5 at R2. Custom mode has no B label.\n";
     if(t!=CliTarget::Replay)o<<"  accuracy: --dataset-file JSONL [--max-examples 128] [--accuracy-kind completion|repaired_prefix|progressive_prefix|recovery_contract]\n  token adaptive execution: --experiment custom --token-exit-config FILE (optional guarded chunks)\n  generate: --tool-result-file FILE [--tool-call-tokens N]\n  e1_equiv: --e1-recovery-lane primary|secondary\n";
     if(t!=CliTarget::Replay)o<<"  --mode agent --prompt-file TURNS.json [--prefix-reuse 1|0] [--agent-handoff 1|0] [--tool-cache 1|0] [--max-new-tokens N per action] [--prefill-batch N]\n";
+    if(t==CliTarget::Cuda)o<<"  --accuracy-kind decode_profile --decode-control full|reuse|guard2|fixed2|quiet|native|staged4\n";
     if(t==CliTarget::Cuda)o<<"  --agent-trials N  dedicated GPU benchmark with one warmup and 1..20 measured conversations\n";
     if(t!=CliTarget::Replay)o<<"  --experiment custom --consumer-config FILE (agent, generate, unit, e52_toolwait, accuracy completion/repaired_prefix)\n";
     if(t==CliTarget::Cuda)o<<"  --mode throughput --throughput-path native|runtime|staged|joint|serial|continuous|loop-suite|recovery|wide --capacity 512 --prefill-batch N\n"

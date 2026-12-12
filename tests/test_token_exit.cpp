@@ -764,6 +764,12 @@ void selected_history(){
     Throws([&]{ParseCli(args,CliTarget::Android);});
     args.back()="selected_history";
     CHECK(ParseCli(args,CliTarget::Cuda).consumer->selected_history());
+    args.back()="decode_profile";
+    args.insert(args.end(),{"--capacity","512","--decode-control","reuse"});
+    Throws([&]{ParseCli(args,CliTarget::Cuda);}); // No optional work in the profiling control.
+    args[12]=std::string(HL_SOURCE_DIR)+"/experiments/consumer/selected_reuse.json";
+    CHECK(ParseCli(args,CliTarget::Cuda).decode_control=="reuse");
+    args.back()="invalid";Throws([&]{ParseCli(args,CliTarget::Cuda);});
     CHECK(KvConsumerPolicy::Parse(cfg.ToJson()).lookahead->stride==6);
     for(int i=0;i<4;++i){
         auto bad=cfg;

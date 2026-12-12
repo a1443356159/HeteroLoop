@@ -573,9 +573,13 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input,const 
             coordinator_.debt.Register(s.length,native_depth,decision.target_kv_depth,s.prefix_epoch,
                 token_exit||native_depth!=actual_depth?ReadMode::STRICT_RECOVERY:mode,now_,now_+1000);
         }
-        if(!modules&&actual_depth<max_depth())htp_->Control([p=s.length,d=actual_depth](KvManager & kv){
-            for(unsigned q=d+1;q<=4;++q)if(!kv.Materialize(p,p+1,q))throw std::runtime_error("missing fallback source");
-        }).get();
+        if(!modules&&actual_depth<max_depth()){
+            const auto fallback=std::chrono::steady_clock::now();
+            htp_->Control([p=s.length,d=actual_depth](KvManager & kv){
+                for(unsigned q=d+1;q<=4;++q)if(!kv.Materialize(p,p+1,q))throw std::runtime_error("missing fallback source");
+            }).get();
+            out.result.decode.materialize=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-fallback).count();
+        }
         if(selected_history())work_.fallback_copies+=max_depth()-actual_depth;
         coordinator_.debt.SetDemand(config_.policy.timing_policy!="demand_aware"||!config_.flags.demand_admission||input.stage!=AgentStage::FINAL_RESPONSE||future_deep_);
     }

@@ -219,6 +219,113 @@ void Runtime(const CliConfig & c,const Profile & profile,const Tokens & input,Te
     }
 }
 }
+DecodeSample::DecodeSample(const StepOutput & s,double duration,double clock_ms)
+    :d(s.result.decode),prediction(s.next_token),depth(s.result.request.r_end),wall(duration),tick(clock_ms),
+     graph(s.result.graph_compute_ms),backend(s.result.backend_wall_ms),queue(s.result.queue_wait_ms),
+     workspace(s.result.workspace_ms),import(s.result.import_ms),prepare(s.result.prepare_ms),publish(s.result.publish_ms){}
+void DecodeSample::Emit(TelemetryEmitter & out,const std::string & arm,const std::string & id,unsigned trial,unsigned pos) const {
+    out.Emit("decode_sample",MonotonicMs(),{{"arm",arm},{"id",id},{"trial",int(trial)},{"index",int(pos)},
+        {"top1",int(prediction)},{"depth",int(depth)},{"graphs",int(d.graphs)},{"cache_misses",int(d.misses)},
+        {"wall_ms",wall},{"tick_ms",tick},{"prepare_ms",prepare},{"queue_ms",queue},{"backend_ms",backend},
+        {"workspace_ms",workspace},{"import_ms",import},{"setup_ms",d.setup},{"inputs_ms",d.inputs},
+        {"graph_ms",graph},{"outputs_ms",d.outputs},{"features_ms",d.features},{"confidence_ms",d.confidence},
+        {"kv_readback_ms",d.kv},{"decision_ms",d.decision},{"sampling_ms",d.sampling},
+        {"publish_ms",publish},{"fallback_ms",d.materialize},{"kv_bytes",double(d.kv_bytes)},
+        {"import_bytes",double(d.import_bytes)}});
+}
+
+// One engine per arm. The warmup covers the same lengths, tokens and graph
+// shapes as the measured passes. No teacher-forced score runs between steps.
+void RunCudaDecodeProfile(const CliConfig & c,const Profile & profile,const std::vector<WideExample> & examples,TelemetryEmitter & out){
+    const auto & arm=c.decode_control;
+    const bool dynamic=arm=="reuse"||arm=="quiet"||arm=="guard2";
+    const bool native=arm=="native";
+    auto policy=c.Effective(c.ablation);
+    auto exit=TokenExitPolicy::Load(c.token_exit_file);
+    if(exit.signals!="logits"||exit.min_depth!=2||exit.max_far_attention||exit.max_hidden_delta||
+       exit.chunk_router||exit.joint_scheduling||!c.consumer||c.consumer->budget.rounds)
+        throw std::invalid_argument("decode profile needs R2 logits guard and zero speculative work");
+    exit.predicted_tool_window_ms=0;
+    if(arm=="guard2"){exit.max_entropy=100;exit.min_margin=0;}
+    if(!dynamic){
+        policy.htp_full=arm!="fixed2";policy.fixed_output_depth=policy.htp_full?4:2;
+        policy.token_safety_guard=false;policy.hetero_repair=false;policy.adaptive_depth=false;
+        if(!policy.htp_full)policy.timing_policy="on_demand";
+    }
+    policy.Validate();
+    std::unique_ptr<Native> llama;
+    std::unique_ptr<HeteroLoopRuntime> rt;
+    if(native)llama=std::make_unique<Native>(c,1,out);
+    else{
+        const auto host=ReadSystemMemory();if(!host.mem_known)throw std::runtime_error("profile host memory");
+        auto memory=std::make_shared<PhysicalMemoryLedger>(host.mem_available,host.mem_available,uint64_t(policy.mem_floor_mib)*MiB);
+        CudaOptions opts;opts.model=c.model;opts.capacity=c.capacity;opts.device=c.cuda_device;
+        opts.native_storage=arm!="staged4";opts.vram_floor_bytes=uint64_t(c.cuda_vram_floor_mib)*MiB;
+        opts.policy=policy;opts.telemetry=&out; // Keep GPU and host memory admission in every arm.
+        auto pair=CudaDeviceFactory(opts,memory).CreatePair();
+        RuntimeConfig cfg;cfg.capacity=c.capacity;cfg.words_per_layer=4096;cfg.physical_memory=memory;
+        cfg.policy=policy;cfg.capture_device_snapshots=cfg.reuse_snapshot_rows=true;
+        cfg.telemetry=arm=="quiet"?nullptr:&out;
+        if(dynamic){cfg.token_exit=exit;cfg.consumer=c.consumer;}
+        rt=std::make_unique<HeteroLoopRuntime>(profile,std::move(pair.htp),std::move(pair.gpu),cfg);
+    }
+    out.Emit("decode_profile",MonotonicMs(),{{"arm",arm},{"examples",int(examples.size())},{"fixed_history",true},
+        {"trial_count",int(trials)},{"tokens",64},{"warmups",1},{"context",int(c.capacity)},
+        {"runtime_trace",!native&&arm!="quiet"},{"policy",policy.ToJson()},{"guard",dynamic?exit.ToJson():Json()}});
+    unsigned turn=0;
+    for(unsigned t=0;t<trials;++t)for(const auto & e:examples){
+        if(e.inputs.size()!=64||e.targets.size()!=64||e.prefix.empty()||e.prefix.size()>128)
+            throw std::invalid_argument("decode profile requires a 1..128 token prefix and 64 targets");
+        if(!t){
+            Json::Array prefix,inputs,targets;
+            for(auto v:e.prefix)prefix.emplace_back(int(v));
+            for(auto v:e.inputs)inputs.emplace_back(int(v));
+            for(auto v:e.targets)targets.emplace_back(int(v));
+            out.Emit("decode_history",MonotonicMs(),{{"id",e.id},{"prefix",std::move(prefix)},{"inputs",std::move(inputs)},{"targets",std::move(targets)}});
+        }
+        if(native){
+            llama->Clear();
+            for(unsigned i=0;i<e.prefix.size();++i)llama->Append(e.prefix[i],i,0,i+1==e.prefix.size());
+            ProfileTimes pp;llama->Run(pp);
+        }else{
+            rt->AlignPrompt("profile",e.prefix,false);++turn;
+            auto event=[&](AgentStage stage,AgentEventKind kind,unsigned revision){
+                AgentEvent a{"profile","",turn,revision,uint64_t(MonotonicMs()*1000),stage,kind};
+                if(rt->SubmitAgentEvent(a)!=EventDisposition::Accepted)throw std::runtime_error("decode profile stage");
+            };
+            event(AgentStage::PLANNING,AgentEventKind::StartRequest,1);
+            if(rt->Prefill(e.prefix).status!=StepStatus::Produced)throw std::runtime_error("decode profile prefill");
+            event(AgentStage::TOOL_CALL,AgentEventKind::StageChanged,2);
+        }
+        std::array<DecodeSample,64> samples{};
+        const auto begin=MonotonicMs();
+        for(unsigned i=0;i<samples.size();++i){
+            const auto before=MonotonicMs();
+            if(native){
+                ProfileTimes m;llama->Append(e.inputs[i],unsigned(e.prefix.size())+i,0,true);
+                auto & s=samples[i];s.prediction=llama->Run(m).at(0);s.depth=4;
+                s.wall=MonotonicMs()-before;s.backend=m.backend;s.workspace=m.workspace;
+            }else{
+                rt->Tick(before,true);
+                const auto tick=MonotonicMs()-before;
+                auto step=rt->AdvanceStep(e.inputs[i],{});
+                const auto elapsed=MonotonicMs()-before;
+                if(step.status!=StepStatus::Produced||step.result.logits.empty()||!step.result.decode.graphs)
+                    throw std::runtime_error("profile requires a real decode for each input");
+                samples[i]=DecodeSample(step,elapsed,tick);
+            }
+        }
+        const auto span=MonotonicMs()-begin;
+        if(rt&&(rt->snapshot().length!=e.prefix.size()+samples.size()))throw std::runtime_error("profile history length");
+        for(unsigned i=0;i<samples.size();++i)samples[i].Emit(out,arm,e.id,t,i);
+        out.Emit("decode_span",MonotonicMs(),{{"id",e.id},{"arm",arm},{"trial",int(t)},{"wall_ms",span}});
+    }
+    if(rt){
+        const auto w=rt->FinishMeasurements();
+        if(w.catchup||w.background_primary||w.background_secondary||w.replay||w.paused||w.optional_reserved)
+            throw std::runtime_error("unplanned history work during profiling");
+    }
+}
 void RunCudaThroughput(const CliConfig & c,const Profile & profile,const Tokens & input,TelemetryEmitter & out){
     if(input.size()<172)throw std::invalid_argument("throughput requires at least 172 fixed input tokens");
     if((c.throughput_path=="serial"||c.throughput_path=="continuous")&&c.prefill_batch!=128)
