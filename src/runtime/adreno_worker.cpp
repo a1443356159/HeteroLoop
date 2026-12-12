@@ -18,8 +18,8 @@ std::future<GpuCompletion> AdrenoWorker::Submit(GraphRequest r,HiddenLease lease
 std::future<GpuCompletion> AdrenoWorker::Submit(GraphRequest r,std::vector<HiddenLease> leases) {
     return SubmitBatch(std::move(r),std::move(leases),false);
 }
-std::future<GpuCompletion> AdrenoWorker::SubmitBorrowed(GraphRequest r,std::vector<HiddenLease> leases) {
-    return SubmitBatch(std::move(r),std::move(leases),true);
+std::future<GpuCompletion> AdrenoWorker::SubmitBorrowed(GraphRequest r,std::vector<HiddenLease> leases,std::shared_ptr<const std::atomic_bool> revoked) {
+    return SubmitBatch(std::move(r),std::move(leases),true,std::move(revoked));
 }
 void AdrenoWorker::FinishLeases(const Work & w){
     for(auto l:w.leases){
@@ -27,11 +27,11 @@ void AdrenoWorker::FinishLeases(const Work & w){
         pool_.CompleteFence(l);
     }
 }
-std::future<GpuCompletion> AdrenoWorker::SubmitBatch(GraphRequest r,std::vector<HiddenLease> leases,bool borrowed) {
+std::future<GpuCompletion> AdrenoWorker::SubmitBatch(GraphRequest r,std::vector<HiddenLease> leases,bool borrowed,std::shared_ptr<const std::atomic_bool> revoked) {
     if(leases.empty()&&r.recovery)throw std::invalid_argument("GPU resume requires checkpoint leases");
     auto p=std::make_shared<std::promise<GpuCompletion>>();auto f=p->get_future();
     std::lock_guard<std::mutex> lock(mutex_);
-    Work work{std::move(r),std::move(leases),p,borrowed};
+    Work work{std::move(r),std::move(leases),p,borrowed,std::move(revoked)};
     pool_.MarkInFlight(work.leases);
     if(stopping_||queue_.size()>=capacity_){
         GpuCompletion c;c.staged.status=BackendStatus::BACKPRESSURE;owner_.Cancel(work.request);
@@ -76,7 +76,11 @@ void AdrenoWorker::Run() {
                 if(w.request.device_generation!=owner_.generation())c.staged.status=BackendStatus::STALE_GENERATION;
                 else {
                     if(backend_generation!=w.request.device_generation){if(!backend_->Reset(w.request.device_generation))throw std::runtime_error("GPU reset failed");backend_generation=w.request.device_generation;}
-                    c.staged=backend_->ExecuteAdmitted(w.request,[this,&w]{std::lock_guard<std::mutex> lock(mutex_);return stopping_||qos_>=QoS::RED||cancelled_.count(w.request.id);});
+                    c.staged=backend_->ExecuteAdmitted(w.request,[this,&w]{
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        return stopping_||cancelled_.count(w.request.id)||(w.revoked&&w.revoked->load())||
+                            !PolicyGuard::AllowBatch(w.request.end-w.request.begin,qos_,idle_,w.request.allow_b8);
+                    });
                     c.executed=c.staged.status==BackendStatus::OK;
                 }
             }catch(...){c.staged.status=BackendStatus::SYNC_FAIL;}

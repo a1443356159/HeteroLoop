@@ -1,6 +1,7 @@
 #pragma once
 #include "runtime/backend.h"
 #include "runtime/kv_manager.h"
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -15,7 +16,8 @@ public:
     ~HtpOwner();
     HtpOwner(const HtpOwner &) = delete;
     HtpOwner & operator=(const HtpOwner &) = delete;
-    std::future<StagedResult> Submit(GraphRequest);
+    // Optional coordinator revocation is checked until the graph starts.
+    std::future<StagedResult> Submit(GraphRequest,std::shared_ptr<const std::atomic_bool> revoked={});
     // One reserved completion slot and one reset/cancel slot cannot be consumed by graph work.
     std::future<CommitStatus> Commit(StagedResult);
     bool Cancel(const GraphRequest & r) { return store_.Cancel(r); }

@@ -18,12 +18,12 @@ HtpOwner::~HtpOwner() {
     cv_.notify_all(); space_.notify_all(); thread_.join();
     process_owner_active.store(false,std::memory_order_release);
 }
-std::future<StagedResult> HtpOwner::Submit(GraphRequest r) {
+std::future<StagedResult> HtpOwner::Submit(GraphRequest r,std::shared_ptr<const std::atomic_bool> revoked) {
     const auto queued=std::chrono::steady_clock::now();
     auto p=std::make_shared<std::promise<StagedResult>>(); auto f=p->get_future();
     std::lock_guard<std::mutex> lock(mutex_);
     if(stopping_ || commands_.size()>=capacity_) { StagedResult x; x.request=r; x.status=BackendStatus::BACKPRESSURE; p->set_value(x); return f; }
-    commands_.push_back({[this,p,r=std::move(r),queued]() mutable {
+    commands_.push_back({[this,p,r=std::move(r),queued,revoked=std::move(revoked)]() mutable {
         const auto queue_wait=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-queued).count();
         StagedResult x; x.request=r;
         {
@@ -32,7 +32,10 @@ std::future<StagedResult> HtpOwner::Submit(GraphRequest r) {
         }
         if(r.device_generation!=generation()) { x.status=BackendStatus::STALE_GENERATION; p->set_value(x); return; }
         if(store_.IsCancelled(r)) { x.status=BackendStatus::CANCELLED; p->set_value(x); return; }
-        try { x=backend_->ExecuteAdmitted(r,[this,&r]{std::lock_guard<std::mutex> lock(mutex_);return stopping_||store_.IsCancelled(r);}); } catch(...) { x.status=BackendStatus::SYNC_FAIL; }
+        try { x=backend_->ExecuteAdmitted(r,[this,&r,&revoked]{
+            std::lock_guard<std::mutex> lock(mutex_);
+            return stopping_||(revoked&&revoked->load())||store_.IsCancelled(r);
+        }); } catch(...) { x.status=BackendStatus::SYNC_FAIL; }
         {
             std::lock_guard<std::mutex> guard(mutex_); ++submitted_;
             if(x.status==BackendStatus::SYNC_FAIL) { ++sync_fail_; open_=true; }

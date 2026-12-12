@@ -165,12 +165,53 @@ void runtime(){
     CHECK(rt.FinishMeasurements().background_primary==2&&rt.snapshot().exact_prefix[3]==1);
     CHECK(memory->reserved()==initial&&memory->peak()>=initial+576);
 }
+void revocation(){
+    // Hold the selected worker inside the device probe, then change QoS.
+    // After the hold clears the old optional graph must never start.
+    for(const bool secondary:{false,true})for(const bool red:{false,true}){
+        RuntimeConfig c;c.capacity=32;c.hidden_pool_bytes=8192;
+        c.policy.fixed_output_depth=2;c.policy.timing_policy="on_demand";
+        c.policy.affinity_mode=secondary?"gpu_only":"htp_only";
+        c.policy.yellow_max_batch_ms=1;c.policy.cooldown_red_ms=c.policy.cooldown_yellow_ms=0;
+        auto hp=std::make_shared<MockProbe>(),gp=std::make_shared<MockProbe>();
+        auto primary=std::make_unique<MockBackend>(profile(),false,hp,4,ReferenceDomain::CUDA,true);
+        auto background=std::make_unique<MockBackend>(profile(),true,gp,4,ReferenceDomain::CUDA,true);
+        std::promise<void> started,release;
+        auto ready=started.get_future(),resume=release.get_future();
+        std::atomic<bool> hold{false};
+        std::atomic<unsigned> clock{0};
+        auto gate=std::make_shared<DeviceAdmission>([&](double after){
+            if(hold.exchange(false)){
+                started.set_value();
+                if(resume.wait_for(std::chrono::seconds(3))!=std::future_status::ready)throw std::runtime_error("probe hold timeout");
+            }
+            DeviceSafetySample s;s.complete=true;s.status=0;s.timestamp_ms=after+0.5;
+            s.battery=32;s.skin=33;s.nsp=40;s.mem_available=8*1024*MiB;return s;
+        },[&]{return double(++clock);});
+        (secondary?background:primary)->ConfigureAdmission(gate,"test");
+        HeteroLoopRuntime rt(profile(),std::move(primary),std::move(background),c);
+        rt.SubmitAgentEvent({"r","",1,1,0,AgentStage::TOOL_CALL,AgentEventKind::StartRequest});
+        CHECK(rt.AdvanceStep(5,{}).status==StepStatus::Produced);
+        const auto initial=rt.reserved_bytes();hold=true;
+        CHECK(rt.QueueTargets({{0,4}},1));
+        CHECK(ready.wait_for(std::chrono::seconds(2))==std::future_status::ready);
+        ResourceSample busy;busy.now_ms=1;busy.foreground_active=true;
+        if(red)busy.scroll_p95_ms=50;
+        rt.ObserveResources(busy);release.set_value();
+        const auto work=rt.FinishMeasurements();
+        CHECK(work.background_primary==0&&work.background_secondary==0);
+        CHECK(hp->order.size()==1&&gp->order.empty()&&rt.reserved_bytes()==initial);
+        CHECK(rt.pending_debt()==2&&rt.checkpoint_count()==1);
+        ResourceSample idle;idle.now_ms=2;rt.ObserveResources(idle);rt.FinishMeasurements();
+        CHECK(rt.snapshot().exact_prefix[3]==1&&rt.pending_debt()==0&&rt.checkpoint_count()==0);
+    }
+}
 }
 int main(int argc,char ** argv){
     try{
         if(argc!=2)throw std::invalid_argument("test name");
         const std::map<std::string,void(*)()> tests={{"candidates",candidates},{"memory",memory},{"tail",tail},
-            {"publisher",publisher},{"inflation",inflation},{"feedback",feedback},{"runtime",runtime}};
+            {"publisher",publisher},{"inflation",inflation},{"feedback",feedback},{"runtime",runtime},{"revocation",revocation}};
         tests.at(argv[1])();return 0;
     }catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}
 }

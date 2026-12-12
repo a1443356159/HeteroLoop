@@ -349,6 +349,20 @@ void HeteroLoopRuntime::ObserveResources(const ResourceSample & sample) {
     last_idle_=tier==QoS::GREEN&&!sample.foreground_active&&sample.probe_known;
     rho_htp_=sample.rho_htp;
     gpu_->SetQoS(tier,last_idle_);
+    if(gate_){
+        const auto & g=*gate_;
+        const auto & p=config_.policy;
+        const bool secondary=g.plan.action==Affinity::GPU_BACKFILL;
+        const double cost=secondary?g.plan.predicted_ms:g.plan.predicted_ms*std::max(1.0,rho_htp_)/g.inflation;
+        const bool over=tier==QoS::YELLOW&&p.resource_admission&&!g.blocked_read&&
+            ((p.yellow_max_batch_ms&&cost>p.yellow_max_batch_ms)||
+             (p.yellow_max_kv_mib&&g.plan.kv_bytes>p.yellow_max_kv_mib*MiB));
+        const bool revoke=over||memory_->urgent()||tier==QoS::URGENT||(tier==QoS::RED&&(secondary||!g.blocked_read))||
+            (g.plan.batch==8&&!last_idle_);
+        if(revoke&&!g.revoked->exchange(true)&&config_.telemetry)
+            config_.telemetry->Emit("recovery_revoke",sample.now_ms,{{"lane",secondary?"secondary":"primary"},
+                {"qos",int(tier)},{"qos_reason",qos_reason()},{"over_yellow_limit",over}});
+    }
     // Workspace leases stay charged until the device fence is observed, including URGENT/cancel.
     if(tier==QoS::URGENT&&pending_)gpu_->Cancel(SecondaryId(pending_->job));
     if(sample.low_memory||memory_->urgent())TrimCheckpoints(true);
@@ -414,7 +428,7 @@ void HeteroLoopRuntime::PollCompletion(bool wait) {
                 coordinator_.debt.Advance(h.job,h.end,exact);
                 for(unsigned p=h.begin;p<h.end;++p){auto i=checkpoints_.find(p);if(i!=checkpoints_.end()){pool_->Release(i->second.lease);checkpoints_.erase(i);}}
             }else coordinator_.debt.Transition(h.job,cancelled_?DebtState::CANCELLED_REUSED:DebtState::READY_COALESCED);
-            memory_->Release(h.memory,true);htp_pending_.reset();
+            memory_->Release(h.memory,true);htp_pending_.reset();gate_.reset();
         }
     }
     if(!pending_)return;
@@ -440,7 +454,7 @@ void HeteroLoopRuntime::PollCompletion(bool wait) {
         }
         else coordinator_.debt.Transition(id,cancelled_?DebtState::CANCELLED_REUSED:DebtState::READY_COALESCED);
     }
-    memory_->Release(pending_->memory,true);pending_.reset();
+    memory_->Release(pending_->memory,true);pending_.reset();gate_.reset();
 }
 void HeteroLoopRuntime::Tick(double now,bool event) {
     CheckCoordinator();now_=now;PollCompletion();ReconcileDebt();if(cancelled_||pending_||htp_pending_||!device_admission_open_||coordinator_.qos.tier()==QoS::URGENT||!coordinator_.EpochDue(now,event))return;
@@ -530,13 +544,16 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
         sizeof(uint16_t)*(request.r_end-request.r_begin);
     // A changed resume boundary must be replanned with its actual cost.
     if(staged_bytes!=plan.staging_bytes)return;
+    const RecoveryGate gate{std::make_shared<std::atomic_bool>(false),plan,ctx.need==RecoveryNeed::BlockedRead,
+        std::max(1.0,ctx.rho_htp)};
     auto memory=memory_->Reserve("repair.batch."+std::to_string(job->id),staged_bytes);
     if(!memory)return;
     if(plan.action==Affinity::HTP_REPAIR){
         try{
             request=PrepareRequest(std::move(request));
             memory_->Fence(*memory);
-            htp_pending_=HtpPending{job->id,job->begin,end,htp_->Submit(std::move(request)),{},0,{},{},explicit_request,*memory};
+            htp_pending_=HtpPending{job->id,job->begin,end,htp_->Submit(std::move(request),gate.revoked),{},0,{},{},explicit_request,*memory};
+            gate_=gate;
         }catch(...){memory_->Release(*memory,true);throw;}
         if(job->id)coordinator_.debt.Transition(job->id,DebtState::DISPATCHED_HTP);
         dispatched();
@@ -550,7 +567,8 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
         for(unsigned p=job->begin;request.recovery&&p<end;++p)hidden.push_back(checkpoints_.at(p).lease);
         request=PrepareRequest(std::move(request));
         memory_->Fence(*memory);
-        pending_=Pending{job->id,end,*memory,gpu_->SubmitBorrowed(std::move(request),std::move(hidden)),explicit_request};
+        pending_=Pending{job->id,end,*memory,gpu_->SubmitBorrowed(std::move(request),std::move(hidden),gate.revoked),explicit_request};
+        gate_=gate;
     }catch(...){
         htp_->CancelJob(SecondaryId(job->id));
         memory_->Release(*memory,true);

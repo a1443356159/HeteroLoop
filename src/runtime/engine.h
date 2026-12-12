@@ -45,7 +45,10 @@ public:
     void ObserveResources(const ResourceSample &);
     // Collector admission gate: closing stops new foreground/repair work;
     // already submitted graphs are drained at their normal device boundary.
-    void SetDeviceAdmission(bool open){CheckCoordinator();device_admission_open_=open;}
+    void SetDeviceAdmission(bool open){
+        CheckCoordinator();device_admission_open_=open;
+        if(!open&&gate_)gate_->revoked->store(true);
+    }
     void Tick(double now_ms,bool event=false);
     void Cancel();
     bool ResetBackend();
@@ -100,6 +103,14 @@ private:
     std::optional<KvTarget> blocked_target_; // reader priority never replaces caller hints
     std::optional<Pending> pending_;
     std::optional<HtpPending> htp_pending_;
+    // Exactly one speculative batch can be in flight across both lanes.
+    struct RecoveryGate {
+        std::shared_ptr<std::atomic_bool> revoked;
+        Admission plan;
+        bool blocked_read;
+        double inflation;
+    };
+    std::optional<RecoveryGate> gate_;
     std::optional<Features> latest_features_;
     uint64_t features_epoch_=0;
     std::string session_id_="default";
