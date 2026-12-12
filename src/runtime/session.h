@@ -5,6 +5,9 @@
 #include <map>
 
 namespace heteroloop {
+// Shared by the reference llama_context control and the runtime. First index
+// wins ties. Reject any non-finite value, even when it would not win.
+std::optional<int32_t> GreedyTop1(const float *,size_t);
 struct StepKey {
     std::string session;uint64_t epoch=1;unsigned position=0;
     bool operator<(const StepKey & o) const {return std::tie(session,epoch,position)<std::tie(o.session,o.epoch,o.position);}

@@ -769,6 +769,9 @@ void selected_history(){
     Throws([&]{ParseCli(args,CliTarget::Cuda);}); // No optional work in the profiling control.
     args[12]=std::string(HL_SOURCE_DIR)+"/experiments/consumer/selected_reuse.json";
     CHECK(ParseCli(args,CliTarget::Cuda).decode_control=="reuse");
+    for(auto arm:{"generic","direct","resident"}){
+        args.back()=arm;CHECK(ParseCli(args,CliTarget::Cuda).decode_control==arm);
+    }
     args.back()="invalid";Throws([&]{ParseCli(args,CliTarget::Cuda);});
     CHECK(KvConsumerPolicy::Parse(cfg.ToJson()).lookahead->stride==6);
     for(int i=0;i<4;++i){

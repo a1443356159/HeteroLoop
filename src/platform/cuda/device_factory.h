@@ -11,6 +11,9 @@ struct CudaOptions {
     PolicyConfig policy;
     TelemetryEmitter * telemetry=nullptr;
     bool native_storage=true;
+    // Independent profiling controls. Both probe implementations check live
+    // device memory for every graph and enforce the same minimum.
+    bool direct_probe=true,native_tail=true,device_confidence=true;
     void Validate() const;
 };
 class CudaDeviceFactory {

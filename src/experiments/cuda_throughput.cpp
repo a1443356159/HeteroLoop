@@ -101,9 +101,9 @@ public:
         Tokens predictions;
         for(int i=0;i<batch_.n_tokens;++i)if(batch_.logits[i]){
             const float * values=llama_get_logits_ith(ctx_.get(),i);
-            if(!values||!std::all_of(values,values+vocab_,[](float x){return std::isfinite(x);}))
-                throw std::runtime_error("native logits unavailable");
-            predictions.push_back(int32_t(std::max_element(values,values+vocab_)-values));
+            const auto top=GreedyTop1(values,size_t(vocab_));
+            if(!top)throw std::runtime_error("native logits unavailable");
+            predictions.push_back(*top);
         }
         batch_.n_tokens=0;++m.batches;return predictions;
     }
@@ -244,7 +244,8 @@ void DecodeSample::Emit(TelemetryEmitter & out,const std::string & arm,const std
 // shapes as the measured passes. No teacher-forced score runs between steps.
 void RunCudaDecodeProfile(const CliConfig & c,const Profile & profile,const std::vector<WideExample> & examples,TelemetryEmitter & out){
     const auto & arm=c.decode_control;
-    const bool dynamic=arm=="reuse"||arm=="quiet"||arm=="guard2";
+    const bool dynamic=arm=="reuse"||arm=="quiet"||arm=="guard2"||
+        arm=="generic"||arm=="direct"||arm=="resident";
     const bool native=arm=="native";
     auto policy=c.Effective(c.ablation);
     auto exit=TokenExitPolicy::Load(c.token_exit_file);
@@ -267,6 +268,9 @@ void RunCudaDecodeProfile(const CliConfig & c,const Profile & profile,const std:
         auto memory=std::make_shared<PhysicalMemoryLedger>(host.mem_available,host.mem_available,uint64_t(policy.mem_floor_mib)*MiB);
         CudaOptions opts;opts.model=c.model;opts.capacity=c.capacity;opts.device=c.cuda_device;
         opts.native_storage=arm!="staged4";opts.vram_floor_bytes=uint64_t(c.cuda_vram_floor_mib)*MiB;
+        opts.direct_probe=arm!="generic";
+        opts.native_tail=arm!="generic"&&arm!="direct";
+        opts.device_confidence=opts.native_tail&&arm!="resident";
         opts.policy=policy;opts.telemetry=&out; // Keep GPU and host memory admission in every arm.
         auto pair=CudaDeviceFactory(opts,memory).CreatePair();
         RuntimeConfig cfg;cfg.capacity=c.capacity;cfg.words_per_layer=4096;cfg.physical_memory=memory;

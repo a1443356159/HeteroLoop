@@ -363,6 +363,86 @@ void native_kv(){
     owner.Control([](KvManager & k){CHECK(k.RetainPrompt({1},false)==0);}).get();
     CHECK(kv.Stats().host_payload_bytes==0);
 }
+void native_adaptive(){
+    const float ties[]={-1,2,2},bad[]={0,-std::numeric_limits<float>::infinity()};
+    CHECK(GreedyTop1(ties,3)==1);
+    CHECK(!GreedyTop1(bad,2)&&!GreedyTop1(nullptr,0));
+    auto ledger=std::make_shared<PhysicalMemoryLedger>();
+    KvManager kv(8,4,ledger,64,ReferenceDomain::CUDA,{},true,true);
+    PlaneResidency residency;
+    unsigned copies=0;
+    bool fail=false;
+    LlamaCppHooks hooks;hooks.reset=[](uint64_t){return true;};
+    hooks.native_storage=[]()->NativeKvExport{
+        return [](unsigned,unsigned)->NativeKvSpan{throw std::runtime_error("unexpected adaptive export");};
+    };
+    hooks.native_tail=[&]()->NativeKvTail{
+        return [&](unsigned p,unsigned d){CHECK(p<8&&(d==2||d==3));++copies;return !fail;};
+    };
+    hooks.resident=[&](const GraphRequest & r){return residency.ResidentRows(r);};
+    hooks.run=[&](const GraphRequest & r){
+        CHECK(r.device_append&&!r.SnapshotSize());
+        residency.Begin(r);
+        StagedResult x;x.request=r;x.staging_visible=x.device_published=true;
+        x.logits={1,2};x.hidden={float(r.r_end)};return x;
+    };
+    HtpOwner owner(std::make_unique<LlamaCppAdapter>(hooks,false,ReferenceDomain::CUDA),kv);
+    auto contract=[&](unsigned p,unsigned depth){
+        ReadContract c;c.end=p;c.round=depth;c.mode=ReadMode::SELECTED_HISTORY;
+        c.prefix_epoch=kv.AcquireSnapshot().prefix_epoch;return c;
+    };
+    auto start=[&](unsigned p){
+        GraphRequest r;r.begin=p;r.end=p+1;r.tokens={7};r.r_end=2;
+        r.export_features=r.current_round_features=true;r.device_generation=owner.generation();
+        auto v=kv.AcquireRead(r,contract(p,2),{},true);
+        CHECK(v.request&&v.request->device_append);
+        auto x=owner.Submit(*v.request).get();CHECK(x.status==BackendStatus::OK);return x;
+    };
+    auto extend=[&](const StagedResult & x){
+        auto r=x.request;r.r_begin=r.r_end;++r.r_end;++r.id;
+        r.token_continuation=r.skip_tok_embd=true;r.hidden=x.hidden;
+        auto v=kv.ContinueToken(r,x,contract(r.begin,r.r_end),{},owner.generation(),true);
+        CHECK(v.request&&v.request->device_append);return *v.request;
+    };
+    auto discarded=start(0);auto stale=extend(discarded);
+    auto replacement=start(0);
+    CHECK(owner.Submit(stale).get().status==BackendStatus::STALE_GENERATION);
+    CHECK(kv.Cancel(stale)&&kv.Cancel(replacement.request)&&!kv.AcquireSnapshot().length);
+    auto failed=start(0);fail=true;
+    CHECK(owner.Commit(failed).get()==CommitStatus::Invalid);
+    CHECK(!PublishedRowVersion(failed.request.kv_transaction)&&!kv.published_seq());
+    fail=false;
+    for(unsigned depth:{2u,3u,4u}){
+        const unsigned p=depth-2;
+        auto x=start(p);
+        for(unsigned d=2;d<depth;++d){
+            auto next=extend(x);
+            CHECK(kv.Receipt(x.request)->status==CommitStatus::Cancelled);
+            CHECK(kv.AcquireSnapshot().length==p);
+            x=owner.Submit(next).get();CHECK(x.status==BackendStatus::OK);
+        }
+        CHECK(owner.Commit(x).get()==CommitStatus::Committed);
+        const auto s=kv.AcquireSnapshot();
+        CHECK(s.length==p+1&&s.commit_seq==p+1);
+        for(unsigned q=1;q<=4;++q){
+            const auto & cell=s.slots[p][q-1];
+            CHECK(cell.valid&&cell.version==s.commit_seq&&cell.computed==(q<=depth));
+            CHECK(cell.materialized_from==std::min(q,depth));
+            CHECK(strict_slot(cell)==(q<=2));
+        }
+        auto read=contract(p+1,4);
+        CHECK(kv.CheckRead(read).action==BarrierAction::Pass);
+        read.mode=ReadMode::STRICT_RECOVERY;
+        CHECK(kv.CheckRead(read).action==BarrierAction::Blocked);
+    }
+    CHECK(copies==3&&kv.Stats().native_decode_tokens==3&&!kv.Stats().host_payload_bytes);
+    owner.Control([](KvManager & k){CHECK(k.RetainPrompt({7,7,9},true)==2);}).get();
+    auto x=start(2);auto next=extend(x);
+    auto pending=owner.Submit(next).get();
+    CHECK(pending.status==BackendStatus::OK&&kv.Cancel(pending.request));
+    CHECK(owner.Commit(pending).get()==CommitStatus::Cancelled);
+    CHECK(!kv.Stats().resident_misses&&!kv.Stats().pending&&kv.AcquireSnapshot().length==2);
+}
 void resident(){
     auto ledger=std::make_shared<PhysicalMemoryLedger>();
     KvManager kv(16,4,ledger,64,ReferenceDomain::CUDA,{},true);
@@ -576,6 +656,7 @@ int main(int argc,char ** argv){
         else if(t=="resident")resident();else if(t=="partial")partial();else if(t=="native_kv")native_kv();
         else if(t=="loop_pair")loop_pair();
         else if(t=="selected_rows")selected_rows();
+        else if(t=="native_adaptive")native_adaptive();
         else if(t=="handoff")handoff();
         else if(t=="cache")cache();else if(t=="schema")schema();else if(t=="failures")failures();else if(t=="prefix")prefix();
         else if(t=="mirror")mirror();else if(t=="rows")rows();else if(t=="options")options();else throw std::invalid_argument("unknown agent test");

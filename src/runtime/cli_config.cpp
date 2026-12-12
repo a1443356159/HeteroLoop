@@ -164,7 +164,8 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
         const auto & arm=c.decode_control;
         if(target!=CliTarget::Cuda||c.capacity!=512||!c.consumer||!c.consumer->selected_history()||
            c.consumer->budget.rounds||!c.foreground_socket.empty()||
-           (arm!="full"&&arm!="reuse"&&arm!="guard2"&&arm!="fixed2"&&arm!="quiet"&&arm!="native"&&arm!="staged4"))
+           (arm!="full"&&arm!="reuse"&&arm!="guard2"&&arm!="fixed2"&&arm!="quiet"&&arm!="native"&&arm!="staged4"&&
+            arm!="generic"&&arm!="direct"&&arm!="resident"))
             throw std::invalid_argument("decode_profile requires CUDA 512, a zero-budget selected consumer and a valid control");
     }else if(!c.decode_control.empty())throw std::invalid_argument("decode-control requires decode_profile");
     const bool matched_history=profile_decode||c.accuracy_kind=="selected_history"||c.accuracy_kind=="selected_dedicated";
@@ -276,7 +277,7 @@ std::string CliHelp(CliTarget t) {
     o<<" [--experiment ablation|custom] [--profile FILE] [--config FILE] [--ablation B0..B5] [--output JSONL] [--tool-window-ms N] [--warmup-tokens 2] [--measure-tokens 8] [--baseline-order reference_first|runtime_first]\nPrecedence: defaults < B arm < JSON files < CLI; B-arm feature flags and deployment safety bounds cannot be overridden. B0 requires R4; matrix fixes B1..B5 at R2. Custom mode has no B label.\n";
     if(t!=CliTarget::Replay)o<<"  accuracy: --dataset-file JSONL [--max-examples 128] [--accuracy-kind completion|repaired_prefix|progressive_prefix|recovery_contract]\n  token adaptive execution: --experiment custom --token-exit-config FILE (optional guarded chunks)\n  generate: --tool-result-file FILE [--tool-call-tokens N]\n  e1_equiv: --e1-recovery-lane primary|secondary\n";
     if(t!=CliTarget::Replay)o<<"  --mode agent --prompt-file TURNS.json [--prefix-reuse 1|0] [--agent-handoff 1|0] [--tool-cache 1|0] [--max-new-tokens N per action] [--prefill-batch N]\n";
-    if(t==CliTarget::Cuda)o<<"  --accuracy-kind decode_profile --decode-control full|reuse|guard2|fixed2|quiet|native|staged4\n";
+    if(t==CliTarget::Cuda)o<<"  --accuracy-kind decode_profile --decode-control full|reuse|guard2|fixed2|quiet|native|staged4|generic|direct|resident\n";
     if(t==CliTarget::Cuda)o<<"  --agent-trials N  dedicated GPU benchmark with one warmup and 1..20 measured conversations\n";
     if(t!=CliTarget::Replay)o<<"  --experiment custom --consumer-config FILE (agent, generate, unit, e52_toolwait, accuracy completion/repaired_prefix)\n";
     if(t==CliTarget::Cuda)o<<"  --mode throughput --throughput-path native|runtime|staged|joint|serial|continuous|loop-suite|recovery|wide --capacity 512 --prefill-batch N\n"

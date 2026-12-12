@@ -26,6 +26,17 @@ double ReferenceEntropy(const std::vector<float> & logits){
     return std::log(sum)-weighted/sum;
 }
 }
+std::optional<int32_t> GreedyTop1(const float * logits,size_t n){
+    if(!logits||!n||n>INT32_MAX)return {};
+    int32_t best=0;
+    float maximum=logits[0];
+    for(size_t i=0;i<n;++i){
+        const float value=logits[i];
+        if(!std::isfinite(value))return {};
+        if(value>maximum){maximum=value;best=int32_t(i);}
+    }
+    return best;
+}
 std::optional<StepOutput> InferenceSession::Cached(const StepKey & key,int32_t input) const {
     const auto old=committed_.find(key);if(old==committed_.end())return {};
     const auto & r=old->second;if(r.input!=input)throw std::invalid_argument("committed token input mismatch");
@@ -40,13 +51,9 @@ StepOutput InferenceSession::Finish(const StepKey & key,int32_t input,StagedResu
     CancelPending cancel{store_,x.request};
     if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
     const auto sampling=Timer::now();
-    if(x.status!=BackendStatus::OK||x.logits.empty())return {StepStatus::Error,0,0,std::move(x)};
-    int32_t sampled=0;
-    for(size_t i=0;i<x.logits.size();++i){
-        const auto value=x.logits[i];
-        if(!std::isfinite(value))return {StepStatus::Error,0,0,std::move(x)};
-        if(value>x.logits[sampled])sampled=int32_t(i);
-    }
+    const auto top=GreedyTop1(x.logits.data(),x.logits.size());
+    if(x.status!=BackendStatus::OK||!top)return {StepStatus::Error,0,0,std::move(x)};
+    const int32_t sampled=*top;
     const auto publication=Timer::now();
     x.decode.sampling=std::chrono::duration<double,std::milli>(publication-sampling).count();
     const auto status=owner_.Commit(x).get();

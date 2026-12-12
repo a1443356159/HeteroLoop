@@ -71,7 +71,7 @@ LlamaDeviceBindings binding(const CudaOptions & o,const std::shared_ptr<CudaResi
         size_t available=0,total=0;ggml_backend_dev_memory(dev,&available,&total);
         if(available<=o.vram_floor_bytes)throw std::runtime_error("CUDA VRAM admission failed");
         memory->device=dev;memory->floor=o.vram_floor_bytes;
-        memory->discrete=ggml_backend_reg_dev_count(reg)==1&&cuda::SingleDiscreteDevice();
+        memory->discrete=o.direct_probe&&ggml_backend_reg_dev_count(reg)==1&&cuda::SingleDiscreteDevice();
         memory->ledger=std::make_shared<PhysicalMemoryLedger>(available,available,o.vram_floor_bytes);
     }
     if(memory->device!=dev||!memory->refresh())throw std::runtime_error("CUDA paired residency admission failed");
@@ -82,7 +82,8 @@ LlamaDeviceBindings binding(const CudaOptions & o,const std::shared_ptr<CudaResi
         {"role",secondary?"recovery":"foreground"},{"reference_domain","cuda"},
         {"same_physical_gpu",true},{"heterogeneous_hardware",false},{"transport","host_fp16_staging"},
         {"native_kv_available",!secondary&&o.native_storage},
-        {"direct_vram_probe",memory->discrete},{"device_confidence",memory->discrete&&!secondary},
+        {"direct_vram_probe",memory->discrete},{"device_confidence",memory->discrete&&!secondary&&o.device_confidence},
+        {"native_tail_available",memory->discrete&&!secondary&&o.native_storage&&o.native_tail},
         {"kv_bytes",double(ggml_backend_buffer_get_size(s->planes_buffer))},
         {"vram_reserved_bytes",double(memory->ledger->reserved())},{"vram_peak_bytes",double(memory->ledger->peak())}});
     LlamaDeviceBindings b;b.model=s->model;b.backend=s->backend;b.planes=s->planes;
@@ -92,7 +93,7 @@ LlamaDeviceBindings binding(const CudaOptions & o,const std::shared_ptr<CudaResi
     if(!secondary)b.resident=[s](const GraphRequest & r){return s->residency.ResidentRows(r);};
     auto pool=std::make_shared<TransferPool>();pool->host=memory->host;
     b.transfer_storage=[pool](size_t words){return pool->Acquire(words);};
-    if(!secondary&&memory->discrete){
+    if(!secondary&&memory->discrete&&o.device_confidence){
         // One tiny allocation per owner. The stream is drained inside each
         // operation, so a following token can safely reuse its storage.
         auto type=ggml_backend_dev_buffer_type(dev);
@@ -114,21 +115,22 @@ LlamaDeviceBindings binding(const CudaOptions & o,const std::shared_ptr<CudaResi
             return cuda::Confidence(static_cast<const float *>(logits->data),int(ggml_nelements(logits)),
                                     ggml_backend_buffer_get_base(scratch.get()),entropy,margin);
         };
-        if(o.native_storage){
-            cuda::Planes planes{};
-            for(size_t i=0;i<s->planes.size();++i){
-                auto & p=s->planes[i];
-                for(auto * t:{p.k,p.v})
-                    if(t->type!=GGML_TYPE_F16||t->ne[0]!=2048||t->ne[1]!=o.capacity||!ggml_is_contiguous(t)||
-                       !t->data||!t->buffer||ggml_backend_buffer_get_type(t->buffer)!=type)
-                        throw std::runtime_error("CUDA native KV layout");
-                planes.row[2*i]=static_cast<uint16_t *>(p.k->data);
-                planes.row[2*i+1]=static_cast<uint16_t *>(p.v->data);
-            }
-            b.native_tail=[s,planes](unsigned p,unsigned depth){
-                return llama_hl_is_owner(s->backend)&&p<s->options.capacity&&cuda::FillTail(planes,p,depth);
-            };
+    }
+    if(!secondary&&memory->discrete&&o.native_storage&&o.native_tail){
+        auto type=ggml_backend_dev_buffer_type(dev);
+        cuda::Planes planes{};
+        for(size_t i=0;i<s->planes.size();++i){
+            auto & p=s->planes[i];
+            for(auto * t:{p.k,p.v})
+                if(t->type!=GGML_TYPE_F16||t->ne[0]!=2048||t->ne[1]!=o.capacity||!ggml_is_contiguous(t)||
+                   !t->data||!t->buffer||ggml_backend_buffer_get_type(t->buffer)!=type)
+                    throw std::runtime_error("CUDA native KV layout");
+            planes.row[2*i]=static_cast<uint16_t *>(p.k->data);
+            planes.row[2*i+1]=static_cast<uint16_t *>(p.v->data);
         }
+        b.native_tail=[s,planes](unsigned p,unsigned depth){
+            return llama_hl_is_owner(s->backend)&&p<s->options.capacity&&cuda::FillTail(planes,p,depth);
+        };
     }
     if(!secondary&&o.native_storage){
         b.native_storage=[s,pool,memory,floor=uint64_t(o.policy.mem_floor_mib)*MiB](unsigned begin,unsigned end)

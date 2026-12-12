@@ -33,6 +33,7 @@ def verify_decode_profile(rows):
     def get(k):return [x for x in rows if x['event']==k]
     cfg,=get('decode_profile')
     arm=cfg['arm']
+    dynamic=arm in ('reuse','quiet','guard2','generic','direct','resident')
     ids=[x['id']for x in get('decode_history')]
     samples=get('decode_sample')
     if (len(ids)!=cfg['examples'] or not ids or len(set(ids))!=len(ids) or
@@ -43,7 +44,7 @@ def verify_decode_profile(rows):
     if any(x['arm']!=arm or x['wall_ms']<=0 or x['depth'] not in (2,3,4) or
            x['confidence_ms']>x['features_ms'] or x['backend_ms']>x['wall_ms'] or
            (arm!='native' and (x['graph_ms']<=0 or x['graph_ms']>x['backend_ms'] or
-                x['graphs']!=(x['depth']-1 if arm in ('reuse','quiet','guard2') else 1)))
+                x['graphs']!=(x['depth']-1 if dynamic else 1)))
            for x in samples):
         raise RuntimeError('Invalid clock or graph count')
     if (arm in ('guard2','fixed2') and any(x['depth']!=2 for x in samples)) or (
@@ -56,6 +57,23 @@ def verify_decode_profile(rows):
         chunk=samples[64*i:64*(i+1)]
         if x['wall_ms']<sum(y['wall_ms']for y in chunk)-.001:
             raise RuntimeError('Outer clock shorter than step sum')
+    if arm!='native':
+        backend,=get('cuda_backend')
+        if 'native_tail_available' in backend:
+            if len(get('cuda_admission'))!=sum(s['graphs'] for s in samples)+4*len(ids):
+                raise RuntimeError('Missing graph admission')
+            if dynamic:
+                flags=(backend['direct_vram_probe'],backend['native_tail_available'],backend['device_confidence'])
+                expected=(arm!='generic',arm not in ('generic','direct'),arm not in ('generic','direct','resident'))
+                if flags!=expected or any(s['gpu_confidence']!=(s['graphs'] if flags[2] else 0) for s in samples):
+                    raise RuntimeError('CUDA decode control mismatch')
+                if flags[1] and any(s['kv_bytes'] or s['import_bytes'] for s in samples):
+                    raise RuntimeError('Adaptive KV left the device')
+                if flags[1] and arm!='quiet':
+                    work,=get('kv_work')
+                    if (work['native_decode_tokens']!=len(samples) or work['exported_tokens'] or
+                            work['resident_misses'] or work['host_kv_payload_bytes']):
+                        raise RuntimeError('Unplanned adaptive KV staging')
     if get('recovery_complete') or get('selected_pair') or get('consumer_guard'):
         raise RuntimeError('Unexpected repairs in decode profile')
 
@@ -699,7 +717,7 @@ def main():
     global GPU
     import fcntl
     parser=argparse.ArgumentParser();parser.add_argument('--label',required=True);parser.add_argument('--build-label',required=True)
-    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead','packing','agent-pack','partial','wide','wide-quality','wide-agent','wide-r4','selective','selective-quality','selective-dedicated','decode-cold','decode-profile','decode-controls','decode-meter'],default='accuracy')
+    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead','packing','agent-pack','partial','wide','wide-quality','wide-agent','wide-r4','selective','selective-quality','selective-dedicated','decode-cold','decode-profile','decode-controls','decode-meter','decode-ablation'],default='accuracy')
     parser.add_argument('--gpu-uuid',default=GPU)
     args=parser.parse_args()
     if not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',args.gpu_uuid):raise ValueError('Explicit GPU UUID required')
@@ -778,13 +796,14 @@ def main():
         else:
             cases=[(f'quality-{arm}','accuracy',prediction(arm)+['--dataset-file','prompts/wide_validation.jsonl',
                     '--accuracy-kind','selected_dedicated' if args.suite=='selective-dedicated' else 'selected_history']) for arm in arms]
-    if args.suite in ('decode-profile','decode-controls','decode-cold','decode-meter'):
+    if args.suite in ('decode-profile','decode-controls','decode-cold','decode-meter','decode-ablation'):
         opts=['--experiment','custom','--config','configs/token_adaptive.json',
               '--token-exit-config','experiments/token_exit/experimental_logits.json',
               '--consumer-config','experiments/consumer/selected_reuse.json','--max-span-len','32',
               '--dataset-file','prompts/wide_validation.jsonl']
         arms=('reuse','full','fixed2','guard2') if args.suite=='decode-profile' else ('staged4','quiet','native')
         if args.suite=='decode-meter':arms=('full','reuse')
+        if args.suite=='decode-ablation':arms=('generic','direct','resident','reuse')
         cases=([('quality-reuse','accuracy',opts+['--accuracy-kind','selected_dedicated'])] if args.suite=='decode-cold' else
                [(arm,'accuracy',opts+['--accuracy-kind','decode_profile','--decode-control',arm]) for arm in arms])
     if args.suite=='wide-r4':

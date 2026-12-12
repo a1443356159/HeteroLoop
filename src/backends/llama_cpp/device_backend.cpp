@@ -119,6 +119,10 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
     h.paired=[run](const GraphRequest & r,StagedResult & old){return run(r,&old);};
     h.reset=[binding](uint64_t g){if(binding->backend)llama_hl_clear_cache(binding->backend);return binding->reset&&binding->reset(g);};
     h.release_workspace=[binding]{if(binding->backend)llama_hl_clear_cache(binding->backend);if(binding->release_workspace)binding->release_workspace();};
-    h.shutdown=[binding]{llama_hl_unbind_owner(binding->backend);if(binding->shutdown)binding->shutdown();};return h;
+    h.shutdown=[binding]{
+        binding->device_confidence={}; // release CUDA scratch on the owning thread
+        llama_hl_unbind_owner(binding->backend);
+        if(binding->shutdown)binding->shutdown();
+    };return h;
 }
 } // namespace heteroloop
