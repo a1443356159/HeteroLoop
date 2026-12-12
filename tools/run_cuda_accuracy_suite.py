@@ -58,10 +58,13 @@ def verify_decode_profile(rows):
         if x['wall_ms']<sum(y['wall_ms']for y in chunk)-.001:
             raise RuntimeError('Outer clock shorter than step sum')
     if arm!='native':
-        backend,=get('cuda_backend')
+        # Both contexts may be initialized. Only foreground submissions are
+        # permitted in this no-recovery profile.
+        backend,=(x for x in get('cuda_backend') if x['role']=='foreground')
         if 'native_tail_available' in backend:
-            if len(get('cuda_admission'))!=sum(s['graphs'] for s in samples)+4*len(ids):
-                raise RuntimeError('Missing graph admission')
+            if (len(get('cuda_admission'))!=sum(s['graphs'] for s in samples)+4*len(ids) or
+                    any(x['role']!='foreground' for x in get('cuda_admission'))):
+                raise RuntimeError('Unexpected decode admission count or role')
             if dynamic:
                 flags=(backend['direct_vram_probe'],backend['native_tail_available'],backend['device_confidence'])
                 expected=(arm!='generic',arm not in ('generic','direct'),arm not in ('generic','direct','resident'))
