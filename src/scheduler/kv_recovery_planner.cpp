@@ -6,7 +6,7 @@ KvRecoveryPlan KvRecoveryPlanner::Plan(const Snapshot & s,const std::vector<KvTa
     if(!max_span_len||s.length>s.slots.size())throw std::invalid_argument("KV recovery geometry");
     std::vector<unsigned> depth(s.length);
     for(const auto & t:targets){
-        if(t.position>=s.length||!t.round||t.round>kRounds)throw std::invalid_argument("KV recovery target");
+        if(t.position>=s.length||!t.round||t.round>s.layout.loops)throw std::invalid_argument("KV recovery target");
         depth[t.position]=std::max(depth[t.position],t.round);
     }
     KvRecoveryPlan plan;

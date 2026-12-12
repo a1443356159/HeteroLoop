@@ -34,7 +34,7 @@ private:
 class GuardedChunkRouter {
 public:
     bool AtBoundary(const RouterInput &,const PolicyConfig &) const;
-    unsigned Plan(const RouterInput &,unsigned minimum,const PolicyConfig &,const ChunkEstimate * joint=nullptr);
+    unsigned Plan(const RouterInput &,unsigned minimum,const PolicyConfig &,const ChunkEstimate * joint=nullptr,unsigned maximum=kRounds);
     const std::optional<ChunkForecast> & forecast() const {return forecast_;}
     void Observe(unsigned actual_depth,bool confident,const PolicyConfig &);
     unsigned begin() const {return begin_;}

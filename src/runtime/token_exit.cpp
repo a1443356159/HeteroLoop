@@ -4,7 +4,8 @@
 
 namespace heteroloop {
 void TokenExitPolicy::Validate() const {
-    if(min_depth<1||min_depth>4||(signals!="gate_and_logits"&&signals!="logits")||
+    if(min_depth<1||min_depth>4||(signals!="gate_and_logits"&&signals!="logits"&&signals!="latent")||
+       (signals=="latent"&&(!max_hidden_delta||*max_hidden_delta>2||max_far_attention))||
        (joint_scheduling&&(!enabled||!chunk_router))||(!joint_scheduling&&predicted_tool_window_ms!=0)||
        !std::isfinite(predicted_tool_window_ms)||predicted_tool_window_ms<0||predicted_tool_window_ms>1000000||
        !tool_call_kv_depth||tool_call_kv_depth>kRounds||!final_response_kv_depth||final_response_kv_depth>kRounds||
@@ -63,6 +64,11 @@ TokenExitDecision CheckTokenConfidence(const TokenExitPolicy & p,const Features 
     if(depth<p.min_depth)return {false,"minimum_depth"};
     if(!f.current_round_observed||f.observed_position!=position||f.computed_depth!=depth)return {false,"wrong_feature_origin"};
     if(f.protected_slot)return {false,"protected_slot"};
+    if(p.signals=="latent"){
+        if(!std::isfinite(f.hidden_delta)||f.hidden_delta<0)return {false,"latent_missing"};
+        if(f.hidden_delta>*p.max_hidden_delta)return {false,"latent_changing"};
+        return {true,"latent_stable"};
+    }
     if(!std::isfinite(f.logits_entropy)||!std::isfinite(f.top1_top2_margin))return {false,"missing_logits_features"};
     if(f.logits_entropy<0||f.top1_top2_margin<0)return {false,"invalid_logits_features"};
     if(f.logits_entropy>p.max_entropy)return {false,"entropy_high"};

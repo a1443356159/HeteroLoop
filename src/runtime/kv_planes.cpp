@@ -3,31 +3,49 @@
 #include <algorithm>
 
 namespace heteroloop {
-ContiguousKVPlaneManager::ContiguousKVPlaneManager(unsigned capacity, unsigned width) : capacity_(capacity), width_(width) {
-    if (!capacity || capacity > kContextLimit || !width || width > 4096) throw std::invalid_argument("KV capacity/width");
+ContiguousKVPlaneManager::ContiguousKVPlaneManager(unsigned capacity, unsigned width,ModelLayout layout)
+    :capacity_(capacity),width_(width),layout_(layout) {
+    layout_.bytes(capacity,width);
+    planes_.resize(layout_.planes());
     for (auto & p : planes_) p.resize(size_t(capacity) * width);
 }
+unsigned ContiguousKVPlaneManager::offset(unsigned round) const {
+    if(!round||round>layout_.loops)throw std::out_of_range("inactive loop");
+    return layout_.prelude+(layout_.last()?0:round-1)*layout_.core;
+}
 void ContiguousKVPlaneManager::Write(const KVSlice & s) {
-    if (s.position >= capacity_ || !s.round || s.round > 4 || s.data.size() != words_per_token())
+    if (s.position >= capacity_ || !s.round || s.round > layout_.loops || s.data.size() != words_per_token())
         throw std::invalid_argument("KV slice layout");
-    for (unsigned l = 0; l < kPhysicalLayers; ++l)
-        std::copy_n(s.data.begin() + l * width_, width_, planes_[(s.round - 1) * kPhysicalLayers + l].begin() + s.position * width_);
+    for (unsigned l = 0; l < layout_.core; ++l)
+        std::copy_n(s.data.begin() + l * width_, width_, planes_[offset(s.round)+l].begin() + s.position * width_);
 }
 bool ContiguousKVPlaneManager::Matches(const KVSlice & s) const {
-    if(s.position>=capacity_||!s.round||s.round>kRounds||s.data.size()!=words_per_token())return false;
-    for(unsigned l=0;l<kPhysicalLayers;++l){
+    if(s.position>=capacity_||!s.round||s.round>layout_.loops||s.data.size()!=words_per_token())return false;
+    for(unsigned l=0;l<layout_.core;++l){
         const auto first=s.data.begin()+l*width_;
-        if(!std::equal(first,first+width_,planes_[(s.round-1)*kPhysicalLayers+l].begin()+s.position*width_))return false;
+        if(!std::equal(first,first+width_,planes_[offset(s.round)+l].begin()+s.position*width_))return false;
     }
     return true;
 }
 std::vector<uint16_t> ContiguousKVPlaneManager::Read(unsigned p, unsigned r) const {
-    if (p >= capacity_ || !r || r > 4) throw std::out_of_range("KV coordinate");
+    if (p >= capacity_ || !r || r > layout_.loops) throw std::out_of_range("KV coordinate");
     std::vector<uint16_t> result(words_per_token());
-    for (unsigned l = 0; l < kPhysicalLayers; ++l)
-        std::copy_n(planes_[(r - 1) * kPhysicalLayers + l].begin() + p * width_, width_, result.begin() + l * width_);
+    for (unsigned l = 0; l < layout_.core; ++l)
+        std::copy_n(planes_[offset(r)+l].begin() + p * width_, width_, result.begin() + l * width_);
     return result;
 }
 void ContiguousKVPlaneManager::Materialize(unsigned p, unsigned s, unsigned t) { Write({p, t, Read(p, s)}); }
-uint64_t ContiguousKVPlaneManager::bytes() const { return uint64_t(capacity_) * width_ * kPhysicalLayers * kRounds * sizeof(uint16_t); }
+uint64_t ContiguousKVPlaneManager::bytes() const {return layout_.bytes(capacity_,width_);}
+void ContiguousKVPlaneManager::WriteFixed(unsigned p,bool output,const std::vector<uint16_t> & v){
+    const unsigned n=output?layout_.coda:layout_.prelude,first=output?layout_.planes()-n:0;
+    if(p>=capacity_||!n||v.size()!=width_*n)throw std::invalid_argument("fixed block KV geometry");
+    for(unsigned i=0;i<n;++i)std::copy_n(v.begin()+i*width_,width_,planes_[first+i].begin()+p*width_);
+}
+std::vector<uint16_t> ContiguousKVPlaneManager::ReadFixed(unsigned p,bool output) const {
+    const unsigned n=output?layout_.coda:layout_.prelude,first=output?layout_.planes()-n:0;
+    if(p>=capacity_||!n)throw std::out_of_range("fixed block position");
+    std::vector<uint16_t> v(n*width_);
+    for(unsigned i=0;i<n;++i)std::copy_n(planes_[first+i].begin()+p*width_,width_,v.begin()+i*width_);
+    return v;
+}
 } // namespace heteroloop

@@ -36,7 +36,42 @@ StepOutput InferenceSession::Finish(const StepKey & key,int32_t input,StagedResu
     if(!receipt||receipt->status!=CommitStatus::Committed)throw std::logic_error("missing KV commit receipt");
     committed_.emplace(key,Receipt{input,sampled,receipt->commit_seq,x.request.r_end,x.features,x.reference_domain});
     x.request.snapshot_slices.reset();x.request.snapshot_reservation.reset();x.request.kv_transaction.reset();
+    x.request.modules.reset();
     return {StepStatus::Produced,sampled,receipt->commit_seq,std::move(x)};
+}
+StepOutput InferenceSession::AdvanceModules(const StepKey & key,int32_t input,unsigned first,TokenExitPolicy guard,
+    const std::function<void(const StagedResult &,const TokenExitDecision &)> & trace,
+    const std::function<bool()> & admitted,const std::function<bool(const ReadContract &)> & restore){
+    if(auto old=Cached(key,input))return *old;
+    const auto l=store_.layout();
+    if(!l.segmented()||!first||first>l.loops)throw std::invalid_argument("segmented step depth");
+    StagedResult previous;CancelPending cancel{store_,previous.request};
+    for(unsigned d=first;d<=l.loops;++d){
+        if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
+        if(!admitted())return {StepStatus::Blocked,0,0,{}};
+        const auto s=store_.AcquireSnapshot();
+        if(s.length!=key.position||s.prefix_epoch!=key.epoch)return {StepStatus::Blocked,0,0,{}};
+        if(!l.last()&&s.exact_prefix[d-1]<s.length){
+            ReadContract read;read.round=d;read.end=s.length;read.prefix_epoch=key.epoch;
+            if(!restore(read)||!admitted())return {StepStatus::Blocked,0,0,{}};
+        }
+        GraphRequest r;r.id=next_id_++;r.begin=key.position;r.end=r.begin+1;r.tokens={input};
+        r.r_end=d;r.device_generation=owner_.generation();ConfigureGraph(r,policy_);
+        auto ticket=store_.PrepareModule(std::move(r),ModuleTask::Decode,guard,d==first?nullptr:&previous);
+        if(!ticket)return {StepStatus::Blocked,0,0,{}};
+        cancel.Reset(*ticket);
+        auto result=RunPrepared(std::move(*ticket));
+        if(result.status!=BackendStatus::OK||!result.staging_visible)return {StepStatus::Error,0,0,{}};
+        result.graph_compute_ms+=previous.graph_compute_ms;result.elapsed_ms+=previous.elapsed_ms;
+        result.backend_wall_ms+=previous.backend_wall_ms;result.queue_wait_ms+=previous.queue_wait_ms;
+        result.admission_wait_ms+=previous.admission_wait_ms;result.admission_probe_ms+=previous.admission_probe_ms;
+        const auto decision=!guard.enabled?TokenExitDecision{true,"planned_depth"}:
+            d==l.loops?TokenExitDecision{true,"max_depth"}:CheckTokenConfidence(guard,result.features,key.position,d);
+        if(trace)trace(result,decision);
+        if(decision.exit)return Finish(key,input,std::move(result),true);
+        previous=std::move(result);
+    }
+    return {StepStatus::Error,0,0,{}};
 }
 StepOutput InferenceSession::AdvanceStep(const StepKey & key,int32_t input,unsigned depth,ReadMode mode,bool calibrated) {
     if(auto old=Cached(key,input))return *old;

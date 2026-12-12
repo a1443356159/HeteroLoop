@@ -29,32 +29,37 @@ Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext
     if(flags_.demand_admission&&!blocking&&!c.deep_demand&&!c.strict){
         best.action=Affinity::DROP_TO_REUSE;best.reason="no_demand";return best;
     }
-    if(j.begin>=j.end||j.end>kContextLimit||j.current_depth>=j.target_depth||j.target_depth>kRounds||
+    const auto & layout=profile_.layout();
+    if(j.begin>=j.end||j.end>kContextLimit||j.current_depth>=j.target_depth||j.target_depth>layout.loops||
        !c.words_per_layer||c.words_per_layer>4096||!std::isfinite(c.remaining_window_ms)||c.remaining_window_ms<0)
         return hold("invalid_geometry_or_window");
     const unsigned query_len=std::min(kContextLimit,std::max({c.context_length,j.end,1u}));
     // A same-implementation secondary lane (CUDA/CUDA) can produce canonical
     // reference KV. Adreno/Hexagon still needs its separate calibrated contract.
-    const bool gpu_strict=c.strict&&(secondary_reference_||(c.calibrated_strict&&policy_.allow_calibrated_gpu_strict));
+    const bool gpu_strict=c.strict&&(secondary_reference_||(!layout.segmented()&&c.calibrated_strict&&policy_.allow_calibrated_gpu_strict));
     const bool native_only=(c.strict&&!gpu_strict)||!flags_.hetero_repair||c.qos==QoS::RED||
         (blocking&&!c.secondary_available);
     const bool yellow=flags_.resource_admission&&c.qos==QoS::YELLOW;
-    const uint64_t slice_bytes=uint64_t(c.words_per_layer)*kPhysicalLayers*sizeof(uint16_t);
+    const uint64_t layer_bytes=uint64_t(c.words_per_layer)*sizeof(uint16_t);
+    const uint64_t slice_bytes=layer_bytes*layout.core;
     const double inflation=std::isfinite(c.rho_htp)?std::max(1.0,c.rho_htp):1.0;
     bool found=false,best_late=false;
     const std::string b8_key=std::string("gpu_B8_per_token_L")+(query_len<=512?"512":"2048");
     const bool has_b8_profile=profile_.GetProfile(b8_key).has_value();
     for(unsigned b:{1u,2u,4u,8u}) {
-        if(b>j.end-j.begin||(native_only&&b!=1))continue;
+        if(b>j.end-j.begin||((native_only||layout.segmented())&&b!=1))continue;
         if(c.qos==QoS::YELLOW&&!PolicyGuard::AllowBatch(b,c.qos,false,false,c.probe_known))continue;
         const bool resume=j.current_depth&&(!c.resumable_tokens||b<=*c.resumable_tokens);
         const unsigned rounds=j.target_depth-(resume?j.current_depth:0);
         // Mirror KvManager::PrepareLocked's read set, including resume stamps.
-        const auto read_bytes=(uint64_t(j.begin)*j.target_depth+(resume?b:0))*slice_bytes;
-        const auto snapshot=c.capture_snapshot?read_bytes:0;
-        const auto staged=b*rounds*slice_bytes;
+        const auto fixed=resume?0:layout.prelude;
+        const auto read_bytes=layout.segmented()?uint64_t(j.begin)*layer_bytes*(fixed+(layout.last()?1:rounds)*layout.core):
+            (uint64_t(j.begin)*j.target_depth+(resume?b:0))*slice_bytes;
+        const auto snapshot=layout.segmented()?read_bytes+2*layout.checkpoint_words()*sizeof(float):c.capture_snapshot?read_bytes:0;
+        const auto staged=b*(rounds*slice_bytes+fixed*layer_bytes);
         const auto traffic=read_bytes+staged;
-        const double htp=profile_.HtpRound(query_len)*b*rounds*inflation;
+        const double prelude=resume?0:profile_.FixedBlock(query_len,false);
+        const double htp=(profile_.HtpRound(query_len)*b*rounds+prelude)*inflation;
         for(auto a:{Affinity::GPU_BACKFILL,Affinity::HTP_REPAIR}) {
             if(!native_only&&((a==Affinity::GPU_BACKFILL&&policy_.affinity_mode=="htp_only")||
                 (a==Affinity::HTP_REPAIR&&policy_.affinity_mode=="gpu_only")))continue;
@@ -67,7 +72,7 @@ Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext
             } else if(b>4) {
                 continue;
             }
-            const double cost=a==Affinity::GPU_BACKFILL?(profile_.GpuBatch(query_len,b)*rounds+profile_.staging_ms()):htp;
+            const double cost=a==Affinity::GPU_BACKFILL?(profile_.GpuBatch(query_len,b)*rounds+profile_.staging_ms()+prelude):htp;
             if(snapshot+staged>c.headroom_bytes){++best.memory_rejections;continue;}
             if(yellow&&!blocking){
                 if(policy_.yellow_max_batch_ms&&cost>policy_.yellow_max_batch_ms){++best.occupancy_rejections;continue;}

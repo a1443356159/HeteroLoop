@@ -7,9 +7,9 @@
 #include <memory>
 #include <limits>
 #include "runtime/policy.h"
+#include "runtime/model_layout.h"
 
 namespace heteroloop {
-constexpr unsigned kRounds = 4, kPhysicalLayers = 24, kContextLimit = 2048;
 constexpr uint64_t MiB = 1024ULL * 1024;
 enum class AgentStage { PLANNING, TOOL_CALL, TOOL_WAIT, RESULT_REASONING, FINAL_RESPONSE };
 enum class QoS { GREEN, YELLOW, RED, URGENT };
@@ -50,6 +50,9 @@ struct Snapshot {
     std::vector<std::array<Slot, kRounds>> slots;
     std::array<unsigned, kRounds> exact_prefix{};
     ReferenceDomain reference_domain=ReferenceDomain::HEXAGON;
+    ModelLayout layout;
+    std::vector<ModuleVersion> modules;
+    unsigned full_output_prefix=0;
 };
 struct ReadStamp { unsigned position = 0, round = 1; uint64_t version = 0; };
 struct KVSlice {
@@ -57,6 +60,7 @@ struct KVSlice {
     std::vector<uint16_t> data;
 };
 class KvTransaction;
+struct ModuleInputs;
 struct GraphRequest {
     uint64_t id = 0, revision = 1, device_generation = 1;
     unsigned begin = 0, end = 1, r_begin = 0, r_end = 4;
@@ -77,6 +81,7 @@ struct GraphRequest {
     std::shared_ptr<void> snapshot_reservation;
     // Opaque, manager-issued, single-publication ticket shared by request/result copies.
     std::shared_ptr<KvTransaction> kv_transaction;
+    std::shared_ptr<const ModuleInputs> modules;
 };
 inline void ConfigureGraph(GraphRequest & r,const PolicyConfig & p) {
     r.graph_cache_enabled=p.graph_cache_enabled;r.transport_policy=p.transport_policy;r.dmabuf_threshold_bytes=p.dmabuf_threshold_bytes;
@@ -91,11 +96,13 @@ struct StagedResult {
     double elapsed_ms = 0;
     double admission_wait_ms=0,admission_probe_ms=0,backend_wall_ms=0,graph_compute_ms=0,queue_wait_ms=0;
     std::vector<KVSlice> slices;
+    std::vector<uint16_t> input_kv,output_kv;
     std::vector<float> hidden, logits;
     Features features;
     ReferenceDomain reference_domain=ReferenceDomain::HEXAGON;
 };
 inline void validate_graph(const GraphRequest & r, bool gpu = false) {
+    if(r.modules)throw std::invalid_argument("segmented graph requires recurrent adapter");
     if(r.fixed_token_replay&&(r.recovery||r.token_continuation||r.r_begin))
         throw std::invalid_argument("invalid fixed token replay");
     const unsigned b = r.end - r.begin;

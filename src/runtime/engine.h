@@ -59,6 +59,7 @@ public:
     uint64_t reserved_bytes() const {return memory_->reserved();}
     unsigned pending_debt() const {return coordinator_.debt.pending_rounds();}
     unsigned recovery_depth() const;
+    unsigned max_depth() const {return profile_.layout().loops;}
     // For tool drivers. nullopt preserves legacy timing, zero means unknown.
     std::optional<uint64_t> joint_tool_window_us() const;
     size_t checkpoint_count() const {CheckCoordinator();return checkpoints_.size();}
@@ -91,6 +92,9 @@ private:
     void TraceChunk(const ChunkEstimate &,const RouterInput &,unsigned first,unsigned actual) const;
     void TrimCheckpoints(bool all);
     bool Repair(unsigned position,unsigned target);
+    bool EnsureOutputs(unsigned end,uint64_t epoch);
+    std::optional<GraphRequest> PrepareModuleRepair(unsigned position,unsigned target,bool full,bool secondary=false);
+    bool RepairModule(unsigned position,unsigned target,bool full);
     bool Promote(const GraphRequest &,const std::vector<float> &);
     void RecordRepair(const GraphRequest &,bool secondary,bool synchronous,bool committed);
     GraphRequest RecoveryRequest(unsigned begin,unsigned end);

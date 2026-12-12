@@ -2,6 +2,7 @@
 #include "runtime/kv_planes.h"
 #include "runtime/memory_ledger.h"
 #include "scheduler/barrier.h"
+#include "runtime/recurrent_adapter.h"
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -26,6 +27,7 @@ struct KvResumeBoundary {
     unsigned position=0, round=0;
     uint64_t version=0, prefix_epoch=0;
 };
+struct ModuleResume : KvResumeBoundary {std::vector<float> state;};
 
 // Single authoritative KV publication boundary. Reads/preparation/cancellation are
 // thread-safe; payload mutations and Commit are confined to the reference owner
@@ -33,7 +35,14 @@ struct KvResumeBoundary {
 class KvManager {
 public:
     explicit KvManager(unsigned capacity=2048, unsigned words_per_layer=4,
-        std::shared_ptr<PhysicalMemoryLedger> capture_ledger={}, size_t max_pending=64,ReferenceDomain domain=ReferenceDomain::HEXAGON);
+        std::shared_ptr<PhysicalMemoryLedger> capture_ledger={}, size_t max_pending=64,ReferenceDomain domain=ReferenceDomain::HEXAGON,
+        ModelLayout layout={});
+    ModelLayout layout() const {return layout_;}
+    // A missing dependency returns no ticket. Only the original committed input
+    // may be replayed. A continuation must still own its unpublished ticket.
+    std::optional<GraphRequest> PrepareModule(GraphRequest,ModuleTask,const TokenExitPolicy & guard={},
+        const StagedResult * previous=nullptr,std::optional<ModuleResume> resume={});
+    std::vector<uint16_t> ReadFixed(unsigned position,bool output) const;
     ReferenceDomain reference_domain() const {return reference_domain_;}
     void BindWriter(std::thread::id);
     Snapshot AcquireSnapshot() const;
@@ -70,6 +79,8 @@ public:
     CommitStatus CommitRecovery(const StagedResult & r,uint64_t generation) { return Commit(r,generation); }
 private:
     GraphRequest PrepareLocked(GraphRequest,bool token_extension=false);
+    GraphRequest IssueLocked(GraphRequest);
+    CommitStatus CommitModule(const StagedResult &);
     CommitStatus ValidatePreparedLocked(const StagedResult &,uint64_t) const;
     void CheckWriter() const;
     void RecomputeFrontiers();
@@ -79,6 +90,7 @@ private:
     mutable std::mutex mutex_;
     std::thread::id writer_{};
     Snapshot state_;
+    const ModelLayout layout_;
     std::vector<std::optional<int32_t>> committed_inputs_;
     ContiguousKVPlaneManager planes_;
     std::atomic<uint64_t> published_{0};

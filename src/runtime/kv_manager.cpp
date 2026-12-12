@@ -23,6 +23,12 @@ bool SameStamps(const std::vector<ReadStamp> & a,const std::vector<ReadStamp> & 
     });
 }
 bool SameSnapshot(const Snapshot & a,const Snapshot & b) {
+    if(!(a.layout==b.layout)||a.modules.size()!=b.modules.size()||a.full_output_prefix!=b.full_output_prefix)return false;
+    for(size_t i=0;i<a.modules.size();++i){
+        const auto & x=a.modules[i];const auto & y=b.modules[i];
+        if(std::tie(x.input,x.output,x.output_source,x.ready,x.output_depth)!=
+           std::tie(y.input,y.output,y.output_source,y.ready,y.output_depth))return false;
+    }
     if(a.length!=b.length||a.prefix_epoch!=b.prefix_epoch||a.commit_seq!=b.commit_seq||
        a.exact_prefix!=b.exact_prefix||a.slots.size()!=b.slots.size()||a.reference_domain!=b.reference_domain)return false;
     for(size_t p=0;p<a.slots.size();++p)for(unsigned q=0;q<kRounds;++q) {
@@ -35,6 +41,7 @@ bool SameSnapshot(const Snapshot & a,const Snapshot & b) {
     return true;
 }
 bool SameRequest(const GraphRequest & a,const GraphRequest & b) {
+    if(a.modules!=b.modules)return false;
     return std::tie(a.id,a.revision,a.device_generation,a.begin,a.end,a.r_begin,a.r_end,a.recovery,
                a.skip_tok_embd,a.skip_lm_head,a.export_hidden,a.export_features,a.idle_evidence,a.allow_b8,
                a.graph_cache_enabled,a.token_continuation,a.current_round_features,a.export_attention_probe,a.fixed_token_replay,a.transport_policy,a.dmabuf_threshold_bytes,a.tokens,a.hidden)==
@@ -47,10 +54,12 @@ template<class T> bool SameOwner(const std::shared_ptr<T> & a,const std::weak_pt
     return !a.owner_before(b)&&!b.owner_before(a);
 }
 }
-KvManager::KvManager(unsigned c,unsigned w,std::shared_ptr<PhysicalMemoryLedger> ledger,size_t max_pending,ReferenceDomain domain)
-    :planes_(c,w),capture_ledger_(std::move(ledger)),max_pending_(max_pending),reference_domain_(domain) {
+KvManager::KvManager(unsigned c,unsigned w,std::shared_ptr<PhysicalMemoryLedger> ledger,size_t max_pending,ReferenceDomain domain,ModelLayout layout)
+    :layout_(layout),planes_(c,w,layout),capture_ledger_(std::move(ledger)),max_pending_(max_pending),reference_domain_(domain) {
     if(!max_pending_)throw std::invalid_argument("KV pending capacity");
     state_.slots.resize(c);
+    state_.layout=layout;
+    if(layout.segmented())state_.modules.resize(c);
     committed_inputs_.resize(c);
     state_.reference_domain=domain;
 }
@@ -68,6 +77,14 @@ Snapshot KvManager::AcquireSnapshot() const {
 }
 SpanKVVersion KvManager::SpanVersion(unsigned b,unsigned e,unsigned target) const {
     std::lock_guard<std::mutex> lock(mutex_);
+    if(layout_.segmented()){
+        if(b>=e||e>state_.length||!target||target>layout_.loops)throw std::invalid_argument("module span range");
+        unsigned ready=layout_.loops;
+        for(unsigned p=b;p<e;++p)ready=std::min(ready,state_.modules[p].ready);
+        const bool exact=state_.full_output_prefix>=e;
+        return {b,e,ready,std::max(target,ready),exact,exact?ApproxQualityClass::EXACT_PREFIX:ApproxQualityClass::REUSE_APPROX,
+                state_.prefix_epoch,state_.commit_seq};
+    }
     if(b>=e||e>state_.length||!target||target>4)throw std::invalid_argument("span version range");
     SpanKVVersion v{b,e,4,target,true,ApproxQualityClass::EXACT_PREFIX,state_.prefix_epoch,state_.commit_seq};
     for(unsigned p=b;p<e;++p){unsigned completed=0;for(unsigned q=0;q<4;++q){const auto & s=state_.slots[p][q];if(!s.valid||!s.computed)break;++completed;v.exact_dependency=v.exact_dependency&&strict_slot(s);v.quality_class=std::max(v.quality_class,s.quality);}v.completed_depth=std::min(v.completed_depth,completed);}
@@ -75,6 +92,7 @@ SpanKVVersion KvManager::SpanVersion(unsigned b,unsigned e,unsigned target) cons
     v.target_depth=std::max(v.target_depth,v.completed_depth);return v;
 }
 GraphRequest KvManager::PrepareLocked(GraphRequest r,bool token_extension) {
+    if(layout_.segmented()||r.modules)throw std::invalid_argument("use PrepareModule for segmented execution");
     if(stats_.closed)throw std::logic_error("KV manager closed");
     if(r.token_continuation&&!token_extension)throw std::invalid_argument("use ContinueToken for unpublished token state");
     if(r.fixed_token_replay&&(r.end>state_.length||r.r_begin||r.token_continuation||r.recovery||r.tokens.size()!=r.end-r.begin))
@@ -109,6 +127,9 @@ GraphRequest KvManager::PrepareLocked(GraphRequest r,bool token_extension) {
         r.snapshot_slices=std::shared_ptr<const std::vector<KVSlice>>(payload,&payload->slices);
         r.snapshot_reservation=std::move(payload);
     }
+    return IssueLocked(std::move(r));
+}
+GraphRequest KvManager::IssueLocked(GraphRequest r){
     auto ticket=std::make_shared<KvTransaction>();
     ticket->owner=identity_;ticket->serial=++next_transaction_;
     ticket->prepared=r;ticket->payload=r.snapshot_slices;ticket->reservation=r.snapshot_reservation;
@@ -246,6 +267,7 @@ CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t gene
     if (result.status == BackendStatus::CANCELLED) return CommitStatus::Cancelled;
     if (result.status != BackendStatus::OK || !result.staging_visible || r.snapshot.prefix_epoch != state_.prefix_epoch)
         return CommitStatus::Conflict;
+    if(layout_.segmented())return publish?CommitModule(result):CommitStatus::Invalid;
     if (r.begin >= r.end || r.end > state_.slots.size() || r.r_begin >= r.r_end || r.r_end > 4) return CommitStatus::Invalid;
     auto matches = [&](const ReadStamp & s) {
         return s.position < state_.slots.size() && s.round >= 1 && s.round <= 4 && state_.slots[s.position][s.round-1].version == s.version;
@@ -344,11 +366,26 @@ CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t gene
 }
 void KvManager::RecomputeFrontiers() {
     state_.exact_prefix.fill(0);
+    if(layout_.segmented()){
+        for(unsigned q=0;q<layout_.loops;++q){
+            auto & n=state_.exact_prefix[q];
+            while(n<state_.length&&state_.modules[n].ready>q)++n;
+        }
+        auto & n=state_.full_output_prefix;n=0;
+        while(n<state_.length){
+            const auto & m=state_.modules[n];
+            if(!m.input||!m.output||m.output_depth!=layout_.loops||m.ready!=layout_.loops||
+               m.output_source!=state_.slots[n][layout_.loops-1].version)break;
+            ++n;
+        }
+        return;
+    }
     for (unsigned q = 0; q < 4; ++q)
         while (state_.exact_prefix[q] < state_.length && strict_slot(state_.slots[state_.exact_prefix[q]][q])) ++state_.exact_prefix[q];
 }
 bool KvManager::Materialize(unsigned b, unsigned e, unsigned target) {
     std::lock_guard<std::mutex> lock(mutex_); CheckWriter();
+    if(layout_.segmented())return false;
     if(stats_.closed)return false;
     if (e > state_.length || b > e || !target || target > 4) return false;
     for (unsigned p = b; p < e; ++p) {
@@ -375,6 +412,7 @@ void KvManager::InvalidatePrefix(unsigned from) {
     std::lock_guard<std::mutex> lock(mutex_); CheckWriter();
     if (from > state_.length) throw std::out_of_range("prefix mutation");
     ++state_.prefix_epoch; ++state_.commit_seq;
+    if(layout_.segmented())for(unsigned p=from;p<state_.length;++p)state_.modules[p]={};
     for (unsigned p = 0; p < state_.length; ++p) for (auto & s : state_.slots[p]) {
         s.epoch = state_.prefix_epoch;
         if (p >= from) { s.valid = false; s.version = state_.commit_seq; }
@@ -382,6 +420,9 @@ void KvManager::InvalidatePrefix(unsigned from) {
     RecomputeFrontiers(); published_.store(state_.commit_seq,std::memory_order_release);
 }
 std::vector<uint16_t> KvManager::ReadSlice(unsigned p,unsigned q) const {
-    std::lock_guard<std::mutex> lock(mutex_); return planes_.Read(p,q);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(layout_.segmented()&&(p>=state_.length||!q||q>layout_.loops||!state_.slots[p][q-1].valid))
+        throw std::out_of_range("nonresident module KV");
+    return planes_.Read(p,q);
 }
 } // namespace heteroloop

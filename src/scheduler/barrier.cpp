@@ -15,6 +15,15 @@ ReadContract DemandDrivenCausalBarrier::Effective(ReadContract c) const {
 BarrierDecision DemandDrivenCausalBarrier::Check(const Snapshot & s,const ReadContract & requested,double wait,double hard) const {
     const auto c=Effective(requested);
     if(!c.round||c.round>4||c.end>s.length||s.prefix_epoch!=c.prefix_epoch||s.commit_seq<c.min_commit_seq)return {BarrierAction::Conflict,0,0};
+    if(s.layout.segmented()){
+        // A loop frontier alone cannot certify the independent output block.
+        if(c.round!=s.layout.loops||c.mode!=ReadMode::STRICT_RECOVERY||!c.hidden_reference)
+            return {BarrierAction::Conflict,0,0};
+        if(c.end<=s.full_output_prefix)return {BarrierAction::Pass,c.end,0};
+        const auto action=wait>=hard?BarrierAction::StrictTimeout:
+            wait>=policy_.strict_escalation_ms?BarrierAction::HtpCatchUp:BarrierAction::Blocked;
+        return {action,s.full_output_prefix,c.end-s.full_output_prefix};
+    }
     if(c.mode!=ReadMode::STRICT_RECOVERY&&!c.low_risk_calibrated)return {BarrierAction::Blocked,0,0};
     unsigned first=c.end,debt=0;bool ok=c.hidden_reference||c.mode!=ReadMode::STRICT_RECOVERY;
     const unsigned window=c.slack,old_end=c.end>window?c.end-window:0;

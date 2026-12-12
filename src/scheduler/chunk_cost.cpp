@@ -27,8 +27,13 @@ ChunkEstimate Coordinator::EstimateChunk(const Snapshot & s,const ChunkContext &
     result.inflation=std::isfinite(resources.rho_htp)?std::max(1.0,resources.rho_htp):1.0;
     const unsigned length=s.length+1;
     const double round=profile_.HtpRound(length)*result.inflation;
-    const unsigned limit=policy_.span_coalescing?policy_.max_span_len:1;
-    const auto closure=s.length?KvRecoveryPlanner::Plan(s,{{s.length-1,kRounds}},limit):KvRecoveryPlan{};
+    const auto & layout=profile_.layout();const auto max=layout.loops;
+    if(!(s.layout==layout)||(layout.segmented()&&(s.modules.size()<s.length||s.full_output_prefix>s.length)))
+        throw std::invalid_argument("chunk layout mismatch");
+    const auto prelude=profile_.FixedBlock(length,false)*result.inflation;
+    const auto coda=profile_.FixedBlock(length,true)*result.inflation;
+    const unsigned limit=policy_.span_coalescing&&!layout.segmented()?policy_.max_span_len:1;
+    const auto closure=s.length?KvRecoveryPlanner::Plan(s,{{s.length-1,max}},limit):KvRecoveryPlan{};
     result.closure_rounds=closure.closure_missing;
 
     const char * unavailable=nullptr;
@@ -42,45 +47,55 @@ ChunkEstimate Coordinator::EstimateChunk(const Snapshot & s,const ChunkContext &
     else if(x.optional_delay_ms>=x.forecast.predicted_tool_window_ms)unavailable="cooldown";
     else result.budget_ms=x.forecast.predicted_tool_window_ms-x.optional_delay_ms;
 
-    for(unsigned d=1;d<=kRounds;++d){
+    for(unsigned d=1;d<=max;++d){
         auto & cost=result.costs[d-1];
         const auto measured=profile_.GetProfile("htp_T"+std::to_string(d)+(length<=512?"_L512":"_L2048"));
         cost.depth_profiled=measured.has_value();
-        cost.decode_ms=measured?*measured*result.inflation:d*round;
+        cost.decode_ms=measured?*measured*result.inflation:d*round+prelude+coda;
         if(x.forecast.exit_risk)cost.risk_ms=policy_.risk_lambda*x.forecast.exit_risk->at(d-1);
 
         // Split the native closure at the candidate's required historical
         // depth. A missing checkpoint replays from zero, including ready KV.
-        const auto required=x.full_history_on_gap&&s.exact_prefix[d-1]<s.length?kRounds:d;
+        const auto required=(x.full_history_on_gap&&s.exact_prefix[d-1]<s.length)?max:
+            layout.last()&&d<max?1u:d;
+        // A strict read also needs its own coda history. Core-only jobs cannot
+        // earn overlap credit for that work, even at the maximum loop count.
+        const auto history_coda=(s.length-s.full_output_prefix)*coda;
+        if(required==max)cost.mandatory_ms+=history_coda;
+        else cost.future_ms+=history_coda+coda;
+        unsigned replay_inputs=0;
         auto free=x.free_checkpoints;
         std::vector<RecoveryJob> future;
         const auto append=[&](unsigned position,unsigned ready,unsigned resume){
-            if(ready==kRounds)return;
-            cost.future_rounds+=kRounds-resume;
+            if(ready==max)return;
+            cost.future_rounds+=max-resume;
+            if(!resume)++replay_inputs;
             cost.replay_rounds+=ready-resume;
             if(!future.empty()&&future.back().end==position&&future.back().current_depth==resume&&
                future.back().end-future.back().begin<limit){
                 ++future.back().end;
             }else{
                 RecoveryJob job;
-                job.begin=position;job.end=position+1;job.current_depth=resume;
+                job.begin=position;job.end=position+1;job.current_depth=resume;job.target_depth=max;
                 future.push_back(job);
             }
         };
         for(const auto & span:closure.spans)for(unsigned p=span.begin;p<span.end;++p){
             unsigned ready=span.ready_depth,resume=x.resume_depth[p];
+            if(layout.last()&&p>s.exact_prefix[max-1])resume=0;
             if(resume>ready)resume=0;
             if(ready<required){
+                if(!resume)cost.mandatory_ms+=prelude;
                 cost.mandatory_rounds+=required-resume;
                 cost.replay_rounds+=ready-resume;
                 if(resume)++free;
                 ready=required;resume=0;
-                if(ready<kRounds&&free){--free;resume=ready;}
+                if(ready<max&&free){--free;resume=ready;}
             }
             append(p,ready,resume);
         }
         append(s.length,d,free?d:0);
-        cost.mandatory_ms=cost.mandatory_rounds*round;
+        cost.mandatory_ms+=cost.mandatory_rounds*round;
 
         // Unscheduled work uses the synchronous native catch-up cost. Replace
         // it batch by batch only while a legal speculative window remains.
@@ -114,7 +129,8 @@ ChunkEstimate Coordinator::EstimateChunk(const Snapshot & s,const ChunkContext &
                     ++cost.secondary_batches;
                     if(ctx.qos==QoS::YELLOW&&flags_.resource_admission)secondary_delay=policy_.yellow_batch_gap_ms;
                 }else ++cost.primary_batches;
-                remaining-=plan.batch*(kRounds-job.current_depth);
+                remaining-=plan.batch*(max-job.current_depth);
+                if(!job.current_depth)replay_inputs-=plan.batch;
                 job.begin+=plan.batch;
                 cost.future_ms+=plan.predicted_ms;
                 cost.masked_ms+=std::min(ctx.remaining_window_ms,plan.predicted_ms);
@@ -124,7 +140,7 @@ ChunkEstimate Coordinator::EstimateChunk(const Snapshot & s,const ChunkContext &
             }
             if(ctx.remaining_window_ms<=0)break;
         }
-        cost.future_ms+=remaining*round;
+        cost.future_ms+=remaining*round+replay_inputs*prelude;
         if(policy_.debt_aware_router)
             cost.expected_stall_ms=x.forecast.future_demand_probability*std::max(0.0,cost.future_ms-cost.masked_ms);
         cost.score_ms=cost.decode_ms+cost.mandatory_ms+cost.risk_ms+cost.expected_stall_ms;

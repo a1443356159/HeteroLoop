@@ -49,7 +49,8 @@ ExitDecision DebtAwareChunkRouter::Decide(const RouterInput & in) {
 bool GuardedChunkRouter::AtBoundary(const RouterInput & in,const PolicyConfig & policy) const {
     return !started_||stage_!=in.stage||in.position-begin_>=policy.chunk_size;
 }
-unsigned GuardedChunkRouter::Plan(const RouterInput & in,unsigned minimum,const PolicyConfig & policy,const ChunkEstimate * joint){
+unsigned GuardedChunkRouter::Plan(const RouterInput & in,unsigned minimum,const PolicyConfig & policy,const ChunkEstimate * joint,unsigned maximum){
+    if(!minimum||minimum>maximum||maximum>kRounds)throw std::invalid_argument("guarded chunk limits");
     const bool reset=!started_||stage_!=in.stage;
     if(!reset&&next_!=in.position)throw std::logic_error("guarded chunk position changed");
     const bool boundary=AtBoundary(in,policy);
@@ -70,7 +71,7 @@ unsigned GuardedChunkRouter::Plan(const RouterInput & in,unsigned minimum,const 
             if(joint)forecast_=joint->forecast;
             DebtAwareChunkRouter costs(policy);
             double best=std::numeric_limits<double>::infinity();
-            for(unsigned d=depth_;d<=kRounds;++d){
+            for(unsigned d=depth_;d<=maximum;++d){
                 const auto value=joint?joint->costs[d-1].score_ms:costs.Cost(d,in);
                 if(!std::isfinite(value)||value<0)throw std::invalid_argument("invalid guarded chunk cost");
                 if(value<best){best=value;depth_=d;}

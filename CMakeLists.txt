@@ -16,8 +16,8 @@ option(HETEROLOOP_SANITIZERS "Enable address/undefined sanitizers on GCC/Clang" 
 find_package(Threads REQUIRED)
 add_library(heteroloop STATIC
   src/experiments/accuracy.cpp src/experiments/kv_invalidation.cpp
-  src/runtime/backend.cpp src/runtime/device_admission.cpp
-  src/runtime/kv_planes.cpp src/runtime/kv_manager.cpp src/runtime/checkpoint_pool.cpp
+  src/runtime/backend.cpp src/runtime/device_admission.cpp src/runtime/recurrent_adapter.cpp
+  src/runtime/kv_planes.cpp src/runtime/kv_manager.cpp src/runtime/kv_modules.cpp src/runtime/checkpoint_pool.cpp
   src/runtime/memory_ledger.cpp src/runtime/transport.cpp
   src/runtime/htp_owner.cpp src/runtime/adreno_worker.cpp
   src/backends/mock/mock_backend.cpp src/backends/llama_cpp/adapter.cpp

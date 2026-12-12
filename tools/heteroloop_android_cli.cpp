@@ -45,6 +45,7 @@ DeviceBackendPair create_pair(const CliConfig & c,PolicyConfig p,std::shared_ptr
 void validate_platform(const CliConfig & c,const PolicyConfig & p) {
     if(!c.token_exit_file.empty()){
         const auto exit=TokenExitPolicy::Load(c.token_exit_file);
+        if(exit.signals=="latent")throw std::invalid_argument("latent guard requires a segmented backend");
         if(!p.adaptive_depth||p.fixed_output_depth||p.htp_full||(exit.min_depth==1&&!p.allow_r1_exit))throw std::invalid_argument("incompatible token exit runtime policy");
     }
     if(c.target==CliTarget::Cuda){CudaOptions o;o.model=c.model;o.capacity=c.capacity;o.device=c.cuda_device;o.vram_floor_bytes=uint64_t(c.cuda_vram_floor_mib)*MiB;o.policy=p;o.Validate();}
@@ -477,6 +478,7 @@ int main(int argc,char ** argv) {
         throw std::runtime_error("device CLI execution requires Android; use host CTests for local verification");
 #endif
         const auto profile=Profile::Load(c.profile);const auto p=c.Effective(c.ablation);validate_platform(c,p);
+        if(profile.layout().segmented())throw std::invalid_argument("this llama bridge only admits Ouro");
         const auto tokens=(c.mode==DeviceMode::WeightAudit||c.mode==DeviceMode::Accuracy)?std::vector<llama_token>{}:tokenize(c,c.prompt_file);
         std::ofstream file;if(!c.output.empty()){file.open(std::filesystem::u8path(c.output));if(!file)throw std::runtime_error("cannot open output");}
         TelemetryEmitter out(c.output.empty()?std::cout:file);

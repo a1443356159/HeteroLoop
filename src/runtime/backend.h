@@ -14,6 +14,7 @@ public:
     virtual ~ExecutionBackend() = default;
     ReferenceDomain reference_domain() const {return domain_;}
     bool produces_reference() const {return native_reference_;}
+    virtual ModelLayout layout() const {return {};}
     void ConfigureAdmission(std::shared_ptr<DeviceAdmission> admission,std::string backend) {
         if(!admission||admission_)throw std::logic_error("device admission is mandatory and can only be configured once");
         admission_=std::move(admission);admission_backend_=std::move(backend);
