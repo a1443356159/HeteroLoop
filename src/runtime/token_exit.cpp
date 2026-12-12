@@ -5,6 +5,8 @@
 namespace heteroloop {
 void TokenExitPolicy::Validate() const {
     if(min_depth<1||min_depth>4||(signals!="gate_and_logits"&&signals!="logits")||
+       (joint_scheduling&&(!enabled||!chunk_router))||(!joint_scheduling&&predicted_tool_window_ms!=0)||
+       !std::isfinite(predicted_tool_window_ms)||predicted_tool_window_ms<0||predicted_tool_window_ms>1000000||
        !tool_call_kv_depth||tool_call_kv_depth>kRounds||!final_response_kv_depth||final_response_kv_depth>kRounds||
        (history_repair!="incremental"&&history_repair!="continue_full"&&history_repair!="restart_full")||
        !std::isfinite(max_entropy)||max_entropy<0||!std::isfinite(min_margin)||min_margin<0||
@@ -19,13 +21,15 @@ Json TokenExitPolicy::ToJson() const {
         {"max_hidden_delta",max_hidden_delta?Json(*max_hidden_delta):Json()},
         {"max_far_attention",max_far_attention?Json(*max_far_attention):Json()},
         {"history_repair",history_repair},{"chunk_router",chunk_router},
+        {"joint_scheduling",joint_scheduling},{"predicted_tool_window_ms",predicted_tool_window_ms},
         {"tool_call_kv_depth",int(tool_call_kv_depth)},{"final_response_kv_depth",int(final_response_kv_depth)},
         {"quality_calibrated",false}};
 }
 TokenExitPolicy TokenExitPolicy::Load(const std::string & path) {
     const auto j=Json::ReadFile(path);TokenExitPolicy p;p.enabled=true;
     const std::set<std::string> fields={"schema_version","min_depth","signals","max_entropy","min_margin","min_exit_prob",
-        "max_hidden_delta","max_far_attention","history_repair","chunk_router","tool_call_kv_depth","final_response_kv_depth"};
+        "max_hidden_delta","max_far_attention","history_repair","chunk_router","tool_call_kv_depth","final_response_kv_depth",
+        "joint_scheduling","predicted_tool_window_ms"};
     for(const auto & e:j.object())if(!fields.count(e.first))throw std::invalid_argument("unknown token exit field: "+e.first);
     if(j.at("schema_version").number()!=1)throw std::invalid_argument("token exit schema");
     for(const auto & e:j.object()){
@@ -37,6 +41,8 @@ TokenExitPolicy TokenExitPolicy::Load(const std::string & path) {
             else p.final_response_kv_depth=unsigned(v);
         }
         else if(e.first=="chunk_router")p.chunk_router=e.second.boolean();
+        else if(e.first=="joint_scheduling")p.joint_scheduling=e.second.boolean();
+        else if(e.first=="predicted_tool_window_ms")p.predicted_tool_window_ms=e.second.number();
         else if(e.first=="signals")p.signals=e.second.string();
         else if(e.first=="history_repair")p.history_repair=e.second.string();
         else if(e.first=="max_entropy")p.max_entropy=e.second.number();

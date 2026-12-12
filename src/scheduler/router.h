@@ -1,6 +1,7 @@
 #pragma once
 #include "runtime/types.h"
 #include "runtime/policy.h"
+#include "scheduler/chunk_cost.h"
 
 namespace heteroloop {
 struct RouterInput {
@@ -32,12 +33,16 @@ private:
 // A copy is previewed before execution. Publish the copy only after token commit.
 class GuardedChunkRouter {
 public:
-    unsigned Plan(const RouterInput &,unsigned minimum,const PolicyConfig &);
+    bool AtBoundary(const RouterInput &,const PolicyConfig &) const;
+    unsigned Plan(const RouterInput &,unsigned minimum,const PolicyConfig &,const ChunkEstimate * joint=nullptr);
+    std::optional<double> demand_probability() const {return demand_probability_;}
     void Observe(unsigned actual_depth,bool confident,const PolicyConfig &);
     unsigned begin() const {return begin_;}
+    unsigned eligible_floor() const {return floor_;}
 private:
     bool started_=false;
-    unsigned begin_=0,next_=0,depth_=4,calm_=0,lock_=0;
+    std::optional<double> demand_probability_;
+    unsigned begin_=0,next_=0,depth_=4,calm_=0,lock_=0,floor_=4;
     AgentStage stage_=AgentStage::PLANNING;
 };
 } // namespace heteroloop

@@ -30,12 +30,22 @@ struct AdmissionContext {
     bool capture_snapshot=false,secondary_available=true,probe_known=false;
     double rho_htp=1;
 };
+struct ChunkContext {
+    AdmissionContext resources;
+    AgentStage stage=AgentStage::PLANNING;
+    ChunkForecast forecast;
+    std::vector<unsigned> resume_depth; // zero where the checkpoint is absent or no longer valid
+    size_t free_checkpoints=0;
+    bool recovery_busy=false,full_history_on_gap=false;
+    double optional_delay_ms=0;
+};
 class Coordinator {
 public:
     explicit Coordinator(Profile p,FeatureFlags f={}):Coordinator(std::move(p),FromFlags(f)){legacy_batch_override_=true;}
     Coordinator(Profile p,PolicyConfig c,bool secondary_reference=false):debt(c),barrier(c),qos(c),profile_(std::move(p)),flags_(c.Flags()),policy_(c),router_(c),last_epoch_(-c.epoch_ms),secondary_reference_(secondary_reference){c.Validate();}
     ExitDecision PlanStep(const RouterInput &,bool commit=true);
     Admission PlanRecovery(const RecoveryJob &,const AdmissionContext &) const;
+    ChunkEstimate EstimateChunk(const Snapshot &,const ChunkContext &) const;
     bool EpochDue(double now_ms,bool event);
     SpanDebtQueue debt;
     AgentRuntimeAdapter agent;

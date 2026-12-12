@@ -22,7 +22,7 @@ add_library(heteroloop STATIC
   src/runtime/htp_owner.cpp src/runtime/adreno_worker.cpp
   src/backends/mock/mock_backend.cpp src/backends/llama_cpp/adapter.cpp
   src/scheduler/router.cpp src/scheduler/debt.cpp src/scheduler/barrier.cpp src/scheduler/kv_recovery_planner.cpp
-  src/scheduler/qos.cpp src/scheduler/coordinator.cpp
+  src/scheduler/qos.cpp src/scheduler/coordinator.cpp src/scheduler/chunk_cost.cpp
   src/agent/adapter.cpp src/telemetry/json.cpp src/telemetry/emitter.cpp
   src/runtime/profile.cpp src/runtime/policy.cpp src/runtime/session.cpp src/runtime/replay.cpp src/runtime/engine.cpp
   src/runtime/cli_config.cpp src/runtime/generation.cpp src/runtime/token_exit.cpp src/platform/android/probes.cpp
@@ -98,6 +98,16 @@ if(WIN32)
 endif()
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(heteroloop_joint_tests tests/test_joint_router.cpp)
+  target_link_libraries(heteroloop_joint_tests PRIVATE heteroloop)
+  target_compile_definitions(heteroloop_joint_tests PRIVATE HL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+  if(NOT MSVC)
+    target_compile_options(heteroloop_joint_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  foreach(t config closure overlap admission provenance pressure guard retry generation)
+    add_test(NAME joint_${t} COMMAND heteroloop_joint_tests ${t})
+    set_tests_properties(joint_${t} PROPERTIES TIMEOUT 20)
+  endforeach()
   add_executable(heteroloop_resource_tests tests/test_resource_scheduler.cpp)
   target_link_libraries(heteroloop_resource_tests PRIVATE heteroloop)
   target_compile_definitions(heteroloop_resource_tests PRIVATE HL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

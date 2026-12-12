@@ -25,6 +25,8 @@ struct RuntimeConfig {
     bool capture_device_snapshots=false;
     TokenExitPolicy token_exit;
     std::function<void(const StagedResult &,unsigned)> observe_decode; // final result, first attempted depth
+    // Pure preview. Can be called again at the same boundary after a blocked step.
+    std::function<ChunkForecast(const ChunkSignals &)> forecast_chunk;
 };
 // Coordinator calls are confined to the creating thread. There are exactly two device worker threads.
 class HeteroLoopRuntime {
@@ -81,6 +83,10 @@ private:
     void PollCompletion(bool wait=false);
     void FinishRecoveryGate();
     void ReconcileDebt();
+    unsigned ResumeDepth(const Snapshot &,unsigned position) const;
+    AdmissionContext ResourceContext(double now,unsigned length) const;
+    ChunkEstimate EstimateChunk(const Snapshot &,const RouterInput &) const;
+    void TraceChunk(const ChunkEstimate &,const RouterInput &,unsigned first,unsigned actual) const;
     void TrimCheckpoints(bool all);
     bool Repair(unsigned position,unsigned target);
     bool Promote(const GraphRequest &,const std::vector<float> &);

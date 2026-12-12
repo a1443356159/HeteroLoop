@@ -1,0 +1,127 @@
+#include "scheduler/coordinator.h"
+#include "scheduler/kv_recovery_planner.h"
+#include <algorithm>
+#include <cmath>
+
+namespace heteroloop {
+void ChunkForecast::Validate() const {
+    const auto probability=[](double v){return std::isfinite(v)&&v>=0&&v<=1;};
+    if(!probability(future_demand_probability)||!std::isfinite(predicted_tool_window_ms)||
+       predicted_tool_window_ms<0||predicted_tool_window_ms>1000000||
+       (exit_risk&&!std::all_of(exit_risk->begin(),exit_risk->end(),probability)))
+        throw std::invalid_argument("invalid chunk forecast");
+}
+
+ChunkEstimate Coordinator::EstimateChunk(const Snapshot & s,const ChunkContext & x) const {
+    x.forecast.Validate();
+    if(s.length>=kContextLimit||x.resume_depth.size()!=s.length||
+       !std::isfinite(x.optional_delay_ms)||x.optional_delay_ms<0)
+        throw std::invalid_argument("invalid chunk context");
+
+    // Price one boundary token against a single future Strict read. A longer
+    // horizon requires a predictor of stage length and within-chunk escalation.
+    ChunkEstimate result;
+    result.forecast=x.forecast;
+    const auto & resources=x.resources;
+    result.inflation=std::isfinite(resources.rho_htp)?std::max(1.0,resources.rho_htp):1.0;
+    const unsigned length=s.length+1;
+    const double round=profile_.HtpRound(length)*result.inflation;
+    const unsigned limit=policy_.span_coalescing?policy_.max_span_len:1;
+    const auto closure=s.length?KvRecoveryPlanner::Plan(s,{{s.length-1,kRounds}},limit):KvRecoveryPlan{};
+    result.closure_rounds=closure.closure_missing;
+
+    const char * unavailable=nullptr;
+    if(!policy_.debt_aware_router)unavailable="debt_disabled";
+    else if(!x.forecast.future_demand_probability)unavailable="no_future_demand";
+    else if(x.stage!=AgentStage::TOOL_CALL||!x.forecast.predicted_tool_window_ms)unavailable="no_predicted_wait";
+    else if(!flags_.hetero_repair||policy_.timing_policy=="on_demand")unavailable="no_prescheduling";
+    else if(resources.qos>=QoS::RED)unavailable="pressure_stop";
+    else if(!resources.probe_known&&resources.qos==QoS::GREEN)unavailable="no_resource_sample";
+    else if(x.recovery_busy)unavailable="outstanding_recovery";
+    else if(x.optional_delay_ms>=x.forecast.predicted_tool_window_ms)unavailable="cooldown";
+    else result.budget_ms=x.forecast.predicted_tool_window_ms-x.optional_delay_ms;
+
+    for(unsigned d=1;d<=kRounds;++d){
+        auto & cost=result.costs[d-1];
+        const auto measured=profile_.GetProfile("htp_T"+std::to_string(d)+(length<=512?"_L512":"_L2048"));
+        cost.depth_profiled=measured.has_value();
+        cost.decode_ms=measured?*measured*result.inflation:d*round;
+        if(x.forecast.exit_risk)cost.risk_ms=policy_.risk_lambda*x.forecast.exit_risk->at(d-1);
+
+        // Split the native closure at the candidate's required historical
+        // depth. A missing checkpoint replays from zero, including ready KV.
+        const auto required=x.full_history_on_gap&&s.exact_prefix[d-1]<s.length?kRounds:d;
+        auto free=x.free_checkpoints;
+        std::vector<RecoveryJob> future;
+        const auto append=[&](unsigned position,unsigned ready,unsigned resume){
+            if(ready==kRounds)return;
+            cost.future_rounds+=kRounds-resume;
+            cost.replay_rounds+=ready-resume;
+            if(!future.empty()&&future.back().end==position&&future.back().current_depth==resume&&
+               future.back().end-future.back().begin<limit){
+                ++future.back().end;
+            }else{
+                RecoveryJob job;
+                job.begin=position;job.end=position+1;job.current_depth=resume;
+                future.push_back(job);
+            }
+        };
+        for(const auto & span:closure.spans)for(unsigned p=span.begin;p<span.end;++p){
+            unsigned ready=span.ready_depth,resume=x.resume_depth[p];
+            if(resume>ready)resume=0;
+            if(ready<required){
+                cost.mandatory_rounds+=required-resume;
+                cost.replay_rounds+=ready-resume;
+                if(resume)++free;
+                ready=required;resume=0;
+                if(ready<kRounds&&free){--free;resume=ready;}
+            }
+            append(p,ready,resume);
+        }
+        append(s.length,d,free?d:0);
+        cost.mandatory_ms=cost.mandatory_rounds*round;
+
+        // Unscheduled work uses the synchronous native catch-up cost. Replace
+        // it batch by batch only while a legal speculative window remains.
+        unsigned remaining=cost.future_rounds;
+        auto ctx=resources;
+        ctx.context_length=length;ctx.strict=true;ctx.calibrated_strict=false;
+        ctx.tool_wait=true;ctx.htp_busy=false;ctx.deep_demand=true;
+        ctx.need=RecoveryNeed::ToolDeadline;ctx.remaining_window_ms=result.budget_ms;
+        if(remaining)cost.window_reason=unavailable?unavailable:"available";
+        double secondary_delay=0;
+        for(auto & job:future){
+            while(job.begin<job.end&&ctx.remaining_window_ms>0){
+                if(!policy_.TimingReady(job.begin,length,true,false,true)){
+                    cost.window_reason="timing_policy";ctx.remaining_window_ms=0;break;
+                }
+                ctx.resumable_tokens=job.current_depth?job.end-job.begin:0;
+                ctx.secondary_available=resources.secondary_available&&secondary_delay<=0;
+                const auto plan=PlanRecovery(job,ctx);
+                cost.window_reason=plan.reason;
+                if(plan.action!=Affinity::GPU_BACKFILL&&plan.action!=Affinity::HTP_REPAIR){
+                    ctx.remaining_window_ms=0;break;
+                }
+                if(plan.action==Affinity::GPU_BACKFILL){
+                    ++cost.secondary_batches;
+                    if(ctx.qos==QoS::YELLOW&&flags_.resource_admission)secondary_delay=policy_.yellow_batch_gap_ms;
+                }else ++cost.primary_batches;
+                remaining-=plan.batch*(kRounds-job.current_depth);
+                job.begin+=plan.batch;
+                cost.future_ms+=plan.predicted_ms;
+                cost.masked_ms+=std::min(ctx.remaining_window_ms,plan.predicted_ms);
+                const double gap=ctx.qos==QoS::YELLOW&&!ctx.probe_known?policy_.yellow_batch_gap_ms:0;
+                ctx.remaining_window_ms=std::max(0.0,ctx.remaining_window_ms-plan.predicted_ms-gap);
+                secondary_delay-=plan.predicted_ms+gap;
+            }
+            if(ctx.remaining_window_ms<=0)break;
+        }
+        cost.future_ms+=remaining*round;
+        if(policy_.debt_aware_router)
+            cost.expected_stall_ms=x.forecast.future_demand_probability*std::max(0.0,cost.future_ms-cost.masked_ms);
+        cost.score_ms=cost.decode_ms+cost.mandatory_ms+cost.risk_ms+cost.expected_stall_ms;
+        if(!std::isfinite(cost.score_ms))throw std::invalid_argument("nonfinite chunk cost");
+    }
+    return result;
+}
+} // namespace heteroloop

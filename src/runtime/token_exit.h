@@ -14,6 +14,8 @@ struct TokenExitPolicy {
     std::string history_repair="incremental"; // continue_full and restart_full are ablations
     bool chunk_router=false;
     unsigned tool_call_kv_depth=4,final_response_kv_depth=4;
+    bool joint_scheduling=false;
+    double predicted_tool_window_ms=0; // pre-issue hint, independent of the actual tool duration
     void Validate() const;
     Json ToJson() const;
     static TokenExitPolicy Load(const std::string &);

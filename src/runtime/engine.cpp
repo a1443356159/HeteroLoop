@@ -18,6 +18,7 @@ RuntimeConfig HeteroLoopRuntime::Normalize(RuntimeConfig c) {
     if(c.flags.profile_only!=defaults.profile_only)c.policy.profile_only=c.flags.profile_only;
     c.policy.allow_b8=c.policy.allow_b8||c.allow_b8;c.policy.Validate();c.flags=c.policy.Flags();c.allow_b8=c.policy.allow_b8;
     c.token_exit.Validate();
+    if(c.forecast_chunk&&!c.token_exit.joint_scheduling)throw std::invalid_argument("chunk forecast requires joint scheduling");
     if(c.token_exit.enabled&&(!c.policy.adaptive_depth||c.policy.fixed_output_depth||c.policy.htp_full))throw std::invalid_argument("token exit requires adaptive custom policy without a fixed depth");
     if(c.token_exit.enabled&&c.token_exit.min_depth==1&&!c.policy.allow_r1_exit)throw std::invalid_argument("R1 token exit requires allow_r1_exit");
     return c;
@@ -102,6 +103,55 @@ StagedResult HeteroLoopRuntime::ProbeReference(int32_t token) {
     auto result=htp_->Submit(std::move(*view.request)).get();
     result.hidden.clear();result.slices.clear();return result;
 }
+ChunkEstimate HeteroLoopRuntime::EstimateChunk(const Snapshot & s,const RouterInput & input) const {
+    ChunkContext ctx;
+    ctx.stage=input.stage;
+    ctx.resources=ResourceContext(now_,s.length);
+    if(config_.forecast_chunk){
+        ChunkSignals signals;
+        signals.position=s.length;signals.stage=input.stage;signals.exact_prefix=s.exact_prefix;
+        signals.qos=ctx.resources.qos;signals.evidence_known=ctx.resources.probe_known;
+        signals.rho_htp=std::isfinite(rho_htp_)&&rho_htp_>0?rho_htp_:1;
+        if(latest_features_&&features_epoch_==s.prefix_epoch&&latest_features_->observed_position<s.length)
+            signals.previous=*latest_features_;
+        ctx.forecast=config_.forecast_chunk(signals);
+    }else{
+        ctx.forecast.future_demand_probability=input.future_demand_probability;
+        if(input.stage==AgentStage::TOOL_CALL)
+            ctx.forecast.predicted_tool_window_ms=config_.token_exit.predicted_tool_window_ms;
+    }
+    ctx.recovery_busy=gate_||read_demand_||blocked_target_||!queued_targets_.empty();
+    ctx.full_history_on_gap=config_.token_exit.history_repair!="incremental";
+    if(ctx.resources.qos==QoS::YELLOW&&!ctx.resources.probe_known)
+        ctx.optional_delay_ms=std::max(0.0,next_optional_ms_-now_);
+    ctx.free_checkpoints=pool_->Counts()[static_cast<size_t>(LeaseState::Free)];
+    ctx.resume_depth.resize(s.length);
+    for(const auto & c:checkpoints_)if(c.first<s.length)ctx.resume_depth[c.first]=ResumeDepth(s,c.first);
+    return coordinator_.EstimateChunk(s,ctx);
+}
+void HeteroLoopRuntime::TraceChunk(const ChunkEstimate & e,const RouterInput & in,unsigned first,unsigned actual) const {
+    Json::Array candidates;
+    for(unsigned d=config_.token_exit.min_depth;d<=kRounds;++d){
+        const auto & c=e.costs[d-1];
+        candidates.emplace_back(Json::Object{
+            {"depth",int(d)},{"eligible",d>=chunk_.eligible_floor()},{"decode_ms",c.decode_ms},{"depth_profiled",c.depth_profiled},
+            {"mandatory_rounds",int(c.mandatory_rounds)},{"mandatory_ms",c.mandatory_ms},
+            {"future_rounds",int(c.future_rounds)},{"replay_rounds",int(c.replay_rounds)},
+            {"future_ms",c.future_ms},{"masked_ms",c.masked_ms},{"window_reason",c.window_reason},
+            {"primary_batches",int(c.primary_batches)},{"secondary_batches",int(c.secondary_batches)},
+            {"expected_stall_ms",c.expected_stall_ms},{"risk_ms",c.risk_ms},{"score_ms",c.score_ms}});
+    }
+    config_.telemetry->Emit("chunk_plan",now_,{
+        {"session",session_id_},{"position",int(in.position)},{"stage",int(in.stage)},
+        {"forecast_source",config_.forecast_chunk?"callback":"stage_hint"},
+        {"future_demand_probability",e.forecast.future_demand_probability},
+        {"predicted_tool_window_ms",e.forecast.predicted_tool_window_ms},{"budget_ms",e.budget_ms},
+        {"exit_risk_supplied",bool(e.forecast.exit_risk)},{"pending_rounds",int(in.pending_debt)},
+        {"closure_rounds",int(e.closure_rounds)},{"resource_qos",int(in.qos)},{"qos_reason",qos_reason()},
+        {"evidence_known",coordinator_.qos.evidence_known()},{"primary_inflation",e.inflation},
+        {"cost_calibrated",false},{"quality_calibrated",false},{"candidates",std::move(candidates)},
+        {"default_depth",int(first)},{"actual_depth",int(actual)},{"guard_escalated",actual>first}});
+}
 StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
     CheckCoordinator();PollCompletion();
     if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
@@ -109,15 +159,22 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
     if(!device_admission_open_||memory_->urgent()||coordinator_.qos.tier()==QoS::URGENT)return {StepStatus::Blocked,0,0,{}};
     auto s=kv_->AcquireSnapshot();input.position=s.length;input.stage=coordinator_.agent.stage();input.qos=coordinator_.qos.tier();input.pending_debt=coordinator_.debt.pending_rounds();
     if(!input.features.valid)input.features=LatestFeatures();
-    future_deep_=input.future_demand_probability>=config_.policy.future_demand_threshold;
+    if(!config_.token_exit.joint_scheduling)
+        future_deep_=input.future_demand_probability>=config_.policy.future_demand_threshold;
     const bool token_exit=config_.token_exit.enabled;
     const bool protected_stage=config_.policy.stage_prior_enabled&&(input.stage==AgentStage::PLANNING||input.stage==AgentStage::RESULT_REASONING);
     auto step_policy=config_.token_exit;
     const bool guarded=token_exit&&step_policy.chunk_router;
     auto proposal=chunk_;
-    if(guarded&&input.stage!=AgentStage::TOOL_WAIT)
-        step_policy.min_depth=proposal.Plan(input,step_policy.min_depth,config_.policy);
     const bool force_full=protected_stage||input.protect_output;
+    std::optional<ChunkEstimate> joint;
+    if(guarded&&input.stage!=AgentStage::TOOL_WAIT){
+        if(step_policy.joint_scheduling&&input.has_cost_estimate)throw std::invalid_argument("conflicting chunk cost sources");
+        if(step_policy.joint_scheduling&&!force_full&&s.length<config_.capacity&&proposal.AtBoundary(input,config_.policy))
+            joint=EstimateChunk(s,input);
+        step_policy.min_depth=proposal.Plan(input,step_policy.min_depth,config_.policy,joint?&*joint:nullptr);
+        if(proposal.demand_probability())input.future_demand_probability=*proposal.demand_probability();
+    }
     const auto decision=token_exit?ExitDecision{force_full?4:step_policy.min_depth,4,false,input.stage!=AgentStage::TOOL_WAIT}:coordinator_.PlanStep(input,false);
     if(!decision.decode_allowed)return {StepStatus::Blocked,0,0,{}};
     const bool low_risk=!input.protect_output&&input.features.valid&&input.features.calibrated_low_risk&&!input.features.protected_slot&&
@@ -148,17 +205,21 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
         [this]{return !cancelled_&&device_admission_open_&&!memory_->urgent()&&coordinator_.qos.tier()!=QoS::URGENT;},restore):
         session_->AdvanceStep({session_id_,s.prefix_epoch,s.length},token,decision.target_out_depth,mode,low_risk);
     if(out.status!=StepStatus::Produced)return out;
+    if(step_policy.joint_scheduling)
+        future_deep_=input.future_demand_probability>=config_.policy.future_demand_threshold;
     if(!token_exit)(void)coordinator_.PlanStep(input);
     const auto actual_depth=out.result.request.r_end;
     if(guarded){
         const bool calm=!force_full&&CheckTokenConfidence(config_.token_exit,out.result.features,s.length,actual_depth).exit;
         proposal.Observe(actual_depth,calm,config_.policy);
         chunk_=proposal;
+        if(config_.telemetry&&joint)TraceChunk(*joint,input,step_policy.min_depth,actual_depth);
         if(config_.telemetry)config_.telemetry->Emit("chunk_commit",now_,{
             {"session",session_id_},{"position",int(s.length)},{"chunk_begin",int(chunk_.begin())},
             {"stage",int(input.stage)},{"default_depth",int(step_policy.min_depth)},{"actual_depth",int(actual_depth)},
             {"protected",force_full},{"guard_escalated",!force_full&&actual_depth>step_policy.min_depth},
-            {"cost_estimate_supplied",input.has_cost_estimate},{"optional_kv_depth",int(recovery_depth())},
+            {"cost_estimate_supplied",input.has_cost_estimate||bool(joint)},{"joint_chunk_active",bool(chunk_.demand_probability())},
+            {"optional_kv_depth",int(recovery_depth())},
             {"quality_calibrated",false}});
     }
     if(!token_exit)work_.foreground+=actual_depth;
@@ -199,11 +260,7 @@ GraphRequest HeteroLoopRuntime::RecoveryRequest(unsigned begin,unsigned end) {
 GraphRequest HeteroLoopRuntime::RepairRequest(unsigned begin,unsigned end,unsigned target) {
     const auto i=checkpoints_.find(begin);auto s=kv_->AcquireSnapshot();GraphRequest r;
     bool resume=i!=checkpoints_.end()&&i->second.depth<target;
-    for(unsigned p=begin;resume&&p<end;++p){
-        const auto c=checkpoints_.find(p);
-        resume=c!=checkpoints_.end()&&c->second.depth==i->second.depth&&c->second.epoch==s.prefix_epoch;
-        if(resume){const auto & slot=s.slots[p][c->second.depth-1];resume=strict_slot(slot)&&slot.version==c->second.version;}
-    }
+    for(unsigned p=begin;resume&&p<end;++p)resume=ResumeDepth(s,p)==i->second.depth;
     if(resume)r=RecoveryRequest(begin,end);
     else {
         // Replay fixed committed token inputs. Never sample or emit a second output/tool call.
@@ -315,15 +372,19 @@ BarrierDecision HeteroLoopRuntime::EnsureRead(const ReadContract & contract,doub
         return {BarrierAction::Blocked,decision.first_gap,decision.debt};
     return kv_->CheckRead(contract,config_.policy,blocked_ms,hard);
 }
+unsigned HeteroLoopRuntime::ResumeDepth(const Snapshot & s,unsigned p) const {
+    const auto i=checkpoints_.find(p);
+    if(p>=s.length||i==checkpoints_.end())return 0;
+    const auto & c=i->second;
+    const auto & slot=s.slots[p][c.depth-1];
+    return c.epoch==s.prefix_epoch&&strict_slot(slot)&&slot.version==c.version&&slot.epoch==c.epoch?c.depth:0;
+}
 void HeteroLoopRuntime::ReconcileDebt(){
     const auto s=kv_->AcquireSnapshot();
     coordinator_.debt.Reconcile(s);
     for(auto i=checkpoints_.begin();i!=checkpoints_.end();){
         const auto & c=i->second;
-        if(i->first<s.length&&c.epoch==s.prefix_epoch){
-            const auto & slot=s.slots[i->first][c.depth-1];
-            if(strict_slot(slot)&&slot.version==c.version&&slot.epoch==c.epoch){++i;continue;}
-        }
+        if(ResumeDepth(s,i->first)){++i;continue;}
         pool_->Release(c.lease);i=checkpoints_.erase(i);++work_.stale_checkpoints;
     }
 }
@@ -477,6 +538,18 @@ void HeteroLoopRuntime::PollCompletion(bool wait) {
     }
     memory_->Release(pending_->memory,true);pending_.reset();FinishRecoveryGate();
 }
+AdmissionContext HeteroLoopRuntime::ResourceContext(double now,unsigned length) const {
+    AdmissionContext ctx;
+    ctx.now_ms=now;ctx.qos=coordinator_.qos.tier();
+    ctx.idle=last_idle_;ctx.allow_b8=config_.allow_b8;ctx.context_length=length;
+    ctx.capture_snapshot=config_.capture_device_snapshots;
+    ctx.probe_known=coordinator_.qos.evidence_known();
+    ctx.headroom_bytes=memory_->headroom();
+    ctx.words_per_layer=config_.words_per_layer;
+    ctx.secondary_available=now>=next_gpu_ms_&&!gpu_->circuit_open();
+    ctx.rho_htp=rho_htp_;
+    return ctx;
+}
 void HeteroLoopRuntime::Tick(double now,bool event) {
     CheckCoordinator();now_=now;PollCompletion();ReconcileDebt();if(cancelled_||pending_||htp_pending_||!device_admission_open_||coordinator_.qos.tier()==QoS::URGENT||!coordinator_.EpochDue(now,event))return;
     auto s=kv_->AcquireSnapshot();unsigned frontier=s.exact_prefix[3];
@@ -516,9 +589,9 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
     const bool wait=stage==AgentStage::TOOL_WAIT;
     const bool predicted=wait||stage==AgentStage::TOOL_CALL||future_deep_;
     if(!config_.policy.TimingReady(job->begin,s.length,wait,deep_read,predicted))return;
-    AdmissionContext ctx;ctx.now_ms=now;ctx.qos=coordinator_.qos.tier();ctx.strict=job->policy==ReadMode::STRICT_RECOVERY;
+    auto ctx=ResourceContext(now,s.length);
+    ctx.strict=job->policy==ReadMode::STRICT_RECOVERY;
     ctx.calibrated_strict=job->id&&read_calibrated_;
-    ctx.idle=last_idle_;ctx.allow_b8=config_.allow_b8;ctx.context_length=s.length;
     ctx.tool_wait=coordinator_.agent.stage()==AgentStage::TOOL_WAIT;ctx.htp_busy=!ctx.tool_wait;ctx.deep_demand=ctx.tool_wait||coordinator_.agent.stage()==AgentStage::RESULT_REASONING||coordinator_.agent.stage()==AgentStage::TOOL_CALL;
     ctx.deep_demand=ctx.deep_demand||future_deep_||read_demand_||explicit_request;
     ctx.remaining_window_ms=coordinator_.agent.RemainingWindowMs(now);
@@ -528,20 +601,14 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
     // candidate with the same prefix of compatible checkpoints as RepairRequest.
     unsigned resumable=0;
     for(unsigned p=job->begin;p<job->end;++p){
-        const auto i=checkpoints_.find(p);
-        if(i==checkpoints_.end()||i->second.depth>=job->target_depth)break;
-        if(!resumable)job->current_depth=i->second.depth;
-        if(i->second.depth!=job->current_depth)break;
+        const auto depth=ResumeDepth(s,p);
+        if(!depth||depth>=job->target_depth)break;
+        if(!resumable)job->current_depth=depth;
+        if(depth!=job->current_depth)break;
         ++resumable;
     }
     ctx.resumable_tokens=resumable;
-    ctx.capture_snapshot=config_.capture_device_snapshots;
-    ctx.probe_known=coordinator_.qos.evidence_known();
     if(!ctx.probe_known&&ctx.qos==QoS::YELLOW&&!read_demand_&&now<next_optional_ms_)return;
-    ctx.headroom_bytes=memory_->headroom();
-    ctx.words_per_layer=config_.words_per_layer;
-    ctx.secondary_available=now>=next_gpu_ms_&&!gpu_->circuit_open();
-    ctx.rho_htp=rho_htp_;
     if(config_.policy.timing_policy!="demand_aware")ctx.deep_demand=true;
     const auto plan=coordinator_.PlanRecovery(*job,ctx);
     if(config_.telemetry)config_.telemetry->Emit("recovery_admission",now_,{

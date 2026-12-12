@@ -358,6 +358,9 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
             RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;
             config.physical_memory=memory;config.capture_device_snapshots=true;config.telemetry=&out;
             if(!baseline&&!c.token_exit_file.empty())config.token_exit=TokenExitPolicy::Load(c.token_exit_file);
+            // Completion scoring reuses TOOL_CALL for its permissive exit policy
+            // but has no subsequent tool dispatch or overlap opportunity.
+            if(!repaired)config.token_exit.predicted_tool_window_ms=0;
             HtpInflationTracker inflation(profile);ForegroundFrameProbe foreground(c.probe_timeout_ms);ProcMemReader proc;
             bind_probes(c,config,inflation,foreground,out);
             HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);

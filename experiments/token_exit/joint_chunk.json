@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "min_depth": 2,
+  "signals": "logits",
+  "max_entropy": 3.0,
+  "min_margin": 0.15,
+  "history_repair": "incremental",
+  "chunk_router": true,
+  "joint_scheduling": true,
+  "predicted_tool_window_ms": 40,
+  "tool_call_kv_depth": 3,
+  "final_response_kv_depth": 2
+}
