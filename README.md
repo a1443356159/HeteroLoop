@@ -8,6 +8,8 @@ The [latest design cross-check](docs/V1_RUNTIME_CROSSCHECK.md) covers dynamic ex
 
 The [multi-turn Agent loop](docs/AGENT_LOOP.md) supports model-selected local tools, protected structured arguments, result prefill and exact-prefix reuse. Both device CLIs expose `--mode agent`. The [paired verification record](docs/AGENT_LOOP_CHECKS.json) separates task answers, tool execution and KV work.
 
+The [CUDA Agent packing checks](docs/CUDA_AGENT_PACKING.md) combine confidence-based token continuation, real tool execution and up to three historical recoveries per AR step. Use `--agent-handoff 1` for a known follow-up that requires exact history. The default keeps native suffix prefill available.
+
 ## Host build
 
 Windows: CMake 3.21+, Ninja and either MinGW GCC 13+ or MSVC 2022. Run in a compiler-enabled terminal from this directory. Python 3 is optional; it adds three validation tests. MinGW executables link their runtime statically to avoid conflicting C++ DLLs on PATH. Unicode Windows paths are supported.
