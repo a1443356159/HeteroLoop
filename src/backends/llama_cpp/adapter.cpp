@@ -12,6 +12,7 @@ void LlamaCppAdapter::BindOwner(std::thread::id id){
 }
 StagedResult LlamaCppAdapter::Execute(const GraphRequest & r){
     AssertOwner();validate_graph(r,gpu_);
+    if(gpu_&&r.prefill)throw std::logic_error("primary prefill only");
     if(r.snapshot.reference_domain!=reference_domain())throw std::logic_error("backend/KV reference domain mismatch");
     auto x=hooks_.run(r);
     if(x.request.id!=r.id||x.request.revision!=r.revision||x.request.device_generation!=r.device_generation)x.status=BackendStatus::STALE_GENERATION;

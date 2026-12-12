@@ -176,6 +176,7 @@ AgentTurn AgentLoop::Run(const AgentTokens & prompt,const AgentOptions & options
        options.min_calls>options.max_calls||options.max_calls>32||!options.max_action_tokens||
        options.max_action_tokens>kContextLimit||!options.max_result_tokens||options.max_result_tokens>kContextLimit||
        !options.timeout_ms||options.timeout_ms>600000)throw std::invalid_argument("invalid agent turn or budget");
+    (void)runtime_.PrefillWidth(1,options.prefill_batch);
     running_=true;++turn_;revision_=0;
     AgentTurn out;out.transcript=prompt;
     std::map<std::pair<std::string,std::string>,Json> results; // scoped to one user turn
@@ -187,10 +188,21 @@ AgentTurn AgentLoop::Run(const AgentTokens & prompt,const AgentOptions & options
             if(!result)Event(AgentStage::PLANNING,AgentEventKind::StartRequest);
             const unsigned n=unsigned(out.transcript.size())-keep;
             out.reused+=keep;out.prefilled+=n;
-            StepOutput step;
-            for(unsigned p=keep;p<out.transcript.size();++p)step=Step(out.transcript[p],true);
+            StepOutput step;unsigned graphs=0;
+            for(unsigned p=keep;p<out.transcript.size();){
+                ++graphs;
+                if(options.prefill_batch==1||runtime_.snapshot().layout.segmented()){
+                    step=Step(out.transcript[p++],true);continue;
+                }
+                Observe();
+                const auto b=runtime_.PrefillWidth(unsigned(out.transcript.size())-p,options.prefill_batch);
+                step=runtime_.Prefill(AgentTokens(out.transcript.begin()+p,out.transcript.begin()+p+b));
+                if(step.status!=StepStatus::Produced)throw std::runtime_error("agent prefill failed");
+                p+=b;
+            }
             Trace("agent_prefill",{{"result",result},{"reused",int(keep)},{"evaluated",int(n)},
-                {"length",int(out.transcript.size())},{"elapsed_ms",Now()-before}});
+                {"length",int(out.transcript.size())},{"graphs",int(graphs)},{"batch_limit",int(options.prefill_batch)},
+                {"elapsed_ms",Now()-before}});
             return step;
         };
         auto step=prefill(false);

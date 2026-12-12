@@ -71,6 +71,24 @@ ProcMemSample ProcMemReader::Read() const {
     s.smaps_known=p.count("Pss:")&&p.count("Rss:")&&p.count("Private_Dirty:");
     if(s.smaps_known){s.pss=p.at("Pss:");s.rss=p.at("Rss:");s.private_dirty=p.at("Private_Dirty:");}return s;
 }
+ProcMemSample ReadAvailableMemory(){
+#if defined(_WIN32) && !defined(__ANDROID__)
+    return ReadSystemMemory();
+#else
+    // Per-graph CUDA admission needs fresh MemAvailable, not a process-wide
+    // page-table walk. Full observations still collect RSS/PSS independently.
+    ProcMemSample s;std::ifstream in("/proc/meminfo");std::string line;
+    while(std::getline(in,line)){
+        if(line.rfind("MemAvailable:",0)!=0)continue;
+        std::istringstream fields(line.substr(13));std::string amount,unit,extra;
+        if((fields>>amount>>unit)&&unit=="kB"&&!(fields>>extra)&&amount.find_first_not_of("0123456789")==std::string::npos){
+            try{const auto kib=std::stoull(amount);if(kib<=UINT64_MAX/1024){s.mem_available=kib*1024;s.mem_known=true;}}catch(const std::exception &){}
+        }
+        break;
+    }
+    return s;
+#endif
+}
 ProcMemSample ReadSystemMemory() {
 #if defined(_WIN32) && !defined(__ANDROID__)
     MEMORYSTATUSEX status{};status.dwLength=sizeof(status);ProcMemSample s;

@@ -35,6 +35,7 @@ DeviceMode ParseDeviceMode(const std::string & s) {
     if(s=="weight_audit")return DeviceMode::WeightAudit;
     if(s=="generate")return DeviceMode::Generate;
     if(s=="agent")return DeviceMode::Agent;
+    if(s=="throughput")return DeviceMode::Throughput;
     if(s=="baseline")return DeviceMode::Baseline;
     if(s=="accuracy")return DeviceMode::Accuracy;
     throw std::invalid_argument("unknown device mode "+s);
@@ -46,6 +47,7 @@ const char * DeviceModeName(DeviceMode m) {
     case DeviceMode::Matrix:return "e6_matrix";case DeviceMode::WeightAudit:return "weight_audit";
     case DeviceMode::Generate:return "generate";
     case DeviceMode::Agent:return "agent";
+    case DeviceMode::Throughput:return "throughput";
     case DeviceMode::Baseline:return "baseline";
     case DeviceMode::Accuracy:return "accuracy";
     }
@@ -66,7 +68,7 @@ PolicyConfig CliConfig::Effective(unsigned arm) const {
     p.Validate();return p;
 }
 CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
-    bool agent_option=false;
+    bool agent_option=false,batch_option=false;
     CliConfig c;c.target=target;if(target==CliTarget::Cuda)c.profile="profiles/cuda_accuracy.json";std::vector<std::string> files;const auto schema=PolicyConfig{}.ToJson();
     auto number=[](const std::string & v,double lo,double hi){const auto n=Json::Parse(v).number();if(!std::isfinite(n)||n<lo||n>hi)throw std::invalid_argument("CLI number out of range");return n;};
     for(size_t i=1;i<args.size();++i){
@@ -77,6 +79,15 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
         const auto & v=args[++i];
         if(a=="--profile")c.profile=v;
         else if(a=="--experiment")c.experiment=v;
+        else if(a=="--prefill-batch"&&target!=CliTarget::Replay){
+            const auto n=number(v,1,target==CliTarget::Cuda?128:4);
+            if(n!=std::floor(n)||(target==CliTarget::Android&&n==3))throw std::invalid_argument("invalid prefill batch");
+            c.prefill_batch=unsigned(n);batch_option=true;
+        }
+        else if(a=="--throughput-path"&&target==CliTarget::Cuda){
+            if(v!="native"&&v!="runtime"&&v!="joint"&&v!="continuous"&&v!="serial")throw std::invalid_argument("invalid throughput path");
+            c.throughput_path=v;
+        }
         else if(a=="--dataset-file"&&target!=CliTarget::Replay)c.dataset_file=v;
         else if(a=="--token-exit-config"&&target!=CliTarget::Replay)c.token_exit_file=v;
         else if((a=="--prefix-reuse"||a=="--tool-cache")&&target!=CliTarget::Replay){
@@ -150,7 +161,15 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
     if(c.trace!="A"&&c.trace!="B"&&c.trace!="C")throw std::invalid_argument("trace must be A, B or C");
     if(c.load!="Idle"&&c.load!="Steady-FG"&&c.load!="Burst-FG")throw std::invalid_argument("unknown foreground load");
     if(target!=CliTarget::Replay&&!c.help){
-        if(!c.token_exit_file.empty()&&(c.experiment!="custom"||(c.mode!=DeviceMode::Unit&&c.mode!=DeviceMode::ToolWait&&c.mode!=DeviceMode::Generate&&c.mode!=DeviceMode::Accuracy&&c.mode!=DeviceMode::Agent)))
+        if(batch_option&&c.mode!=DeviceMode::Agent&&c.mode!=DeviceMode::Throughput)throw std::invalid_argument("prefill-batch requires agent or throughput");
+        if(c.mode==DeviceMode::Throughput){
+            if(target!=CliTarget::Cuda||c.throughput_path.empty()||c.capacity!=512||!batch_option)
+                throw std::invalid_argument("CUDA throughput requires explicit path, capacity 512 and prefill-batch");
+            if(c.throughput_path=="joint"){
+                if(c.token_exit_file.empty())throw std::invalid_argument("joint requires a token policy");
+            }else if(!c.Effective(c.ablation).htp_full||!c.token_exit_file.empty())throw std::invalid_argument("throughput control requires B0");
+        }else if(!c.throughput_path.empty())throw std::invalid_argument("throughput-path requires throughput");
+        if(!c.token_exit_file.empty()&&(c.experiment!="custom"||(c.mode!=DeviceMode::Unit&&c.mode!=DeviceMode::ToolWait&&c.mode!=DeviceMode::Generate&&c.mode!=DeviceMode::Accuracy&&c.mode!=DeviceMode::Agent&&c.mode!=DeviceMode::Throughput)))
             throw std::invalid_argument("token-exit-config requires custom unit/toolwait/generate/accuracy/agent mode");
         if(agent_option&&c.mode!=DeviceMode::Agent)throw std::invalid_argument("prefix-reuse and tool-cache are agent controls");
         if(c.mode==DeviceMode::Agent&&c.tool_window_ms>=0)throw std::invalid_argument("agent measures actual tool duration");
@@ -178,7 +197,8 @@ std::string CliHelp(CliTarget t) {
     o<<(t==CliTarget::Replay?"heteroloop_replay [--matrix] [--trace A|B|C] [--load Idle|Steady-FG|Burst-FG]":"heteroloop_android_cli --model GGUF --prompt-file FILE --mode unit|e1_equiv|e4_qos|e52_toolwait|e6_matrix|weight_audit|generate|baseline|accuracy [--max-new-tokens 32] [--tool-result-file FILE] [--foreground-socket PATH] [--capacity 2048] [--cl-cache .cl_cache] [--probe-timeout-ms 1000]");
     o<<" [--experiment ablation|custom] [--profile FILE] [--config FILE] [--ablation B0..B5] [--output JSONL] [--tool-window-ms N] [--warmup-tokens 2] [--measure-tokens 8] [--baseline-order reference_first|runtime_first]\nPrecedence: defaults < B arm < JSON files < CLI; B-arm feature flags and deployment safety bounds cannot be overridden. B0 requires R4; matrix fixes B1..B5 at R2. Custom mode has no B label.\n";
     if(t!=CliTarget::Replay)o<<"  accuracy: --dataset-file JSONL [--max-examples 128] [--accuracy-kind completion|repaired_prefix|progressive_prefix]\n  token adaptive execution: --experiment custom --token-exit-config FILE (optional guarded chunks)\n  generate: --tool-result-file FILE [--tool-call-tokens N]\n  e1_equiv: --e1-recovery-lane primary|secondary\n";
-    if(t!=CliTarget::Replay)o<<"  --mode agent --prompt-file TURNS.json [--prefix-reuse 1|0] [--tool-cache 1|0] [--max-new-tokens N per action]\n";
+    if(t!=CliTarget::Replay)o<<"  --mode agent --prompt-file TURNS.json [--prefix-reuse 1|0] [--tool-cache 1|0] [--max-new-tokens N per action] [--prefill-batch N]\n";
+    if(t==CliTarget::Cuda)o<<"  --mode throughput --throughput-path native|runtime|joint|serial|continuous --capacity 512 --prefill-batch N\n";
     if(t==CliTarget::Android)o<<"  --htp-baseline FILE (uncontended graph references matched to demo_build.json)\n";
     if(t==CliTarget::Cuda)o<<"  CUDA: --cuda-device 0 --cuda-vram-floor-mib 512 (both lanes use this physical GPU)\n"
         <<"  Isolated CUDA probe: --mode accuracy --accuracy-kind kv_invalidation --experiment custom --fixed-output-depth 1|2|3\n";

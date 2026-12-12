@@ -75,7 +75,7 @@ if(HETEROLOOP_LLAMA)
     target_link_libraries(heteroloop PUBLIC ggml-cuda)
     target_compile_definitions(heteroloop PRIVATE HETEROLOOP_CUDA_BACKEND=1)
     # Same source and runtime as the Android CLI; only platform wiring differs.
-    add_executable(heteroloop_cuda_cli tools/heteroloop_android_cli.cpp)
+    add_executable(heteroloop_cuda_cli tools/heteroloop_android_cli.cpp src/experiments/cuda_throughput.cpp)
     target_compile_definitions(heteroloop_cuda_cli PRIVATE HETEROLOOP_CUDA_CLI=1)
     target_link_libraries(heteroloop_cuda_cli PRIVATE heteroloop)
     if(NOT MSVC)

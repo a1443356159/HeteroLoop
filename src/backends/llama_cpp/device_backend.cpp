@@ -19,7 +19,9 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         // Drain it before the worker releases its snapshot and checkpoint leases.
         DrainOnFailure drain{binding->backend};
         StagedResult x;x.request=r;
+        const auto initial=std::chrono::steady_clock::now();
         if(binding->prepare_workspace&&!binding->prepare_workspace()){x.status=BackendStatus::UNAVAILABLE;return x;}
+        const auto importing=std::chrono::steady_clock::now();
         PolicyConfig policy;policy.transport_policy=r.transport_policy;policy.dmabuf_threshold_bytes=r.dmabuf_threshold_bytes;
         auto transfer=[&](TransferDirection direction,size_t bytes){
             const auto mode=AsymmetricTransport::Select(direction,bytes,binding->verified_dmabuf,policy);
@@ -29,6 +31,8 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         if(binding->gpu_worker&&!transfer(TransferDirection::HTP_TO_GPU_PREFIX_MIRROR,size_t(r.read_set.size())*24*4096*2)){x.status=BackendStatus::UNAVAILABLE;return x;}
         if(!binding->model||!binding->backend||!binding->import_snapshot||!binding->import_snapshot(r)){x.status=BackendStatus::INVALID;return x;}
         llama_hl_request q;q.begin=r.begin;q.batch=r.end-r.begin;q.r_begin=r.r_begin;q.r_end=r.r_end;
+        q.prefill=r.prefill;
+        x.import_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-importing).count();
         q.skip_tok_embd=r.skip_tok_embd;q.skip_lm_head=r.skip_lm_head;q.export_features=r.export_features;
         q.token_continuation=r.token_continuation;q.current_round_features=r.current_round_features;q.export_attention_probe=r.export_attention_probe;
         q.graph_cache_enabled=r.graph_cache_enabled&&binding->graph_cache_enabled;
@@ -39,7 +43,10 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         const auto status=llama_hl_run(*binding->model,binding->backend,binding->planes,q,y);
         if(status!=GGML_STATUS_SUCCESS){x.status=BackendStatus::SYNC_FAIL;return x;}
         x.graph_compute_ms=y.graph_compute_ms;
+        x.readback_ms=y.readback_ms;
+        const auto reconciling=std::chrono::steady_clock::now();
         if(binding->reconcile_workspace&&!binding->reconcile_workspace()){x.status=BackendStatus::UNAVAILABLE;return x;}
+        x.workspace_ms=std::chrono::duration<double,std::milli>(importing-initial+std::chrono::steady_clock::now()-reconciling).count();
         x.elapsed_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
         x.hidden=std::move(y.hidden);x.logits=std::move(y.logits);
         const bool complete=r.export_features&&r.r_begin==0&&std::isfinite(y.entropy)&&std::isfinite(y.margin)&&

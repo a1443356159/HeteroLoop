@@ -6,6 +6,9 @@
 #include "platform/sm8850/device_factory.h"
 #include "platform/cuda/device_factory.h"
 #include "experiments/accuracy.h"
+#ifdef HETEROLOOP_CUDA_CLI
+#include "experiments/cuda_throughput.h"
+#endif
 #include "experiments/kv_invalidation.h"
 #include <filesystem>
 #include <fstream>
@@ -470,6 +473,7 @@ static void run_agent(const CliConfig & c,const Profile & profile,const PolicyCo
     for(const auto & turn:turns){
         AgentOptions options;options.reuse_prefix=c.reuse_prefix;options.max_action_tokens=c.max_new_tokens;
         options.reuse_tool_results=c.reuse_tool_results;
+        options.prefill_batch=c.prefill_batch;
         for(const auto & item:turn.object()){
             if(item.first=="user")continue;
             const double n=item.second.number();
@@ -550,6 +554,9 @@ int main(int argc,char ** argv) {
         if(c.mode==DeviceMode::WeightAudit){out.Emit("weight_audit",MonotonicMs(),Sm8850DeviceFactory::AuditWeights().ToJson().object());return 0;}
         if(p.profile_only){out.Emit("policy_config",MonotonicMs(),p.ToJson().object());return 0;}
         if(c.mode==DeviceMode::Accuracy){run_accuracy(c,profile,out);return 0;}
+#ifdef HETEROLOOP_CUDA_CLI
+        if(c.mode==DeviceMode::Throughput){RunCudaThroughput(c,profile,tokens,out);return 0;}
+#endif
         if(c.mode==DeviceMode::Agent){run_agent(c,profile,p,out);return 0;}
         if(c.mode==DeviceMode::Generate){run_generation(c,profile,tokens,out);return 0;}
         if(c.mode==DeviceMode::Baseline){run_baseline(c,profile,tokens,out);return 0;}

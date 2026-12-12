@@ -213,6 +213,61 @@ void HeteroLoopRuntime::TraceChunk(const ChunkEstimate & e,const RouterInput & i
         {"cost_calibrated",false},{"quality_calibrated",false},{"candidates",std::move(candidates)},
         {"default_depth",int(first)},{"actual_depth",int(actual)},{"guard_escalated",actual>first}});
 }
+unsigned HeteroLoopRuntime::PrefillWidth(unsigned remaining,unsigned limit) const {
+    CheckCoordinator();
+    const bool cuda=kv_->reference_domain()==ReferenceDomain::CUDA;
+    if(!limit||limit>(cuda?128u:4u))throw std::invalid_argument("prefill batch outside device limits");
+    if(!remaining)return 0;
+    if(profile_.layout().segmented()||qos()>=QoS::RED)return 1;
+    const auto b=std::min(limit,remaining);
+    return !cuda&&b==3?2:b;
+}
+StepOutput HeteroLoopRuntime::Prefill(const std::vector<int32_t> & inputs){
+    CheckCoordinator();PollCompletion();
+    if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
+    const auto s=kv_->AcquireSnapshot();
+    const auto n=unsigned(inputs.size());
+    const auto stage=coordinator_.agent.stage();
+    if(s.layout.segmented()||inputs.empty()||inputs.size()>config_.capacity-s.length||
+       PrefillWidth(n,n)!=n||(stage!=AgentStage::PLANNING&&stage!=AgentStage::RESULT_REASONING))
+        throw std::invalid_argument("invalid prompt span");
+    if(!device_admission_open_||memory_->urgent()||qos()==QoS::URGENT||config_.flags.profile_only)
+        return {StepStatus::Blocked,0,0,{}};
+    GraphRequest r;r.id=++next_job_;r.prefill=true;r.tokens=inputs;r.begin=s.length;r.end=s.length+n;
+    r.device_generation=htp_->generation();r.snapshot.reference_domain=s.reference_domain;
+    r.export_hidden=false;ConfigureGraph(r,config_.policy);
+    ReadContract read;read.end=s.length;read.round=kRounds;read.prefix_epoch=s.prefix_epoch;
+    auto strict=config_.policy;strict.barrier_mode_override="strict";strict.allow_calibrated_gpu_strict=false;
+    // Allow for the returned FP16 planes, bulk transfer scratch and a single vocabulary projection.
+    static std::atomic<uint64_t> serial{0};
+    auto lease=memory_->Reserve("prefill.staging."+std::to_string(++serial),(uint64_t(n)+4)*MiB);
+    if(!lease)return {StepStatus::Blocked,0,0,{}};
+    auto charge=std::shared_ptr<void>(new MemoryLease(*lease),[mem=memory_](void * p){
+        auto * l=static_cast<MemoryLease *>(p);mem->Release(*l,true);delete l;
+    });
+    auto view=kv_->AcquireRead(std::move(r),read,strict);
+    if(!view.request)return {StepStatus::Blocked,0,0,{}};
+    struct Cancel {KvManager & kv;const GraphRequest & r;~Cancel(){kv.Cancel(r);}} cancel{*kv_,*view.request};
+    auto x=htp_->Submit(*view.request).get();
+    if(x.status!=BackendStatus::OK||x.logits.empty()||
+       !std::all_of(x.logits.begin(),x.logits.end(),[](float f){return std::isfinite(f);}))
+        return {StepStatus::Error,0,0,{}};
+    const int32_t next=int32_t(std::max_element(x.logits.begin(),x.logits.end())-x.logits.begin());
+    // Move the large staging buffer through the normal publication channel.
+    StagedResult payload;payload.request=x.request;payload.slices=std::move(x.slices);
+    payload.status=x.status;payload.numeric=x.numeric;payload.reference_domain=x.reference_domain;
+    payload.staging_visible=x.staging_visible;
+    if(htp_->Commit(std::move(payload)).get()!=CommitStatus::Committed)return {StepStatus::Error,0,0,{}};
+    const auto seq=kv_->Receipt(*view.request).value().commit_seq;
+    x.request.snapshot_rows.reset();x.request.snapshot_slices.reset();x.request.snapshot_reservation.reset();
+    x.request.kv_transaction.reset();x.host_reservation=std::move(charge);
+    tokens_.insert(tokens_.end(),inputs.begin(),inputs.end());chunk_={};latest_features_.reset();
+    work_.foreground+=n*kRounds;work_.committed_foreground+=n*kRounds;
+    if(config_.telemetry)config_.telemetry->Emit("prefill_batch",now_,{{"begin",int(s.length)},{"tokens",int(n)},
+        {"depth",int(kRounds)},{"graph_ms",x.graph_compute_ms},{"backend_ms",x.backend_wall_ms},
+        {"readback_ms",x.readback_ms},{"import_ms",x.import_ms},{"workspace_ms",x.workspace_ms}});
+    return {StepStatus::Produced,next,seq,std::move(x)};
+}
 StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
     CheckCoordinator();PollCompletion();
     if(cancelled_)return {StepStatus::Cancelled,0,0,{}};

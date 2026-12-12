@@ -1,5 +1,5 @@
 #pragma once
-#include "runtime/types.h"
+#include "runtime/kv_manager.h"
 
 namespace heteroloop {
 // Owned by one backend thread and one set of persistent private planes.
@@ -9,12 +9,20 @@ class PlaneResidency {
     std::shared_ptr<const int> owner_;
     uint64_t epoch_=0,generation_=0;
     std::vector<std::array<uint64_t,kRounds>> versions_;
+    std::shared_ptr<KvTransaction> pending_;
+    unsigned begin_=0,end_=0,first_=0,last_=0;
 public:
     void Begin(const GraphRequest & r){
         if(!r.snapshot.owner||r.snapshot.owner!=owner_||r.snapshot.prefix_epoch!=epoch_||r.device_generation!=generation_){
             owner_=r.snapshot.owner;epoch_=r.snapshot.prefix_epoch;generation_=r.device_generation;
             versions_.assign(r.snapshot.slots.size(),{});
+        }else if(const auto version=PublishedRowVersion(pending_)){
+            // This private buffer has not run another graph since the staged
+            // write. A commit receipt proves the manager accepted its bytes.
+            for(unsigned p=begin_;p<end_&&p<versions_.size();++p)
+                for(unsigned q=first_;q<last_;++q)versions_[p][q]=version;
         }
+        pending_=r.kv_transaction;begin_=r.begin;end_=r.end;first_=r.r_begin;last_=r.r_end;
         for(unsigned p=r.begin;p<r.end&&p<versions_.size();++p)versions_[p]={};
     }
     bool Hit(const ReadStamp & s) const {

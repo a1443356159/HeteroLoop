@@ -32,6 +32,7 @@ struct AgentOptions {
     unsigned timeout_ms=30000;
     bool reuse_prefix=true;
     bool reuse_tool_results=true;
+    unsigned prefill_batch=1;
 };
 struct AgentHooks {
     std::function<double()> now_ms;

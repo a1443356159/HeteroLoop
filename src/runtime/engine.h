@@ -38,6 +38,9 @@ public:
     EventDisposition SubmitAgentEvent(const AgentEvent &,bool defer_tool_tick=false);
     unsigned AlignPrompt(const std::string & session,const std::vector<int32_t> & prompt,bool reuse);
     StepOutput AdvanceStep(int32_t token,RouterInput input);
+    // One atomic Full R4 append for known inputs. Never invokes a sampler or tool.
+    StepOutput Prefill(const std::vector<int32_t> & inputs);
+    unsigned PrefillWidth(unsigned remaining,unsigned limit) const;
     // Diagnostic R4 read of the current canonical prefix. Runs the real owner
     // and admission path but cancels its ticket: no token/KV/Agent publication.
     StagedResult ProbeReference(int32_t token);

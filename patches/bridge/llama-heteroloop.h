@@ -19,6 +19,7 @@ struct llama_hl_request {
     unsigned begin=0,batch=1,r_begin=0,r_end=4;
     bool skip_tok_embd=false,skip_lm_head=false,export_features=false;
     bool graph_cache_enabled=true;
+    bool prefill=false;
     bool token_continuation=false,current_round_features=false,export_attention_probe=true;
     // Admission before graph buffer allocation; cache totals remain within this envelope.
     size_t workspace_limit_bytes=0;
@@ -32,7 +33,7 @@ struct llama_hl_slice {
     std::vector<uint16_t> data;
 };
 struct llama_hl_result {
-    double graph_compute_ms=0;
+    double graph_compute_ms=0,readback_ms=0;
     std::vector<float> hidden,logits;
     std::vector<llama_hl_slice> slices;
     double entropy=std::numeric_limits<double>::quiet_NaN(),margin=std::numeric_limits<double>::quiet_NaN();

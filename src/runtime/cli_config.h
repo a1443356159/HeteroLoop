@@ -2,7 +2,7 @@
 #include "runtime/policy.h"
 namespace heteroloop {
 enum class CliTarget { Replay, Android, Cuda };
-enum class DeviceMode { Unit, Equivalence, QoS, ToolWait, Matrix, WeightAudit, Generate, Baseline, Accuracy, Agent };
+enum class DeviceMode { Unit, Equivalence, QoS, ToolWait, Matrix, WeightAudit, Generate, Baseline, Accuracy, Agent, Throughput };
 struct CliConfig {
     CliTarget target=CliTarget::Replay;
     std::string profile="profiles/plk110_sm8850_ouro14_q4.json",trace="B",load="Idle",output;
@@ -22,6 +22,8 @@ struct CliConfig {
     double tool_window_ms=-1,probe_timeout_ms=1000;
     bool matrix=false,help=false,reuse_prefix=true;
     bool reuse_tool_results=true;
+    unsigned prefill_batch=1;
+    std::string throughput_path;
     DeviceMode mode=DeviceMode::Unit;
     Json::Object file_values,overrides;
     PolicyConfig Effective(unsigned arm) const;

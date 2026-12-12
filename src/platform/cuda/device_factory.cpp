@@ -55,7 +55,7 @@ LlamaDeviceBindings binding(const CudaOptions & o,const std::shared_ptr<CudaResi
     b.transfer=[](TransferDirection,TransportMode mode,const GraphRequest &){return mode==TransportMode::STAGING_COPY;};
     b.producer_fence=[s]{return s->fence();};
     b.prepare_workspace=[s,memory,sink=o.telemetry,secondary,floor=uint64_t(o.policy.mem_floor_mib)*MiB]{
-        const auto host=ReadSystemMemory();uint64_t free_bytes=0;
+        const auto host=ReadAvailableMemory();uint64_t free_bytes=0;
         if(host.mem_known)memory->host->ObserveMemAvailable(host.mem_available);
         const bool allowed=host.mem_known&&host.mem_available>=floor&&!memory->host->urgent()&&memory->refresh(&free_bytes)&&s->prepare_workspace();
         if(sink)sink->Emit("cuda_admission",MonotonicMs(),{{"allowed",allowed},{"role",secondary?"recovery":"foreground"},

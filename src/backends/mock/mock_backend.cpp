@@ -46,7 +46,7 @@ StagedResult MockBackend::Execute(const GraphRequest & r) {
             x.slices.push_back(std::move(s));
         }
         if(r.export_hidden){auto h=MathHidden(token,p,r.r_end);x.hidden.insert(x.hidden.end(),h.begin(),h.end());}
-        if(!r.skip_lm_head)x.logits.insert(x.logits.end(),{float(token+r.r_end),0.2f,0.1f});
+        if(!r.skip_lm_head&&(!r.prefill||p+1==r.end))x.logits.insert(x.logits.end(),{float(token+r.r_end),0.2f,0.1f});
     }
     x.features.observed_position=r.begin;x.features.computed_depth=r.current_round_features?r.r_end:1;
     x.features.valid=r.export_features;

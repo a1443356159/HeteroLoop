@@ -1,0 +1,5 @@
+You are organizing a community workshop at the library. Use the schedule and inventory below to prepare a brief plan. Keep the order of the sessions and include the number of seats still available for each one.
+
+The library opens at nine in the morning and closes at six in the evening. In the first room, a volunteer will introduce book binding at ten. The room has twenty seats, of which fourteen have been reserved. A second class starts after lunch and focuses on repairing old paper maps. There are twelve places for this class, and eight people have registered. In the larger hall, a photography demonstration begins at three. This hall can hold forty visitors, but a group of twenty-seven students has already booked places.
+
+The supply desk has thirty rolls of tape, twenty pairs of scissors, and a box of spare notebooks. The volunteer coordinator has requested one notebook for every participant in the morning class. There are also refreshments for the afternoon group. Please identify any shortfalls before opening the doors and list which room should be prepared first. Keep each recommendation short and give the relevant numbers.

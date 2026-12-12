@@ -17,6 +17,7 @@ struct ProcMemSample {
     bool mem_known=false,smaps_known=false;
 };
 ProcMemSample ReadSystemMemory();
+ProcMemSample ReadAvailableMemory();
 class ProcMemReader {
 public:
     explicit ProcMemReader(std::filesystem::path root="/proc"):root_(std::move(root)){}

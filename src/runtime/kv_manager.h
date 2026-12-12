@@ -9,6 +9,8 @@
 #include <thread>
 
 namespace heteroloop {
+// Nonzero only for a successfully published graph whose target versions are uniform.
+uint64_t PublishedRowVersion(const std::shared_ptr<KvTransaction> &);
 enum class CommitStatus { Committed, Conflict, Cancelled, Invalid, StaleGeneration };
 enum class KvTransactionState { Prepared, Committed, Cancelled, Rejected };
 struct KvCommitReceipt { CommitStatus status=CommitStatus::Invalid;uint64_t commit_seq=0; };

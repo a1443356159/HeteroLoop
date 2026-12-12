@@ -70,6 +70,7 @@ struct GraphRequest {
     bool graph_cache_enabled = true;
     bool token_continuation=false,current_round_features=false,export_attention_probe=true;
     bool fixed_token_replay=false; // Recompute the same committed input after a lost checkpoint.
+    bool prefill=false; // Full-depth, contiguous, known inputs. Only the last position produces logits.
     std::string transport_policy = "asymmetric";
     size_t dmabuf_threshold_bytes = 2*1024*1024;
     std::vector<int32_t> tokens;
@@ -105,6 +106,7 @@ struct StagedResult {
     bool exact_dependency = false, staging_visible = false;
     double elapsed_ms = 0;
     double admission_wait_ms=0,admission_probe_ms=0,backend_wall_ms=0,graph_compute_ms=0,queue_wait_ms=0;
+    double import_ms=0,readback_ms=0,workspace_ms=0;
     std::vector<KVSlice> slices;
     std::vector<uint16_t> input_kv,output_kv;
     std::vector<float> hidden, logits;
@@ -116,6 +118,15 @@ inline void validate_graph(const GraphRequest & r, bool gpu = false) {
     if(r.fixed_token_replay&&(r.recovery||r.token_continuation||r.r_begin))
         throw std::invalid_argument("invalid fixed token replay");
     const unsigned b = r.end - r.begin;
+    if(r.prefill){
+        const unsigned limit=r.snapshot.reference_domain==ReferenceDomain::CUDA?128:4;
+        if(gpu&&r.recovery)throw std::invalid_argument("prefill cannot be a repair");
+        if(!b||b>limit||r.end>kContextLimit||r.r_begin||r.r_end!=kRounds||r.recovery||r.token_continuation||
+           r.fixed_token_replay||r.export_features||r.current_round_features||r.skip_tok_embd||r.skip_lm_head||
+           !r.hidden.empty()||r.tokens.size()!=b||(limit==4&&b==3))
+            throw std::invalid_argument("invalid full prefill");
+        return;
+    }
     if (r.end <= r.begin || r.end > kContextLimit || r.r_begin >= r.r_end || r.r_end > 4 ||
         (b != 1 && b != 2 && b != 4 && !(b == 8 && gpu && r.allow_b8 && r.idle_evidence)))
         throw std::invalid_argument("invalid graph shape");

@@ -8,8 +8,10 @@ namespace heteroloop {
 // ledger charge until the last fence-safe descriptor is destroyed.
 class KvTransaction {
     friend class KvManager;
+    friend uint64_t PublishedRowVersion(const std::shared_ptr<KvTransaction> &);
     std::shared_ptr<const int> owner;
     uint64_t serial=0;
+    std::atomic<uint64_t> published_version{0};
     KvTransactionState state=KvTransactionState::Prepared;
     std::optional<GraphRequest> prepared;
     std::weak_ptr<const std::vector<KVSlice>> payload;
@@ -42,7 +44,7 @@ bool SameSnapshot(const Snapshot & a,const Snapshot & b) {
     return true;
 }
 bool SameRequest(const GraphRequest & a,const GraphRequest & b) {
-    if(a.modules!=b.modules)return false;
+    if(a.modules!=b.modules||a.prefill!=b.prefill)return false;
     return std::tie(a.id,a.revision,a.device_generation,a.begin,a.end,a.r_begin,a.r_end,a.recovery,
                a.skip_tok_embd,a.skip_lm_head,a.export_hidden,a.export_features,a.idle_evidence,a.allow_b8,
                a.graph_cache_enabled,a.token_continuation,a.current_round_features,a.export_attention_probe,a.fixed_token_replay,a.transport_policy,a.dmabuf_threshold_bytes,a.tokens,a.hidden)==
@@ -95,6 +97,12 @@ SpanKVVersion KvManager::SpanVersion(unsigned b,unsigned e,unsigned target) cons
     v.target_depth=std::max(v.target_depth,v.completed_depth);return v;
 }
 GraphRequest KvManager::PrepareLocked(GraphRequest r,bool token_extension) {
+    if(r.prefill){
+        r.snapshot.reference_domain=reference_domain_;
+        validate_graph(r);
+        if(r.begin!=state_.length||state_.exact_prefix.back()!=state_.length)
+            throw std::invalid_argument("prefill requires a strict append");
+    }
     if(layout_.segmented()||r.modules)throw std::invalid_argument("use PrepareModule for segmented execution");
     if(stats_.closed)throw std::logic_error("KV manager closed");
     if(r.token_continuation&&!token_extension)throw std::invalid_argument("use ContinueToken for unpublished token state");
@@ -301,11 +309,18 @@ CommitStatus KvManager::Commit(const StagedResult & result,uint64_t generation) 
         status==CommitStatus::Cancelled?KvTransactionState::Cancelled:KvTransactionState::Rejected;
     t->receipt=KvCommitReceipt{status,status==CommitStatus::Committed?state_.commit_seq:0};
     t->prepared.reset();transactions_.erase(t->serial);
-    if(status==CommitStatus::Committed)++stats_.committed;
+    if(status==CommitStatus::Committed){
+        ++stats_.committed;
+        if(!result.request.fixed_token_replay&&!result.request.modules)
+            t->published_version.store(state_.commit_seq,std::memory_order_release);
+    }
     else if(status==CommitStatus::Cancelled)++stats_.cancelled;
     else if(status==CommitStatus::Conflict||status==CommitStatus::StaleGeneration)++stats_.conflicts;
     else ++stats_.rejected;
     return status;
+}
+uint64_t PublishedRowVersion(const std::shared_ptr<KvTransaction> & ticket){
+    return ticket?ticket->published_version.load(std::memory_order_acquire):0;
 }
 CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t generation,bool publish) {
     const auto & r = result.request;

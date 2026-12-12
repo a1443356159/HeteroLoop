@@ -141,6 +141,7 @@ StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t inp
         auto y=RunPrepared(std::move(*continuation.request));
         auto slices=std::move(x.slices);for(auto & s:y.slices)slices.push_back(std::move(s));y.slices=std::move(slices);
         y.elapsed_ms+=x.elapsed_ms;y.graph_compute_ms+=x.graph_compute_ms;y.backend_wall_ms+=x.backend_wall_ms;
+        y.import_ms+=x.import_ms;y.readback_ms+=x.readback_ms;y.workspace_ms+=x.workspace_ms;
         y.admission_wait_ms+=x.admission_wait_ms;y.admission_probe_ms+=x.admission_probe_ms;y.queue_wait_ms+=x.queue_wait_ms;
         x=std::move(y);
         cancel.Reset(x.request);

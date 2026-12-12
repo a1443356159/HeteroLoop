@@ -33,6 +33,8 @@ T * norm(ggml_context * c,T * h,T * w,float eps) {
 struct CachedGraph {
     Context ctx{nullptr,ggml_free};
     Buffer buffer{nullptr,ggml_backend_buffer_free};
+    std::unique_ptr<ggml_gallocr,decltype(&ggml_gallocr_free)> arena{nullptr,ggml_gallocr_free};
+    ggml_backend_buffer_t storage() const {return arena?t_tokens->buffer:buffer.get();}
     ggml_cgraph * graph=nullptr;
     T * t_tokens=nullptr;
     T * t_hidden_in=nullptr;
@@ -59,6 +61,11 @@ struct CachedGraph {
     }
     void mark_output(T * t) {ggml_set_output(t);ggml_build_forward_expand(graph,t);}
     bool fits(ggml_backend_t backend,size_t limit) {
+        if(arena){
+            size_t required=0;
+            ggml_gallocr_reserve_n_size(arena.get(),graph,nullptr,nullptr,&required);
+            return required<=limit;
+        }
         if(limit){
             auto buft=ggml_backend_get_default_buffer_type(backend);size_t needed=0;
             for(auto * t=ggml_get_first_tensor(ctx.get());t;t=ggml_get_next_tensor(ctx.get(),t)){
@@ -71,6 +78,10 @@ struct CachedGraph {
         return true;
     }
     bool allocate(ggml_backend_t backend) {
+        if(arena){
+            if(!ggml_gallocr_reserve(arena.get(),graph)||!ggml_gallocr_alloc_graph(arena.get(),graph))return false;
+            return storage()&&ggml_backend_buffer_get_size(storage())==ggml_gallocr_get_buffer_size(arena.get(),0);
+        }
         buffer.reset(ggml_backend_alloc_ctx_tensors(ctx.get(),backend));
         return buffer!=nullptr;
     }
@@ -178,12 +189,12 @@ std::vector<ggml_backend_buffer_t> llama_hl_model_buffers(const llama_model & mo
 }
 std::vector<ggml_backend_buffer_t> llama_hl_workspace_buffers(ggml_backend_t backend) {
     std::lock_guard<std::mutex> lock(cache_mutex);std::vector<ggml_backend_buffer_t> buffers;
-    auto it=graph_caches.find(backend);if(it!=graph_caches.end())for(const auto & g:it->second)if(g.second->buffer)buffers.push_back(g.second->buffer.get());
+    auto it=graph_caches.find(backend);if(it!=graph_caches.end())for(const auto & g:it->second)buffers.push_back(g.second->storage());
     return buffers;
 }
 size_t llama_hl_workspace_bytes(ggml_backend_t backend) {
     std::lock_guard<std::mutex> lock(cache_mutex);size_t total=0;
-    auto it=graph_caches.find(backend);if(it!=graph_caches.end())for(const auto & g:it->second)if(g.second->buffer)total+=ggml_backend_buffer_get_size(g.second->buffer.get());
+    auto it=graph_caches.find(backend);if(it!=graph_caches.end())for(const auto & g:it->second)total+=ggml_backend_buffer_get_size(g.second->storage());
     return total;
 }
 bool llama_hl_model_geometry(const llama_model & model,llama_hl_geometry & out) {
@@ -210,7 +221,7 @@ std::string llama_hl_graph_key(const llama_hl_request & r) {
     std::ostringstream s;
     s<<"ouro24x4.f16.L"<<((r.begin+r.batch+31)/32*32)<<".B"<<r.batch
      <<".rounds"<<r.r_begin<<'-'<<r.r_end<<".embedding"<<!r.skip_tok_embd
-     <<".head"<<!r.skip_lm_head<<".features"<<r.export_features
+     <<".head"<<!r.skip_lm_head<<".features"<<r.export_features<<".prefill"<<r.prefill
      <<".continuation"<<r.token_continuation<<".current"<<r.current_round_features<<".probe"<<r.export_attention_probe;
     return s.str();
 }
@@ -233,7 +244,10 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
     const std::array<llama_hl_plane,96> & planes,const llama_hl_request & r,llama_hl_result & out) {
     out={};
     // Shape is fixed per graph. No runtime layer limit or sparse mask reaches HTP kernels.
-    if(!llama_hl_is_owner(backend)||!r.batch||r.batch>8||(r.batch&(r.batch-1))||r.begin>2048-r.batch||r.r_begin>=r.r_end||r.r_end>R)
+    if(!llama_hl_is_owner(backend)||!r.batch||r.batch>128||r.begin>2048-r.batch||r.r_begin>=r.r_end||r.r_end>R)
+        return GGML_STATUS_FAILED;
+    if(r.prefill?(r.r_begin||r.r_end!=R||r.export_features||r.token_continuation||r.skip_lm_head):
+       (r.batch>8||(r.batch&(r.batch-1))))
         return GGML_STATUS_FAILED;
     const bool resume=r.r_begin!=0;
     if(resume!=r.skip_tok_embd||(resume?r.hidden.size()!=size_t(D)*r.batch:r.tokens.size()!=r.batch))return GGML_STATUS_FAILED;
@@ -267,6 +281,10 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
         }
         if(!g) {
             auto built=std::make_unique<CachedGraph>();
+            if(r.prefill&&r.batch>4){
+                built->arena.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
+                if(!built->arena)return GGML_STATUS_ALLOC_FAILED;
+            }
             auto * c=built->ctx.get();
             T * h=nullptr;
             if(resume) {
@@ -308,8 +326,13 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
                 h=norm(c,h,model.output_norm,eps);
                 if(q==0)r1_hidden=h;
             }
-            built->t_hidden_out=h;
-            built->mark_output(h);
+            if(r.prefill){
+                // All inputs attend causally, but only the final row predicts the next token.
+                h=ggml_view_2d(c,h,D,1,h->nb[1],size_t(n-1)*h->nb[1]);
+            }else{
+                built->t_hidden_out=h;
+                built->mark_output(h);
+            }
             if(!r.skip_lm_head){built->t_logits=ggml_mul_mat(c,model.output,h);built->mark_output(built->t_logits);}
             if(r.export_features) {
                 auto * feature_hidden=r.current_round_features?h:r1_hidden;
@@ -326,7 +349,7 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
                 if(!built->fits(backend,r.workspace_limit_bytes))return GGML_STATUS_ALLOC_FAILED;
             }
             if(!built->allocate(backend))return GGML_STATUS_ALLOC_FAILED;
-            if(r.workspace_limit_bytes&&ggml_backend_buffer_get_size(built->buffer.get())>r.workspace_limit_bytes-used)return GGML_STATUS_ALLOC_FAILED;
+            if(r.workspace_limit_bytes&&ggml_backend_buffer_get_size(built->storage())>r.workspace_limit_bytes-used)return GGML_STATUS_ALLOC_FAILED;
             if(r.graph_cache_enabled) {
                 std::lock_guard<std::mutex> lock(cache_mutex);
                 auto [it,inserted]=graph_caches[backend].emplace(key,std::move(built));
@@ -347,8 +370,9 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
         ggml_backend_synchronize(backend);
         out.graph_compute_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-graph_started).count();
         if(status!=GGML_STATUS_SUCCESS)return status;
-        out.hidden.resize(size_t(D)*n);ggml_backend_tensor_get(g->t_hidden_out,out.hidden.data(),0,out.hidden.size()*sizeof(float));
-        if(g->t_logits){out.logits.resize(size_t(g->t_logits->ne[0])*n);ggml_backend_tensor_get(g->t_logits,out.logits.data(),0,out.logits.size()*sizeof(float));}
+        const auto readback_started=std::chrono::steady_clock::now();
+        if(g->t_hidden_out){out.hidden.resize(size_t(D)*n);ggml_backend_tensor_get(g->t_hidden_out,out.hidden.data(),0,out.hidden.size()*sizeof(float));}
+        if(g->t_logits){out.logits.resize(size_t(ggml_nelements(g->t_logits)));ggml_backend_tensor_get(g->t_logits,out.logits.data(),0,out.logits.size()*sizeof(float));}
         if(r.export_features) {
             if(g->t_feature_logits){std::vector<float> first(size_t(g->t_feature_logits->ne[0]));ggml_backend_tensor_get(g->t_feature_logits,first.data(),0,first.size()*sizeof(float));features(first,out);}
             if(g->t_gate){float probability=0;ggml_backend_tensor_get(g->t_gate,&probability,0,sizeof(probability));out.exit_gate_prob=probability;}
@@ -359,11 +383,24 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
                 out.hidden_delta=std::sqrt(squared/std::max(scale,1e-20));
             }
         }
-        for(unsigned p=r.begin;p<r.begin+r.batch;++p)for(unsigned q=r.r_begin;q<r.r_end;++q) {
+        if(r.prefill&&r.batch>1){
+            // Each plane is contiguous along the position axis. Transfer a
+            // span once, then transpose into the manager's per-position layout.
+            out.slices.reserve(size_t(n)*R);
+            for(unsigned p=r.begin;p<r.begin+r.batch;++p)for(unsigned q=0;q<R;++q)
+                out.slices.push_back({p,q+1,std::vector<uint16_t>(size_t(L)*D*2)});
+            std::vector<uint16_t> span(size_t(n)*D);
+            for(unsigned q=0;q<R;++q)for(int l=0;l<L;++l)for(int v=0;v<2;++v){
+                const auto & plane=planes[q*L+l];
+                ggml_backend_tensor_get(v?plane.v:plane.k,span.data(),size_t(r.begin)*D*2,span.size()*2);
+                for(int i=0;i<n;++i)std::memcpy(out.slices[i*R+q].data.data()+(2*l+v)*D,span.data()+i*D,D*2);
+            }
+        }else for(unsigned p=r.begin;p<r.begin+r.batch;++p)for(unsigned q=r.r_begin;q<r.r_end;++q) {
             llama_hl_slice s;s.position=p;s.round=q+1;s.data.resize(size_t(L)*D*2);
             for(int l=0;l<L;++l)if(!llama_hl_slice_io(planes[q*L+l],p,false,s.data.data()+l*D*2,s.data.data()+l*D*2+D))return GGML_STATUS_FAILED;
             out.slices.push_back(std::move(s));
         }
+        out.readback_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-readback_started).count();
         return GGML_STATUS_SUCCESS;
     }catch(const std::exception &){return GGML_STATUS_FAILED;}
 }
