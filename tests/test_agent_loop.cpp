@@ -468,6 +468,73 @@ void loop_pair(){
     pipe.Advance(16);pipe.Drain();
     CHECK(kv.AcquireSnapshot().exact_prefix[3]==11);
 }
+void selected_rows(){
+    for(unsigned depth:{3u,4u}){
+        auto memory=std::make_shared<PhysicalMemoryLedger>();
+        KvManager kv(8,4,memory,64,ReferenceDomain::CUDA,{},true,true);
+        LlamaCppHooks hooks;hooks.reset=[](uint64_t){return true;};
+        hooks.native_storage=[]()->NativeKvExport{
+            return [](unsigned,unsigned)->NativeKvSpan{throw std::runtime_error("unexpected export");};
+        };
+        hooks.resident=[](const GraphRequest & r){return std::vector<uint8_t>(r.read_set.size());};
+        auto row=[](const GraphRequest & r){
+            StagedResult x;x.request=r;x.staging_visible=true;
+            for(const auto & cell:r.target_set)
+                x.slices.push_back({cell.position,cell.round,std::vector<uint16_t>(96,uint16_t(cell.position*10+cell.round))});
+            return x;
+        };
+        hooks.run=row;
+        hooks.paired=[&](const GraphRequest & r,StagedResult & old){
+            old=row(old.request);return row(r);
+        };
+        HtpOwner owner(std::make_unique<LlamaCppAdapter>(hooks,false,ReferenceDomain::CUDA),kv);
+        auto append=[&](unsigned p,unsigned d){
+            GraphRequest r;r.id=p+1;r.begin=p;r.end=p+1;r.r_end=d;r.tokens={7};
+            r.device_generation=owner.generation();
+            owner.Control([&](KvManager & store){r=store.Prepare(r);}).get();
+            return r;
+        };
+        for(unsigned p=0;p<6;++p){
+            // Slot 5 already used shallow copies at earlier positions.
+            CHECK(owner.Commit(owner.Submit(append(p,p==5?4:2)).get()).get()==CommitStatus::Committed);
+            if(p<5)owner.Control([p](KvManager & store){
+                CHECK(store.Materialize(p,p+1,3)&&store.Materialize(p,p+1,4));
+            }).get();
+        }
+        const auto before=kv.AcquireSnapshot();
+        CHECK(before.slots[5][3].computed&&!strict_slot(before.slots[5][3]));
+        GraphRequest r;r.id=101;r.device_generation=owner.generation();r.begin=1;r.end=5;r.r_begin=2;r.r_end=depth;r.selected={1,4};
+        r.skip_tok_embd=r.skip_lm_head=r.recovery=true;r.export_hidden=false;
+        r.hidden.resize(4096);r.joint_projection=JointProjection::Native;
+        std::vector<KvResumeBoundary> stamps;
+        for(auto p:r.selected)stamps.push_back({p,2,before.slots[p][1].version,before.prefix_epoch});
+        auto stale=stamps;++stale[1].version;
+        rejects([&]{kv.PrepareRecovery(r,stale,true);});
+        const auto ticket=kv.PrepareRecovery(r,stamps,true);
+        CHECK(ticket.target_set.size()==2*(depth-2));
+        CHECK(std::any_of(ticket.read_set.begin(),ticket.read_set.end(),[&](const auto & s){
+            return s.position==3&&s.round==depth;
+        }));
+        auto pair=owner.RunPairedR2(append(6,2),ticket);
+        CHECK(owner.Commit(std::move(pair.second)).get()==CommitStatus::Committed);
+        CHECK(owner.Commit(std::move(pair.first)).get()==CommitStatus::Committed);
+        const auto after=kv.AcquireSnapshot();
+        CHECK(after.length==7&&after.exact_prefix[1]==7&&!after.exact_prefix[2]&&!after.exact_prefix[3]);
+        for(unsigned p=0;p<6;++p)for(unsigned q=1;q<=4;++q){
+            const bool changed=(p==1||p==4)&&q>2;
+            const auto & slot=after.slots[p][q-1];
+            CHECK(slot.valid&&((slot.version!=before.slots[p][q-1].version)==changed));
+            CHECK(kv.ReadSlice(p,q).front()==p*10+std::min(q,p==5?4u:changed?depth:2u));
+            if(q>2)CHECK(!strict_slot(slot)&&slot.computed==(p==5||(changed&&q<=depth)));
+        }
+        ReadContract read;read.round=4;read.end=6;read.prefix_epoch=after.prefix_epoch;
+        CHECK(kv.CheckRead(read).action==BarrierAction::Blocked);
+        read.mode=ReadMode::SELECTED_HISTORY;
+        CHECK(kv.CheckRead(read).action==BarrierAction::Pass);
+        rejects([&]{kv.PrepareRecovery(r,stamps,true);});
+        CHECK(!kv.Stats().invalidated_computed&&!kv.Stats().pending);
+    }
+}
 void options(){
     for(const auto target:{CliTarget::Android,CliTarget::Cuda}){
         std::vector<std::string> args={"cli","--mode","agent","--model","m","--prompt-file","p","--ablation","B0"};
@@ -508,6 +575,7 @@ int main(int argc,char ** argv){
         else if(t=="prefill")prefill();else if(t=="packed")packed();else if(t=="batch")turns(true,true,64);
         else if(t=="resident")resident();else if(t=="partial")partial();else if(t=="native_kv")native_kv();
         else if(t=="loop_pair")loop_pair();
+        else if(t=="selected_rows")selected_rows();
         else if(t=="handoff")handoff();
         else if(t=="cache")cache();else if(t=="schema")schema();else if(t=="failures")failures();else if(t=="prefix")prefix();
         else if(t=="mirror")mirror();else if(t=="rows")rows();else if(t=="options")options();else throw std::invalid_argument("unknown agent test");
