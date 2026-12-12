@@ -34,6 +34,8 @@ The [resource scheduling review](docs/RESOURCE_SCHEDULER_REVIEW.md) covers frame
 
 [Consumer scheduling and recovery budgets](docs/KV_CONSUMER_RUNTIME.md) connects Agent turns, guarded chunks and resource admission through one optional policy. Use `--suite consumer` for the RTX 4090 functional checks or pass `--consumer-config` to a custom live run.
 
+[Predictive KV recovery](docs/KV_LOOKAHEAD.md) uses R2 projections to decide when to fill a history slot alongside CUDA decode. The opt-in `--suite lookahead` checks non-adjacent repairs and adaptive token continuation. Edge dispatch requires a reference-capable secondary backend.
+
 [Consumer-driven KV recovery](docs/KV_DEPENDENCY_RECOVERY.md) supports full dependencies, explicit target positions and different lookback windows per loop. The default remains strict. See the live `AdvanceStep`, `EnsureTargets` and `QueueTargets` contracts and the CUDA `--suite recovery` integration check.
 
 [Single-GPU cross-loop batching](docs/CUDA_LOOP_BATCHING.md) pairs the current R1/R2 decode with the previous position's R3/R4 KV recovery in one CUDA graph. The opt-in `--suite loop` compares six schedules, includes the final drain and checks KV against Full R4 on the same token history. Fixed R2 predictions can differ from Full R4.

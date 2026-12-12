@@ -1,0 +1,439 @@
+{
+  "build_commit": "d33a96cc78e927ea2f2f9e6e55c2cbbd6c59be3a",
+  "cuda_binary_sha256": "36a5083976c365cd690d31975f702240ef8128b7d04eab2fd0b68df8c9d9c074",
+  "host": "flint-1058",
+  "ctest_passed": 161,
+  "bridge_translation_units": 12,
+  "model_sha256": "00eecef2dab71d8363fd627bd56dd34d61142eab94f233b45e5a054a2b52ed3a",
+  "model": "Ouro-1.4B Q4_0",
+  "capacity": 512,
+  "device_validation_only": true,
+  "task_accuracy_claimed": false,
+  "speedup_claimed": false,
+  "edge_validated_on_phone": false,
+  "lookahead": {
+    "label": "lookahead-d33a96c-a",
+    "device": "NVIDIA GeForce RTX 4090",
+    "uuid": "GPU-3fe63c80-9f4f-2642-6ba5-bb3da949e9ca",
+    "driver": "580.159.03",
+    "gpu_end_c": 34.0,
+    "gpu_sampled_peak_c": 35.0,
+    "cases": [
+      {
+        "case": "lookahead-fixed-on_demand",
+        "status": "pass",
+        "events_sha256": "337daeaff2c2e0ba818f094561ce11e564bf60b56b5c673c164e55e213ce9ba8",
+        "admissions": 59,
+        "work": {
+          "foreground_rounds": 38,
+          "catchup_rounds": 38,
+          "background_primary_rounds": 0,
+          "background_secondary_rounds": 0,
+          "discarded_repair_rounds": 0,
+          "discarded_foreground_rounds": 0,
+          "history_pauses": 0,
+          "history_resumes": 0,
+          "optional_reserved_rounds": 0,
+          "optional_backend_ms": 0,
+          "strict_repair_rounds": 38,
+          "strict_wait_ms": 108.680615,
+          "truncated_rounds": 0,
+          "total_rounds": 76,
+          "fixed_replay_rounds": 0
+        },
+        "observations": 0,
+        "below_threshold": 0,
+        "threshold": 0.05,
+        "strict_reads": 18,
+        "pairs": [],
+        "plans": [],
+        "strict_check": {
+          "event": "accuracy_repair_kv",
+          "event_seq": 199,
+          "fp16_bitwise_equal": true,
+          "fp16_words": 7471104,
+          "fp32_logits_bitwise_equal": true,
+          "id": "lookup",
+          "kv_max_abs": 0,
+          "kv_rmse": 0,
+          "mismatched_words": 0,
+          "monotonic_ms": 1144380712.99501,
+          "prefix_tokens": 19,
+          "probe_logits": 49152,
+          "probe_only": true,
+          "schema_version": 1,
+          "strict_bitwise_contract_checked": false
+        }
+      },
+      {
+        "case": "lookahead-fixed-demand_aware",
+        "status": "pass",
+        "events_sha256": "8ec1c079dd9dcd1e37d840f96c6dffb8f987258834af90655c4b5515ffe6f72c",
+        "admissions": 56,
+        "work": {
+          "foreground_rounds": 38,
+          "catchup_rounds": 32,
+          "background_primary_rounds": 6,
+          "background_secondary_rounds": 0,
+          "discarded_repair_rounds": 0,
+          "discarded_foreground_rounds": 0,
+          "history_pauses": 0,
+          "history_resumes": 0,
+          "optional_reserved_rounds": 6,
+          "optional_backend_ms": 31.264179,
+          "strict_repair_rounds": 32,
+          "strict_wait_ms": 95.025846,
+          "truncated_rounds": 0,
+          "total_rounds": 76,
+          "fixed_replay_rounds": 0
+        },
+        "observations": 19,
+        "below_threshold": 14,
+        "threshold": 0.05,
+        "strict_reads": 18,
+        "pairs": [
+          {
+            "current": 2,
+            "event": "lookahead_pair",
+            "event_seq": 95,
+            "exact": true,
+            "graph_ms": 9.648809,
+            "monotonic_ms": 1144384469.36859,
+            "recovered": 0,
+            "schema_version": 1,
+            "target": 0
+          },
+          {
+            "current": 17,
+            "event": "lookahead_pair",
+            "event_seq": 188,
+            "exact": true,
+            "graph_ms": 6.344139,
+            "monotonic_ms": 1144384604.98325,
+            "recovered": 1,
+            "schema_version": 1,
+            "target": 1
+          },
+          {
+            "current": 18,
+            "event": "lookahead_pair",
+            "event_seq": 197,
+            "exact": true,
+            "graph_ms": 3.811358,
+            "monotonic_ms": 1144384617.32498,
+            "recovered": 2,
+            "schema_version": 1,
+            "target": 13
+          }
+        ],
+        "plans": [
+          {
+            "current": 2,
+            "event": "lookahead_plan",
+            "event_seq": 91,
+            "frontier": 0,
+            "monotonic_ms": 1144384469.36859,
+            "observations": 2,
+            "predicted_ms": 2,
+            "reason": "feasible",
+            "resource_qos": 1,
+            "schema_version": 1,
+            "score": 0.993736583494976,
+            "target": 0
+          },
+          {
+            "current": 17,
+            "event": "lookahead_plan",
+            "event_seq": 184,
+            "frontier": 1,
+            "monotonic_ms": 1144384604.98325,
+            "observations": 16,
+            "predicted_ms": 2,
+            "reason": "feasible",
+            "resource_qos": 1,
+            "schema_version": 1,
+            "score": 0.961882400908185,
+            "target": 1
+          },
+          {
+            "current": 18,
+            "event": "lookahead_plan",
+            "event_seq": 193,
+            "frontier": 2,
+            "monotonic_ms": 1144384617.32498,
+            "observations": 16,
+            "predicted_ms": 2,
+            "reason": "feasible",
+            "resource_qos": 1,
+            "schema_version": 1,
+            "score": 0.118795430488216,
+            "target": 13
+          }
+        ],
+        "strict_check": {
+          "event": "accuracy_repair_kv",
+          "event_seq": 238,
+          "fp16_bitwise_equal": true,
+          "fp16_words": 7471104,
+          "fp32_logits_bitwise_equal": true,
+          "id": "lookup",
+          "kv_max_abs": 0,
+          "kv_rmse": 0,
+          "mismatched_words": 0,
+          "monotonic_ms": 1144384797.9026,
+          "prefix_tokens": 19,
+          "probe_logits": 49152,
+          "probe_only": true,
+          "schema_version": 1,
+          "strict_bitwise_contract_checked": false
+        }
+      },
+      {
+        "case": "lookahead-guard-on_demand",
+        "status": "pass",
+        "events_sha256": "1cc2f3b88ee78f2eee03f8a4aed146221ef7153973ec7a22b9358327d9ee8d2a",
+        "admissions": 82,
+        "work": {
+          "foreground_rounds": 72,
+          "catchup_rounds": 10,
+          "background_primary_rounds": 0,
+          "background_secondary_rounds": 0,
+          "discarded_repair_rounds": 0,
+          "discarded_foreground_rounds": 0,
+          "history_pauses": 3,
+          "history_resumes": 3,
+          "optional_reserved_rounds": 0,
+          "optional_backend_ms": 0,
+          "strict_repair_rounds": 10,
+          "strict_wait_ms": 46.379224,
+          "truncated_rounds": 0,
+          "total_rounds": 82,
+          "fixed_replay_rounds": 0
+        },
+        "observations": 0,
+        "below_threshold": 0,
+        "threshold": 0.05,
+        "strict_reads": 20,
+        "pairs": [],
+        "plans": [],
+        "depth_counts": {
+          "1": 0,
+          "2": 5,
+          "3": 2,
+          "4": 14
+        },
+        "scored_tokens": 2,
+        "paired_continuations": [],
+        "commits_and_scores_sha256": "89b01420b2360e76ae8406da8120e8900577b331742587f3e9e1975b7f82188a"
+      },
+      {
+        "case": "lookahead-guard-demand_aware",
+        "status": "pass",
+        "events_sha256": "1538bf4f0be53efa38aedc5ecee8f1085432675fc913a87d692c9672d1d3a01e",
+        "admissions": 76,
+        "work": {
+          "foreground_rounds": 72,
+          "catchup_rounds": 4,
+          "background_primary_rounds": 6,
+          "background_secondary_rounds": 0,
+          "discarded_repair_rounds": 0,
+          "discarded_foreground_rounds": 0,
+          "history_pauses": 3,
+          "history_resumes": 3,
+          "optional_reserved_rounds": 6,
+          "optional_backend_ms": 34.649933,
+          "strict_repair_rounds": 4,
+          "strict_wait_ms": 21.179285,
+          "truncated_rounds": 0,
+          "total_rounds": 82,
+          "fixed_replay_rounds": 0
+        },
+        "observations": 5,
+        "below_threshold": 0,
+        "threshold": 0.05,
+        "strict_reads": 20,
+        "pairs": [
+          {
+            "current": 16,
+            "event": "lookahead_pair",
+            "event_seq": 243,
+            "exact": true,
+            "graph_ms": 9.431651,
+            "monotonic_ms": 1144393040.41315,
+            "recovered": 14,
+            "schema_version": 1,
+            "target": 14
+          },
+          {
+            "current": 17,
+            "event": "lookahead_pair",
+            "event_seq": 254,
+            "exact": true,
+            "graph_ms": 8.420501,
+            "monotonic_ms": 1144393059.97752,
+            "recovered": 15,
+            "schema_version": 1,
+            "target": 16
+          },
+          {
+            "current": 18,
+            "event": "lookahead_pair",
+            "event_seq": 265,
+            "exact": true,
+            "graph_ms": 3.867983,
+            "monotonic_ms": 1144393076.12398,
+            "recovered": 16,
+            "schema_version": 1,
+            "target": 16
+          }
+        ],
+        "plans": [
+          {
+            "current": 16,
+            "event": "lookahead_plan",
+            "event_seq": 239,
+            "frontier": 14,
+            "monotonic_ms": 1144393040.41315,
+            "observations": 2,
+            "predicted_ms": 2,
+            "reason": "feasible",
+            "resource_qos": 1,
+            "schema_version": 1,
+            "score": 0.680831357460954,
+            "target": 14
+          },
+          {
+            "current": 17,
+            "event": "lookahead_plan",
+            "event_seq": 250,
+            "frontier": 15,
+            "monotonic_ms": 1144393059.97752,
+            "observations": 3,
+            "predicted_ms": 2,
+            "reason": "feasible",
+            "resource_qos": 1,
+            "schema_version": 1,
+            "score": 0.308489823442787,
+            "target": 16
+          },
+          {
+            "current": 18,
+            "event": "lookahead_plan",
+            "event_seq": 261,
+            "frontier": 16,
+            "monotonic_ms": 1144393076.12398,
+            "observations": 4,
+            "predicted_ms": 2,
+            "reason": "feasible",
+            "resource_qos": 1,
+            "schema_version": 1,
+            "score": 0.260980298667116,
+            "target": 16
+          }
+        ],
+        "depth_counts": {
+          "1": 0,
+          "2": 5,
+          "3": 2,
+          "4": 14
+        },
+        "scored_tokens": 2,
+        "paired_continuations": [
+          18
+        ],
+        "commits_and_scores_sha256": "89b01420b2360e76ae8406da8120e8900577b331742587f3e9e1975b7f82188a"
+      }
+    ]
+  },
+  "consumer": {
+    "label": "consumer-d33a96c-a",
+    "device": "NVIDIA GeForce RTX 4090",
+    "uuid": "GPU-3fe63c80-9f4f-2642-6ba5-bb3da949e9ca",
+    "driver": "580.159.03",
+    "gpu_end_c": 36.0,
+    "gpu_sampled_peak_c": 39.0,
+    "cases": [
+      {
+        "case": "consumer-full",
+        "status": "pass",
+        "events_sha256": "98ed853b1d3f17848a5d57a8674557f260938bf16a58fb89cb3ca313e1b2a317",
+        "admissions": 59
+      },
+      {
+        "case": "consumer-selected",
+        "status": "pass",
+        "events_sha256": "4d28409a65c42985265feb9c5b52adef47e7b20ad888604f556f201895e2c354",
+        "admissions": 60
+      },
+      {
+        "case": "consumer-partial",
+        "status": "pass",
+        "events_sha256": "b90b1a2736c5a2b14dc09fc6f7288727a2bc770231b2327da6f79e1bfe6bbb28",
+        "admissions": 60
+      },
+      {
+        "case": "consumer-window",
+        "status": "pass",
+        "events_sha256": "bffb1f70139a841f3004b5b9f8790000bed56ccfa3d75dcc85969d11d6a68e00",
+        "admissions": 62
+      },
+      {
+        "case": "consumer-no-time",
+        "status": "pass",
+        "events_sha256": "27d6bbb31f3fa2566d56b62aa5359a721655b97c4882e7d74069b4326b892871",
+        "admissions": 59
+      },
+      {
+        "case": "consumer-guard",
+        "status": "pass",
+        "events_sha256": "b38a7c600b7ebe3db383a4f092a762bf2460b3d87484c3793429d6b433c6141c",
+        "admissions": 82
+      },
+      {
+        "case": "consumer-generate",
+        "status": "pass",
+        "events_sha256": "e2f872e9bf3454769cb918bc1d164dad158d47bcaa2dd82c9504e2945570f03b",
+        "admissions": 18
+      },
+      {
+        "case": "consumer-agent",
+        "status": "pass",
+        "events_sha256": "4a57fc45da83b4d86b1bdaf75d442248e7989506de463fc742e8956ff2d74e5f",
+        "admissions": 70
+      }
+    ]
+  },
+  "recovery": {
+    "label": "recovery-d33a96c-a",
+    "device": "NVIDIA GeForce RTX 4090",
+    "uuid": "GPU-3fe63c80-9f4f-2642-6ba5-bb3da949e9ca",
+    "driver": "580.159.03",
+    "gpu_end_c": 37.0,
+    "gpu_sampled_peak_c": 37.0,
+    "cases": [
+      {
+        "case": "recovery-contract",
+        "status": "pass",
+        "events_sha256": "bb0a8e1ded167d6279786ec89dbf3e97a538e2afa7f884cf45a4dc41b162f544",
+        "admissions": 65
+      }
+    ]
+  },
+  "loop": {
+    "label": "loop-d33a96c-a",
+    "device": "NVIDIA GeForce RTX 4090",
+    "uuid": "GPU-3fe63c80-9f4f-2642-6ba5-bb3da949e9ca",
+    "driver": "580.159.03",
+    "gpu_end_c": 41.0,
+    "gpu_sampled_peak_c": 47.0,
+    "cases": [
+      {
+        "case": "loop-suite",
+        "status": "pass",
+        "events_sha256": "a351ca818d5c635bca5de45a8dd64293d5d1deb390f23d422e43088b48953c09",
+        "admissions": 3800
+      }
+    ]
+  },
+  "evidence_sha256": "add9810bb0f07ec9cf2b21b043e09ee1f4015a6eb00db3577db04a0008ab9138"
+}
