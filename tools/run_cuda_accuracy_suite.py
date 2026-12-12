@@ -385,6 +385,32 @@ def wide_summary(rows,timed):
     return dict(arms=report,depth=depth['r2_vs_r4'])
 
 
+def final_numbers(prompt,answers):
+    gold={'explain':[36,40],'formula':[36,40],'receipt':[36,40],'parts':[72,78],'boxes':[60,69]}[prompt]
+    if len(answers)!=len(gold):raise RuntimeError('Expected both Agent turns')
+    numbers=[re.findall(r'(?<![\d.])-?\d+(?:\.\d+)?',a) for a in answers]
+    return [bool(v) and float(v[-1])==g for v,g in zip(numbers,gold)]
+
+
+def wide_r4_summary(rows,name):
+    def events(key):return [x for x in rows if x['event']==key]
+    if (any(x['depth']!=4 for x in events('agent_sample')) or events('lookahead_pair') or
+            len(events('agent_probe'))!=1 or len(events('agent_final_probe'))!=1 or
+            [x['trial'] for x in events('agent_trial')]!=list(range(4)) or
+            [x['trial'] for x in events('agent_trial_end')]!=list(range(4))):
+        raise RuntimeError('Missing Full R4 Agent reference')
+    metrics=[]
+    for start,end in zip(events('agent_trial'),events('agent_trial_end')):
+        def get(key):return [x for x in events(key) if start['event_seq']<x['event_seq']<end['event_seq']]
+        h,=get('agent_handoff')
+        calls=[(x['name'],x['arguments'],x['value']) for x in get('agent_math')]
+        answers=[x['answer'] for x in get('agent_answer')]
+        if len(calls)!=3 or h['length']!=h['exact_prefix']:raise RuntimeError('Invalid R4 reference handoff')
+        metrics.append(dict(wall_ms=end['wall_ms'],generated=len(get('agent_sample')),tools=calls,answers=answers,
+                            last_number_correct=final_numbers(name.split('-')[0],answers)))
+    return metrics
+
+
 def wide_agent_summary(rows,name,controls):
     prompt,mode,cap=name.split('-')
     def events(key):return [x for x in rows if x['event']==key]
@@ -412,11 +438,9 @@ def wide_agent_summary(rows,name,controls):
             raise RuntimeError('Bad wide Agent work or handoff')
         base=controls.setdefault((prompt,cap,end['trial']),(calls,answers,samples,decisions))
         # Score the last numeric answer separately from strict trajectory agreement.
-        gold={'explain':[36,40],'formula':[36,40],'receipt':[36,40],'parts':[72,78],'boxes':[60,69]}[prompt]
-        numbers=[re.findall(r'(?<![\d.])-?\d+(?:\.\d+)?',a) for a in answers]
         metrics.append(dict(wall_ms=end['wall_ms'],generated=len(samples),handoff_ms=h['elapsed_ms'],
                             widths=[x['rows'] for x in paired],tools=calls,answers=answers,
-                            last_number_correct=[bool(v) and float(v[-1])==g for v,g in zip(numbers,gold)],
+                            last_number_correct=final_numbers(prompt,answers),
                             tools_same=calls==base[0],answers_same=answers==base[1],
                             ids_same=samples==base[2],decisions_same=decisions==base[3]))
     return metrics
@@ -573,7 +597,7 @@ def main():
     global GPU
     import fcntl
     parser=argparse.ArgumentParser();parser.add_argument('--label',required=True);parser.add_argument('--build-label',required=True)
-    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead','packing','agent-pack','partial','wide','wide-quality','wide-agent'],default='accuracy')
+    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead','packing','agent-pack','partial','wide','wide-quality','wide-agent','wide-r4'],default='accuracy')
     parser.add_argument('--gpu-uuid',default=GPU)
     args=parser.parse_args()
     if not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',args.gpu_uuid):raise ValueError('Explicit GPU UUID required')
@@ -637,6 +661,11 @@ def main():
               '--timing-policy','on_demand','--max-span-len','32','--strict-batch','32']
         cases=([('wide','throughput',opts+['--prompt-file','prompts/throughput.txt','--throughput-path','wide','--prefill-batch','128'])]
                if args.suite=='wide' else [('wide-quality','accuracy',opts+['--dataset-file','prompts/wide_validation.jsonl','--accuracy-kind','joint_projection'])])
+    if args.suite=='wide-r4':
+        cases=[(f'{prompt}-r4','agent',['--ablation','B0','--config','configs/demo_b0.json',
+                '--agent-handoff','1','--agent-trials','3','--max-new-tokens','128','--prefill-batch','128',
+                '--prompt-file',f'prompts/agent_{prompt}.json','--max-span-len','32'])
+               for prompt in ('explain','formula','parts','boxes','receipt')]
     if args.suite=='wide-agent':
         controls={}
         cases=[]
@@ -870,7 +899,10 @@ def main():
                     record['tool_results']=[(r['name'],r['arguments'],r['value']) for r in rows if r['event']=='agent_math']
                     record['answers']=[r['answer'] for r in rows if r['event']=='agent_answer']
                     record['sample_depths']={str(d):sum(r['event']=='agent_sample' and r['depth']==d for r in rows) for d in range(1,5)}
-                    if args.suite=='wide-agent':
+                    if args.suite=='wide-r4':
+                        record['wide_r4']=wide_r4_summary(rows,name)
+                        record['events_sha256']=digest(run/'events.jsonl')
+                    elif args.suite=='wide-agent':
                         record['wide_agent']=wide_agent_summary(rows,name,controls)
                         record['events_sha256']=digest(run/'events.jsonl')
                     elif args.suite in ('agent-pack','partial'):
