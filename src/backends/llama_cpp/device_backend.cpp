@@ -84,7 +84,8 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         if(r.prefill&&storage){x.packed_prefill=std::move(storage);x.packed_words=q.transfer_words;}
         const auto reconciling=std::chrono::steady_clock::now();
         if(binding->reconcile_workspace&&!binding->reconcile_workspace()){x.status=BackendStatus::UNAVAILABLE;return x;}
-        x.workspace_ms=std::chrono::duration<double,std::milli>(importing-initial+std::chrono::steady_clock::now()-reconciling).count();
+        x.decode.reconcile=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-reconciling).count();
+        x.workspace_ms=std::chrono::duration<double,std::milli>(importing-initial).count()+x.decode.reconcile;
         x.elapsed_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
         x.hidden=std::move(y.hidden);x.logits=std::move(y.logits);
         x.preview_q=std::move(y.preview_q);x.preview_k=std::move(y.preview_k);

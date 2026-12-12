@@ -49,8 +49,10 @@ struct CudaResidency {
     std::shared_ptr<PhysicalMemoryLedger> host;
     ggml_backend_dev_t device=nullptr;
     uint64_t floor=0;
-    bool refresh(uint64_t * free_bytes=nullptr){
+    bool refresh(uint64_t * free_bytes=nullptr,double * query_ms=nullptr){
+        const auto start=MonotonicMs();
         size_t available=0,total=0;ggml_backend_dev_memory(device,&available,&total);
+        if(query_ms)*query_ms=MonotonicMs()-start;
         if(free_bytes)*free_bytes=available;
         if(!available||available<floor)return false;
         ledger->ObserveMemAvailable(available);return !ledger->urgent();
@@ -107,10 +109,14 @@ LlamaDeviceBindings binding(const CudaOptions & o,const std::shared_ptr<CudaResi
     b.transfer=[](TransferDirection,TransportMode mode,const GraphRequest &){return mode==TransportMode::STAGING_COPY;};
     b.producer_fence=[s]{return s->fence();};
     b.prepare_workspace=[s,memory,sink=o.telemetry,secondary,floor=uint64_t(o.policy.mem_floor_mib)*MiB]{
+        const auto start=MonotonicMs();
         const auto host=ReadAvailableMemory();uint64_t free_bytes=0;
+        const double host_ms=MonotonicMs()-start;
+        double device_ms=0;
         if(host.mem_known)memory->host->ObserveMemAvailable(host.mem_available);
-        const bool allowed=host.mem_known&&host.mem_available>=floor&&!memory->host->urgent()&&memory->refresh(&free_bytes)&&s->prepare_workspace();
+        const bool allowed=host.mem_known&&host.mem_available>=floor&&!memory->host->urgent()&&memory->refresh(&free_bytes,&device_ms)&&s->prepare_workspace();
         if(sink)sink->Emit("cuda_admission",MonotonicMs(),{{"allowed",allowed},{"role",secondary?"recovery":"foreground"},
+            {"vram_query_ms",device_ms},{"host_query_ms",host_ms},
             {"vram_free_bytes",double(free_bytes)},{"host_available_bytes",double(host.mem_available)},
             {"vram_reserved_bytes",double(memory->ledger->reserved())},{"vram_peak_bytes",double(memory->ledger->peak())}});
         return allowed;

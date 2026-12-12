@@ -699,7 +699,7 @@ def main():
     global GPU
     import fcntl
     parser=argparse.ArgumentParser();parser.add_argument('--label',required=True);parser.add_argument('--build-label',required=True)
-    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead','packing','agent-pack','partial','wide','wide-quality','wide-agent','wide-r4','selective','selective-quality','selective-dedicated','decode-cold','decode-profile','decode-controls'],default='accuracy')
+    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead','packing','agent-pack','partial','wide','wide-quality','wide-agent','wide-r4','selective','selective-quality','selective-dedicated','decode-cold','decode-profile','decode-controls','decode-meter'],default='accuracy')
     parser.add_argument('--gpu-uuid',default=GPU)
     args=parser.parse_args()
     if not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',args.gpu_uuid):raise ValueError('Explicit GPU UUID required')
@@ -778,12 +778,13 @@ def main():
         else:
             cases=[(f'quality-{arm}','accuracy',prediction(arm)+['--dataset-file','prompts/wide_validation.jsonl',
                     '--accuracy-kind','selected_dedicated' if args.suite=='selective-dedicated' else 'selected_history']) for arm in arms]
-    if args.suite in ('decode-profile','decode-controls','decode-cold'):
+    if args.suite in ('decode-profile','decode-controls','decode-cold','decode-meter'):
         opts=['--experiment','custom','--config','configs/token_adaptive.json',
               '--token-exit-config','experiments/token_exit/experimental_logits.json',
               '--consumer-config','experiments/consumer/selected_reuse.json','--max-span-len','32',
               '--dataset-file','prompts/wide_validation.jsonl']
         arms=('reuse','full','fixed2','guard2') if args.suite=='decode-profile' else ('staged4','quiet','native')
+        if args.suite=='decode-meter':arms=('full','reuse')
         cases=([('quality-reuse','accuracy',opts+['--accuracy-kind','selected_dedicated'])] if args.suite=='decode-cold' else
                [(arm,'accuracy',opts+['--accuracy-kind','decode_profile','--decode-control',arm]) for arm in arms])
     if args.suite=='wide-r4':

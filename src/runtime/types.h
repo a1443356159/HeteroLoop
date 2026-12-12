@@ -131,12 +131,12 @@ inline void ConfigureGraph(GraphRequest & r,const PolicyConfig & p) {
 // is part of features, never a second charge against wall time.
 struct DecodeTimings {
     double setup=0,inputs=0,outputs=0,features=0,confidence=0,kv=0;
-    double decision=0,sampling=0,materialize=0;
+    double decision=0,sampling=0,materialize=0,reconcile=0;
     unsigned graphs=0,misses=0,kv_bytes=0;uint64_t import_bytes=0;
     void Add(const DecodeTimings & x){
         setup+=x.setup;inputs+=x.inputs;outputs+=x.outputs;features+=x.features;
         confidence+=x.confidence;kv+=x.kv;decision+=x.decision;sampling+=x.sampling;
-        materialize+=x.materialize;graphs+=x.graphs;misses+=x.misses;kv_bytes+=x.kv_bytes;import_bytes+=x.import_bytes;
+        reconcile+=x.reconcile;materialize+=x.materialize;graphs+=x.graphs;misses+=x.misses;kv_bytes+=x.kv_bytes;import_bytes+=x.import_bytes;
     }
 };
 struct StagedResult {

@@ -227,7 +227,7 @@ void DecodeSample::Emit(TelemetryEmitter & out,const std::string & arm,const std
     out.Emit("decode_sample",MonotonicMs(),{{"arm",arm},{"id",id},{"trial",int(trial)},{"index",int(pos)},
         {"top1",int(prediction)},{"depth",int(depth)},{"graphs",int(d.graphs)},{"cache_misses",int(d.misses)},
         {"wall_ms",wall},{"tick_ms",tick},{"prepare_ms",prepare},{"queue_ms",queue},{"backend_ms",backend},
-        {"workspace_ms",workspace},{"import_ms",import},{"setup_ms",d.setup},{"inputs_ms",d.inputs},
+        {"workspace_ms",workspace},{"reconcile_ms",d.reconcile},{"import_ms",import},{"setup_ms",d.setup},{"inputs_ms",d.inputs},
         {"graph_ms",graph},{"outputs_ms",d.outputs},{"features_ms",d.features},{"confidence_ms",d.confidence},
         {"kv_readback_ms",d.kv},{"decision_ms",d.decision},{"sampling_ms",d.sampling},
         {"publish_ms",publish},{"fallback_ms",d.materialize},{"kv_bytes",double(d.kv_bytes)},
