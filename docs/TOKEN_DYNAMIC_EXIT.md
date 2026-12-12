@@ -1,6 +1,6 @@
 # 单 token 置信度早退与续跑
 
-2026-12-12。手机与 CUDA 共用 `InferenceSession::AdvanceAdaptiveStep`、`TokenExitPolicy`、KvManager 事务、提交 owner 及底层 llama bridge。Chunk-level 默认深度方法暂不参与这条路径；后续研究依据见 [局部性研究笔记](CHUNK_LOCALITY_RESEARCH_NOTE.md)。
+2026-12-12。手机与 CUDA 共用 `InferenceSession::AdvanceAdaptiveStep`、`TokenExitPolicy`、KvManager 事务、提交 owner 及底层 llama bridge。通过配置可将 [Chunk 默认深度和当前 token 守卫](V1_IMPLEMENTATION_STATUS.md) 组合使用。后续研究依据见 [局部性研究笔记](CHUNK_LOCALITY_RESEARCH_NOTE.md)。
 
 初版 83 项 Host 回归、19 项 CUDA 执行/系统检查见 [初版测试报告](TOKEN_DYNAMIC_EXIT_REPORT.md)。按轮恢复、暂停续跑与失效对照见 [新版设计](KV_RECOVERY_DESIGN.md) 和 [实验报告](KV_RECOVERY_REPORT.md)。
 
@@ -41,6 +41,12 @@ gate 使用当前轮单值阈值，不声称已复现 Ouro 累计退出概率的
 
 `force_continue.json` 使用不可达到的浅退条件，配合 min_depth=1 验证 R1→R2→R3→R4 与融合 Full R4 的一致性。它是执行正确性诊断，不是自适应性能策略。
 
+## Chunk 默认深度
+
+旧配置保留逐 token 模式。[stage_chunk.json](../experiments/token_exit/stage_chunk.json) 选择 `chunk_router=true`。阶段变化重新起窗。首次从 `min_depth` 开始，窗口内若某 token 升深，后续 token 的起始深度一并提升。降深需要到达 Chunk 边界、危险锁已解除且满足平稳窗口，每次最多下降一轮。受保护的输出强制 R4。到达 R4 时即使缺失 gate 也可以提交，但缺失必需信号的 R4 不能作为低风险观察。执行失败或等待历史期间，路由器状态不前进。
+
+显式传入 `RouterInput.has_cost_estimate=true` 时，边界处可通过已有债务感知代价提高起始深度。默认 CLI 没有逐深度标定输入，保持关闭。调度层 `chunk_size` 控制决策周期，`tool_call_kv_depth` 和 `final_response_kv_depth` 独立控制可选预补齐的目标上限。后两者均默认 4，不限制 Strict 追赶。
+
 ## 共享 CLI
 
 CUDA 使用已明确选择的设备 mask，沿用独立工作目录、私有 cache、VRAM/host 账本与运行锁：
@@ -65,4 +71,4 @@ CUDA 使用已明确选择的设备 mask，沿用独立工作目录、私有 cac
 
 单 token 最多四段，升深时的事务冲突不在内部无限循环。CPU staged result 预留 4 MiB 有界 envelope，随返回结果生命周期释放；设备 workspace/图缓存继续由原平台管理。
 
-尚未完成：held-out 校准/训练、结构化工具参数保护标记、Chunk 风险聚合/边界规划、真实窗口预测与成本优化、近似 KV 读取的质量标定。Chunk 方法应分开研究输出风险的局部性与 KV 需求的持续性，并计入依赖闭包和重建工作。
+仍需实现自动结构化参数识别、语义分段、窗口预测与完整成本输入。训练和风险标定另列于[后续研究清单](DEFERRED_MECHANISM_EXPERIMENTS.md)。Chunk 方法应分开研究输出风险的局部性与 KV 需求的持续性，并计入依赖闭包和重建工作。

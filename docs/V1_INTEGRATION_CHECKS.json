@@ -1,0 +1,42 @@
+{
+  "source_commit": "0d0570aaed97f07ad907506594c11809568ff50c",
+  "source_archive_sha256": "f86f3754649780c539ef162469c522f69472f45bdbbcaf6b5c33c9c80513b46a",
+  "scope": "Build and regression tests only. No new model inference, device execution or mechanism experiments.",
+  "cuda": {
+    "host": "flint-1058",
+    "preset": "cuda-accuracy",
+    "status": "pass",
+    "binary_sha256": "96aee3c64123ece0a1cfe087f7e9f00821b51f91692570ceb7d22e1b184199b4",
+    "regression_summary": [
+      "100% tests passed, 0 tests failed out of 95",
+      "Total Test time (real) =  16.97 sec"
+    ],
+    "new_cases": [
+      "20/95 Test #18: token_exit_agent_generation ......   Passed    0.06 sec",
+      "25/95 Test #16: token_exit_stage_recovery ........   Passed    0.06 sec",
+      "30/95 Test #15: token_exit_guarded_chunks ........   Passed    0.06 sec",
+      "85/95 Test #17: token_exit_checkpoint_pressure ...   Passed    0.06 sec",
+      "93/95 Test #20: token_exit_tool_handler ..........   Passed    0.06 sec",
+      "94/95 Test #19: token_exit_reader_priority .......   Passed    0.07 sec"
+    ]
+  },
+  "android": {
+    "host": "flint-1063",
+    "toolchain": "cmake/android_sm8850.cmake",
+    "status": "pass",
+    "targets": [
+      "heteroloop",
+      "heteroloop_replay",
+      "heteroloop_android_cli",
+      "htp-v81"
+    ],
+    "package_files_sha256": {
+      "configs/token_adaptive.json": "39584d9342a6897671f1478092cc139d300227991dc1d76ffc5f10af1ec9b59a",
+      "experiments/token_exit/stage_chunk.json": "7b3970e87f16bc357d247b5d9ccf94dff4847975b68c2267151ab295ed077732",
+      "heteroloop_android_cli": "899288df559f8dfc787d280444181240ea5044bd94900255bb7a87622ebdb6e1",
+      "heteroloop_replay": "75192003072b15c3175cf1e1ac37a367b3dc4da5863357e06df06a1815997e0a",
+      "lib/libggml-htp-v81.so": "db38e12c3924626c374361bd838f4be4526fb0d4b46284f9842143afecb0e8d8",
+      "prompts/tool_result.txt": "3a4e271bc373cc7e3a5742dad52f3f236accc39850c9ee4699c7a82051e2ad1f"
+    }
+  }
+}

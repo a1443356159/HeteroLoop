@@ -4,6 +4,8 @@ C++17 on-device inference scheduling runtime with a complete Windows/Linux host 
 
 The [architecture figure](docs/figures/heteroloop_method_overview.svg), [detailed contracts](docs/HeteroLoop_V1_Detailed_Design.md), and [system design](docs/HETEROLOOP_V1_SYSTEM_DESIGN.md) are the reference documents. [Implementation contracts and verification gates](docs/IMPLEMENTATION.md) explain how the implementation resolves their differences.
 
+The [V1 implementation review](docs/V1_IMPLEMENTATION_STATUS.md) maps the single-session runtime to the design, with a five-stage generation example, [remote build and regression results](docs/V1_INTEGRATION_CHECKS.json) and [deferred mechanism experiments](docs/DEFERRED_MECHANISM_EXPERIMENTS.md).
+
 ## Host build
 
 Windows: CMake 3.21+, Ninja and either MinGW GCC 13+ or MSVC 2022. Run in a compiler-enabled terminal from this directory. Python 3 is optional; it adds three validation tests. MinGW executables link their runtime statically to avoid conflicting C++ DLLs on PATH. Unicode Windows paths are supported.
@@ -24,7 +26,7 @@ cmake --build build/host --parallel
 ctest --test-dir build/host --output-on-failure
 ```
 
-The current suite has 89 CTest cases when Python is available, including staged token exit, per-round ancestry, synchronous and asynchronous sparse recovery, suspended-token conflicts, checkpoint rebuild, reference-domain isolation and accuracy metrics. Historical verification records retain their original test counts.
+The current suite has 95 CTest cases when Python is available. Coverage includes guarded chunks, per-round ancestry, synchronous and asynchronous sparse recovery, reader priority, checkpoint eviction and replay, tool callbacks, reference-domain isolation and accuracy metrics. Historical verification records retain their original test counts.
 
 ## CUDA accuracy experiments
 
@@ -36,7 +38,7 @@ The CUDA CLI and Android CLI compile the same experiment driver and use the same
 
 See [CUDA build, E1 recovery and dataset accuracy instructions](docs/CUDA_ACCURACY.md). `--mode accuracy` measures teacher-forced logits error, KL, NLL/perplexity and token accuracy against same-model Full R4; the same mode is available on Android. E1 also compares a fresh R4 output after repairing the prefix. CUDA hardware results are recorded separately from Host tests.
 
-[Current-token dynamic exit](docs/TOKEN_DYNAMIC_EXIT.md) adds `--token-exit-config`: inspect confidence at the candidate round, continue from FP32 hidden when needed, and publish the token/KV once. The experimental logits thresholds are explicitly uncalibrated; missing required gate signals continue to R4. Chunk-level policy remains a separate [locality research direction](docs/CHUNK_LOCALITY_RESEARCH_NOTE.md).
+[Current-token dynamic exit](docs/TOKEN_DYNAMIC_EXIT.md) uses `--token-exit-config` to inspect confidence at the candidate round, continue from FP32 hidden when needed, and publish the token and KV once. The opt-in [stage and chunk policy](experiments/token_exit/stage_chunk.json) combines a starting depth for each chunk with per-token escalation and stage-specific recovery limits. Logits thresholds remain uncalibrated. Missing required gate signals continue to R4. The [locality research note](docs/CHUNK_LOCALITY_RESEARCH_NOTE.md) describes the hypotheses to evaluate later.
 
 ## Replay
 

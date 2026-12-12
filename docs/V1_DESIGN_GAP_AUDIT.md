@@ -1,6 +1,6 @@
 # V1.0 设计与当前实现差距审计
 
-后续实现说明见 [TOKEN_DYNAMIC_EXIT.md](TOKEN_DYNAMIC_EXIT.md)：开始补齐 A01 的单 token 续跑、A04 的后台失效重建，并精简 A05 的幂等缓存。下文是 `adc7122` 的原始审计与当时复现，不回写为新版测试结果。
+最新进展见 [V1 单会话实现进度](V1_IMPLEMENTATION_STATUS.md) 和[单 token 续跑](TOKEN_DYNAMIC_EXIT.md)。下文保留 `adc7122` 的原始审计与当时复现，后续实现与回归结果单独记录。
 
 审计代码：`adc7122a175059ec9f9afc2a64b2b9f3aa1ea3fe`。输入：用户提供的《HeteroLoop：完整论文框架与系统设计方案（V1.0）》，1346 行，SHA256 `319f09db606f14fadbaf3d6ad07a3af892feddbc50aaa94f73ba7a6ac5f3b2f5`。
 

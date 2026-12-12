@@ -1,6 +1,6 @@
 # 历史 KV 的依赖、失效与分轮恢复
 
-2026-12-12。实现对应 `cd32306`，实验与复现材料见 [验证报告](KV_RECOVERY_REPORT.md)。
+2026-12-12。[验证报告](KV_RECOVERY_REPORT.md) 对应历史版本 `cd32306`。本页运行时接口已更新到[最新单会话实现](V1_IMPLEMENTATION_STATUS.md)。
 
 ## 1. 先分清三个问题
 
@@ -50,12 +50,12 @@ R(p) = \max\big(\{q \mid (i,q)\in T,\ i\ge p\}\cup\{0\}\big).
 | `KvRecoveryPlanner::Plan(snapshot, targets, max_span_len)` | 纯规划，返回显式目标缺口、闭包缺口及有序恢复区间 |
 | `runtime.QueueTargets(targets, epoch)` | 替换未发出的显式目标，触发一次调度。正在运行的批次按原合同结束，之后每次 Tick 用新快照重算剩余范围 |
 | `runtime.EnsureTargets(targets, epoch)` | 原生同步追赶。在必要时撤销后台发布许可并等待已提交设备工作结束，再逐位置恢复。返回前重新验证目标 |
-| `runtime.EnsureRead(contract, blocked_ms)` | 读取许可的依据。浅轮 Strict 缺口可进入显式后台队列，升级时按读要求追赶。调度成功本身不能授权读取 |
+| `runtime.EnsureRead(contract, blocked_ms)` | 读取许可的依据。原生 Strict 缺口有独立的阻塞读目标，优先于显式队列，升级时按读要求追赶。调度成功本身不能授权读取 |
 | `runtime.FinishMeasurements()` | 等待在途批次完成，返回累计工作量并输出 `kv_work`。不会主动启动更多批次 |
 
 所有入口受会话代际、内存、QoS 和设备准入约束。显式补齐遵守原生数值来源要求。CUDA 两条逻辑队列处于同一参考域。SM8850 仍禁止未经标定的 OpenCL 结果获得 Hexagon Strict 资格。
 
-显式目标优先于普通待补债务。普通单 token 早退仍登记 R4 上限，原先的 demand-aware、immediate、periodic、on-demand 时机策略继续生效。没有显式限制时，其他可运行的预补齐任务仍可能追赶到 R4。实验使用 on-demand 隔离这一因素。按轮推进后，债务队列按实际精确前缀切分区间并更新剩余轮数。补到 R3 不会被记为 R4 已完成。
+按阻塞读取、显式目标、阶段预补齐的顺序调度。已有在途批次保留原票据，读请求不覆盖调用方未发出的目标。单 token 早退仍登记到 R4 的最大缺口，时机策略决定何时执行。[动态配置](../experiments/token_exit/stage_chunk.json) 在 Tool Call 将可选预补齐限制到 R3，Tool Wait 恢复 R4，Final Response 仅到 R2。已有深轮不会被降级，按轮推进后，债务队列按实际精确前缀切分区间并更新剩余轮数。补到 R3 后仍可看到 R4 缺口。
 
 ## 4. 当前 token 遇到历史缺口
 
@@ -80,6 +80,8 @@ R(p) = \max\big(\{q \mid (i,q)\in T,\ i\ge p\}\cup\{0\}\big).
 - 真实 checkpoint 按位置、深度、epoch、版本和原生依赖校验。部分恢复完成后，使用本次提交回执验证并保存新 FP32 hidden，允许 R2→R3 后再从 R3→R4。异步批次按位置拆分 hidden，在设备 fence 和提交之后才提升。
 - 旧 checkpoint 缺失、过期或批内不兼容时，使用固定已提交输入重放。管理器验证 token 身份。只有连续浅轮在整批、全部层上逐位相同，且旧状态与新依赖都具备原生精确来源，才保留这些浅轮的旧版本。遇到首个差异立即停止保留。普通替换、跨后端或复制占位均不能借此取得原生精确资格。
 - KV 是 FP16，hidden 是 FP32。浅轮 KV 相同不证明所有内部 hidden 相同。固定输入重放的保留范围仅覆盖可观察的历史 KV 依赖。旧 checkpoint 按版本验证，新 checkpoint 使用重算后的 hidden。实验尚未覆盖所有硬件、batch 和上下文长度。
+
+后台借用原有 checkpoint 租约，无须再申请第二个池槽。提交给后端的请求仍携带独立的 hidden 数据。正常完成后归还借用权，取消或驱逐发生在执行中时必须等 fence 才能复用槽位。池按需分配每槽 FP32 数据，内存账本继续按容量保守预留。低于内存重开线时先释放 Dormant 项，低内存告警或账本不满足安全余量时释放所有可回收项。保留输入 token 和待补债务，恢复准入后可按需重放。释放分配不保证系统 RSS 立即下降。
 
 ## 6. 工作量与误差指标
 
