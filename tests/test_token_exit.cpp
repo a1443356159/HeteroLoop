@@ -1,4 +1,5 @@
 #include "runtime/engine.h"
+#include "runtime/r2_pipeline.h"
 #include "runtime/generation.h"
 #include "runtime/cli_config.h"
 #include "backends/mock/mock_backend.h"
@@ -527,7 +528,7 @@ KvConsumerPolicy consumer_policy(const std::string & name){
     return KvConsumerPolicy::Parse(Json::ReadFile(std::string(HL_SOURCE_DIR)+"/experiments/consumer/"+name+".json"));
 }
 void consumer_config(){
-    for(const auto * name:{"full","selected","window","no_time","partial","lookahead"}){
+    for(const auto * name:{"full","selected","window","no_time","partial","lookahead","lookahead_multi"}){
         const auto policy=consumer_policy(name);
         CHECK(KvConsumerPolicy::Parse(policy.ToJson()).ToJson().Dump()==policy.ToJson().Dump());
     }
@@ -552,6 +553,9 @@ void consumer_config(){
 void lookahead(){
     auto cfg=consumer_policy("lookahead");
     const auto a=*cfg.lookahead;
+    CHECK(a.max_paired_rows==1);
+    cfg.lookahead->max_paired_rows=4;Throws([&]{cfg.Validate();});
+    cfg.lookahead=a;
     for(int i=0;i<5;++i){
         auto bad=cfg;
         if(i==0)bad.lookahead->min_observations=1;
@@ -582,6 +586,28 @@ void lookahead(){
     }
     auto newer=s;++newer.prefix_epoch;CHECK(!predictor.Predict(a,newer));
     auto ready=s;ready.exact_prefix[3]=2;CHECK(!predictor.Predict(a,ready));
+    s.reference_domain=ReferenceDomain::CUDA;
+    const auto stamp=[](unsigned p){return KvResumeBoundary{p,2,p+1,1};};
+    auto span=R2ReadySpan::Inspect(s,2,3,stamp);
+    CHECK(span.Width(3)==2&&span.Width(1)==1&&span.Width(3,3,true)==0&&span.Width(3,2,true)==2);
+    CHECK(R2ReadySpan::Inspect(s,1,3,stamp).ready==1);
+    CHECK(R2ReadySpan::Inspect(newer,2,3,stamp).ready==0);
+    ++s.slots[1][1].version;
+    CHECK(R2ReadySpan::Inspect(s,2,3,stamp).ready==1);
+    s.exact_prefix[2]=1;
+    CHECK(!R2ReadySpan::Inspect(s,2,3,stamp).ready);
+    PolicyConfig policy;
+    Coordinator planner(profile(),policy,true);
+    AdmissionContext ctx;ctx.strict=ctx.joint_cuda=true;ctx.secondary_available=false;ctx.resumable_tokens=3;
+    RecoveryJob job;job.end=3;job.current_depth=2;job.target_depth=4;
+    for(unsigned rows=0;rows<=3;++rows){
+        ctx.allowance=KvRecoveryBudget{2*rows,1000};
+        auto plan=planner.PlanRecovery(job,ctx);
+        CHECK(rows?(plan.action==Affinity::HTP_REPAIR&&plan.batch==rows):plan.action==Affinity::DEFER_HOLD);
+    }
+    ctx.qos=QoS::YELLOW;CHECK(planner.PlanRecovery(job,ctx).batch==1);
+    ctx.probe_known=true;CHECK(planner.PlanRecovery(job,ctx).batch==2);
+    ctx.qos=QoS::RED;CHECK(planner.PlanRecovery(job,ctx).action==Affinity::DEFER_HOLD);
     k[0]=std::numeric_limits<float>::quiet_NaN();predictor.Observe(a,1,1,2,q,k);
     CHECK(!predictor.Predict(a,s));
 }

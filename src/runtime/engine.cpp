@@ -1,4 +1,5 @@
 #include "runtime/engine.h"
+#include "runtime/r2_pipeline.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -572,22 +573,30 @@ StagedResult HeteroLoopRuntime::LaunchLookahead(const GraphRequest & current){
     }
     // Full closure to hit->position necessarily includes this exact frontier.
     // Never skip a dependency, even when a later position scores much higher.
-    const unsigned p=s.exact_prefix[3];
-    if(p>=s.length||s.exact_prefix[2]!=p||s.exact_prefix[1]!=s.length||ResumeDepth(s,p)!=2||
-       !config_.policy.TimingReady(p,s.length,false,false,true))return solo();
+    const auto limit=std::min({config_.consumer->lookahead->max_paired_rows,config_.policy.max_gpu_batch,
+        config_.policy.span_coalescing?config_.policy.max_span_len:1u,remaining_.rounds/2});
+    const auto span=R2ReadySpan::Inspect(s,hit->position+1,limit,[&](unsigned pos)->std::optional<KvResumeBoundary>{
+        const auto i=checkpoints_.find(pos);
+        if(i==checkpoints_.end())return {};
+        const auto & c=i->second;
+        return KvResumeBoundary{pos,c.depth,c.version,c.epoch};
+    });
+    const unsigned p=span.begin,width=span.Width(limit);
+    if(!width||!config_.policy.TimingReady(p,s.length,false,false,true))return solo();
     auto ctx=ResourceContext(now_,s.length);
     if(ctx.qos>=QoS::RED||(ctx.qos==QoS::YELLOW&&!ctx.probe_known&&now_<next_optional_ms_))return solo();
-    ctx.strict=true;ctx.secondary_available=false;ctx.resumable_tokens=1;ctx.deep_demand=true;
-    RecoveryJob job;job.begin=p;job.end=p+1;job.prefix_epoch=s.prefix_epoch;job.current_depth=2;job.target_depth=4;
+    ctx.strict=true;ctx.secondary_available=false;ctx.resumable_tokens=width;ctx.deep_demand=true;ctx.joint_cuda=true;
+    RecoveryJob job;job.begin=p;job.end=p+width;job.prefix_epoch=s.prefix_epoch;job.current_depth=2;job.target_depth=4;
     const auto plan=coordinator_.PlanRecovery(job,ctx);
     if(config_.telemetry)config_.telemetry->Emit("lookahead_plan",now_,{
         {"current",int(s.length)},{"target",int(hit->position)},{"score",hit->score},{"observations",int(hit->observations)},
-        {"frontier",int(p)},{"reason",plan.reason},{"predicted_ms",plan.predicted_ms},{"resource_qos",int(ctx.qos)}});
-    if(plan.action!=Affinity::HTP_REPAIR||plan.batch!=1||!remaining_.Fits(2,plan.predicted_ms)){
+        {"frontier",int(p)},{"ready",int(width)},{"queued",int(s.length-p)},{"admitted",plan.action==Affinity::HTP_REPAIR?int(plan.batch):0},
+        {"reason",plan.reason},{"predicted_ms",plan.predicted_ms},{"resource_qos",int(ctx.qos)}});
+    if(plan.action!=Affinity::HTP_REPAIR||!plan.batch||plan.batch>width||!remaining_.Fits(2*plan.batch,plan.predicted_ms)){
         if(plan.budget_rejections)++work_.budget_holds;
         return solo();
     }
-    auto r=RepairRequest(p,p+1,4);
+    auto r=RepairRequest(p,p+plan.batch,4);
     if(!r.recovery||r.r_begin!=2)return solo();
     r.export_hidden=false;r.id|=uint64_t{1}<<62;
     const auto lease=memory_->Reserve("repair.paired",plan.staging_bytes);
@@ -596,7 +605,7 @@ StagedResult HeteroLoopRuntime::LaunchLookahead(const GraphRequest & current){
     const auto old=PrepareRequest(std::move(r),true);
     struct Ticket {KvManager & kv;const GraphRequest & request;~Ticket(){kv.Cancel(request);}} ticket{*kv_,old};
     memory_->Fence(*lease);
-    ReserveOptional(2,plan.predicted_ms,"paired");
+    ReserveOptional(2*plan.batch,plan.predicted_ms,"paired");
     auto pair=htp_->RunPairedR2(current,old);
     auto & x=pair.first;auto & y=pair.second;
     // Charge the entire shared graph conservatively, never a guessed marginal cost.
@@ -607,7 +616,7 @@ StagedResult HeteroLoopRuntime::LaunchLookahead(const GraphRequest & current){
         htp_->Commit(y).get()==CommitStatus::Committed&&AcceptRepair(y.request,y.hidden,{},exact)&&exact;
     RecordRepair(old,false,false,ok);
     if(config_.telemetry)config_.telemetry->Emit("lookahead_pair",now_,{{"current",int(s.length)},
-        {"target",int(hit->position)},{"recovered",int(p)},{"exact",ok},{"graph_ms",x.graph_compute_ms}});
+        {"target",int(hit->position)},{"recovered",int(p)},{"rows",int(plan.batch)},{"exact",ok},{"graph_ms",x.graph_compute_ms}});
     if(ok)ReconcileDebt();
     return std::move(pair.first);
 }
@@ -1173,7 +1182,7 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
     const bool predicted=wait||stage==AgentStage::TOOL_CALL||future_deep_;
     const bool automatic=config_.consumer&&!reader&&!explicit_request;
     const bool preview=automatic&&config_.consumer->lookahead&&!wait;
-    // During AR, CUDA has a single optional slot in the foreground graph.
+    // During AR, CUDA has one optional causal span in the foreground graph.
     // No concurrent speculative launch may race for its prefix or budget.
     if(preview&&s.reference_domain==ReferenceDomain::CUDA)return;
     if(automatic&&config_.consumer->lookahead&&wait&&coordinator_.agent.RemainingWindowMs(now)<=0)return;

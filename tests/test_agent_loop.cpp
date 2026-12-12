@@ -423,9 +423,12 @@ void loop_pair(){
         CHECK(pipe.pending()==(mode==LoopSchedule::Delayed4?3u:1u));
         pipe.Drain();
         CHECK(kv.AcquireSnapshot().exact_prefix[3]==9&&pipe.timing().repair_tokens==7);
-        CHECK(pipe.timing().paired==(mode==LoopSchedule::Paired?6u:mode==LoopSchedule::Pack2?3u:mode==LoopSchedule::Pack3?2u:0u));
+        CHECK(pipe.timing().paired==(mode==LoopSchedule::Paired?6u:mode==LoopSchedule::Pack2||mode==LoopSchedule::Pack3?3u:0u));
         CHECK(pipe.timing().graphs==(mode==LoopSchedule::Delayed4?10u:mode==LoopSchedule::Serial?14u:8u));
-        if(mode==LoopSchedule::Pack3)CHECK(pipe.timing().widths[3]==2&&pipe.timing().peak_pending==3);
+        if(mode==LoopSchedule::Pack3){
+            CHECK(pipe.timing().widths[3]==1&&pipe.timing().widths[2]==1&&pipe.timing().widths[1]==1);
+            CHECK(pipe.timing().peak_pending==3);
+        }
         for(unsigned p=2;p<9;++p)for(unsigned q=1;q<=4;++q)CHECK(kv.ReadSlice(p,q).front()==10*p+q);
         const auto seq=kv.published_seq();CHECK(pipe.Probe(11).size()==2);
         CHECK(kv.published_seq()==seq&&!kv.Stats().pending&&!kv.Stats().resident_misses);

@@ -32,6 +32,7 @@ struct AdmissionContext {
     bool capture_snapshot=false,secondary_available=true,probe_known=false;
     double rho_htp=1;
     std::optional<KvRecoveryBudget> allowance;
+    bool joint_cuda=false; // primary AR graph with an independent causal R3/4 span
 };
 struct ChunkContext {
     AdmissionContext resources;

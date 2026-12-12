@@ -18,6 +18,7 @@ struct KvRecoveryBudget {
 struct LookaheadPolicy {
     unsigned window=16,min_observations=2;
     double min_score=0.05;
+    unsigned max_paired_rows=1;
 };
 struct KvConsumerPolicy {
     KvDependencies dependencies;
