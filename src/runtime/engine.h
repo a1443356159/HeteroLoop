@@ -12,6 +12,7 @@ struct RecoveryWork {
     uint64_t foreground=0,committed_foreground=0,catchup=0,background_primary=0,background_secondary=0;
     uint64_t replay=0,discarded_repair=0,paused=0,resumed=0;
     uint64_t evicted_checkpoints=0,stale_checkpoints=0;
+    uint64_t fallback_copies=0,truncated_rounds=0,approximate_targets=0;
     uint64_t prelude_calls=0,coda_calls=0,head_calls=0;
 };
 struct RuntimeConfig {
@@ -44,12 +45,17 @@ public:
     // Diagnostic R4 read of the current canonical prefix. Runs the real owner
     // and admission path but cancels its ticket: no token/KV/Agent publication.
     StagedResult ProbeReference(int32_t token);
+    // Explicit mixed-history consumer for validation. Never commits or samples.
+    // PrepareFallbacks can populate missing rows, but cannot relax a reader.
+    bool PrepareFallbacks(unsigned end,unsigned depth,uint64_t prefix_epoch);
+    StagedResult PreviewMixed(int32_t token,uint64_t prefix_epoch);
     BarrierDecision EnsureRead(const ReadContract &,double blocked_ms,double hard_deadline_ms=1000);
-    // Resolve explicit, possibly sparse, native targets and their causal closure.
-    bool EnsureTargets(const std::vector<KvTarget> &,uint64_t prefix_epoch);
-    // Replace the unsent native target set. Tick replans after each fenced
+    // Full requires native closure. Selected/Window require actual computation
+    // at the requested positions, which alone does not authorize Strict reads.
+    bool EnsureTargets(const std::vector<KvTarget> &,uint64_t prefix_epoch,KvDependencies={});
+    // Replace the unsent target set. Tick replans after each fenced
     // batch. Acceptance only queues the work, EnsureRead still gates readers.
-    bool QueueTargets(std::vector<KvTarget>,uint64_t prefix_epoch);
+    bool QueueTargets(std::vector<KvTarget>,uint64_t prefix_epoch,KvDependencies={});
     RecoveryWork FinishMeasurements();
     void ObserveResources(const ResourceSample &);
     // Collector admission gate: closing stops new foreground/repair work;
@@ -97,7 +103,9 @@ private:
     ChunkEstimate EstimateChunk(const Snapshot &,const RouterInput &) const;
     void TraceChunk(const ChunkEstimate &,const RouterInput &,unsigned first,unsigned actual) const;
     void TrimCheckpoints(bool all);
-    bool Repair(unsigned position,unsigned target);
+    StagedResult Probe(int32_t token,std::optional<uint64_t> mixed_epoch);
+    bool Repair(unsigned position,unsigned target,KvDependencies={});
+    bool AcceptRepair(const GraphRequest &,const std::vector<float> &,KvDependencies,bool & exact);
     bool EnsureOutputs(unsigned end,uint64_t epoch);
     std::optional<GraphRequest> PrepareModuleRepair(unsigned position,unsigned target,bool full,bool secondary=false);
     bool RepairModule(unsigned position,unsigned target,bool full);
@@ -120,6 +128,7 @@ private:
     std::map<unsigned,Checkpoint> checkpoints_;
     std::vector<int32_t> tokens_;
     std::vector<KvTarget> queued_targets_;
+    KvDependencies queued_dependencies_;
     // Only this read can authorize urgent recovery. Caller hints survive it.
     struct WaitingRead {ReadContract contract;double expires_ms;};
     std::optional<WaitingRead> waiting_read_;
@@ -131,6 +140,7 @@ private:
         Admission plan;
         bool blocked_read;
         double inflation;
+        KvDependencies dependencies;
     };
     std::optional<RecoveryGate> gate_;
     std::optional<std::chrono::steady_clock::time_point> pressure_since_;

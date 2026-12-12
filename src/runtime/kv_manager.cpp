@@ -12,7 +12,7 @@ class KvTransaction {
     std::shared_ptr<const int> owner;
     uint64_t serial=0;
     std::atomic<uint64_t> published_version{0};
-    bool awaiting_prefix=false;
+    bool awaiting_prefix=false,preview_only=false;
     KvTransactionState state=KvTransactionState::Prepared;
     std::optional<GraphRequest> prepared;
     std::weak_ptr<const std::vector<KVSlice>> payload;
@@ -280,6 +280,20 @@ GraphRequest KvManager::Prepare(GraphRequest r,bool prefer_resident) {
     if(r.recovery)throw std::invalid_argument("use PrepareRecovery with checkpoint versions");
     std::lock_guard<std::mutex> lock(mutex_);return PrepareLocked(std::move(r),false,prefer_resident);
 }
+std::optional<GraphRequest> KvManager::PreparePreview(GraphRequest r,uint64_t epoch){
+    validate_graph(r);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(stats_.closed||layout_.segmented()||epoch!=state_.prefix_epoch||
+       r.begin!=state_.length||r.end!=r.begin+1||r.end>state_.slots.size()||
+       r.r_begin||r.prefill||r.fixed_token_replay||r.recovery||r.token_continuation)return {};
+    for(unsigned p=0;p<r.begin;++p)for(unsigned q=0;q<r.r_end;++q){
+        const auto & cell=state_.slots[p][q];
+        if(!cell.valid||cell.epoch!=epoch||cell.numeric!=NumericClass::REFERENCE)return {};
+    }
+    auto ticket=PrepareLocked(std::move(r),false,bool(export_));
+    ticket.kv_transaction->preview_only=true;
+    return ticket;
+}
 GraphRequest KvManager::PrepareRecovery(GraphRequest r,const std::vector<KvResumeBoundary> & boundaries,bool prefer_resident) {
     validate_graph(r,true);
     std::lock_guard<std::mutex> lock(mutex_);
@@ -376,7 +390,7 @@ CommitStatus KvManager::ValidatePreparedLocked(const StagedResult & result,uint6
     if(!t||t->owner!=identity_)return CommitStatus::Invalid;
     if(t->state==KvTransactionState::Cancelled)return CommitStatus::Cancelled;
     if(t->state!=KvTransactionState::Prepared)return CommitStatus::Conflict;
-    if(t->awaiting_prefix)return CommitStatus::Invalid;
+    if(t->awaiting_prefix||t->preview_only)return CommitStatus::Invalid;
     if(result.request.device_generation!=generation)return CommitStatus::StaleGeneration;
     if(result.request.snapshot.prefix_epoch!=state_.prefix_epoch)return CommitStatus::Conflict;
     if(!SameRequest(result.request,*t->prepared)||!SameOwner(result.request.snapshot_slices,t->payload)||
@@ -555,6 +569,42 @@ void KvManager::RecomputeFrontiers() {
     }
     for (unsigned q = 0; q < 4; ++q)
         while (state_.exact_prefix[q] < state_.length && strict_slot(state_.slots[state_.exact_prefix[q]][q])) ++state_.exact_prefix[q];
+}
+std::optional<unsigned> KvManager::FillMissing(unsigned end,unsigned depth,uint64_t epoch){
+    std::lock_guard<std::mutex> lock(mutex_);CheckWriter();
+    if(layout_.segmented()||stats_.closed||state_.prefix_epoch!=epoch||
+       end>state_.length||!depth||depth>kRounds)return {};
+    // Check all sources before writing. Only a computed lower round can
+    // supply a missing row. Copies never become sources of further copies.
+    struct Copy {unsigned p,from,to;};
+    std::vector<Copy> copies;
+    for(unsigned p=0;p<end;++p){
+        unsigned source=0;
+        for(unsigned q=1;q<=depth;++q){
+            const auto & cell=state_.slots[p][q-1];
+            if(cell.valid){
+                if(cell.epoch!=epoch||cell.numeric!=NumericClass::REFERENCE)return {};
+                if(cell.computed)source=q;
+            }else{
+                if(!source)return {};
+                copies.push_back({p,source,q});
+            }
+        }
+    }
+    if(copies.empty())return 0u;
+    if(export_)for(const auto & c:copies)if(device_versions_[c.p])ExportLocked(c.p,c.p+1);
+    // Any failed copy still targets an invalid cell. Publish as one version.
+    for(const auto & c:copies)planes_.Materialize(c.p,c.from,c.to);
+    const auto seq=++state_.commit_seq;
+    for(const auto & c:copies){
+        auto & dst=state_.slots[c.p][c.to-1];
+        dst=state_.slots[c.p][c.from-1];dst.computed=dst.exact_dependency=false;
+        dst.materialized_from=c.from;dst.quality=ApproxQualityClass::REUSE_APPROX;dst.version=seq;
+        dst.oldest_approx=std::min(c.p,dst.oldest_approx);
+        dst.max_round_gap=std::max(dst.max_round_gap,c.to-c.from);
+    }
+    RecomputeFrontiers();published_.store(seq,std::memory_order_release);
+    return unsigned(copies.size());
 }
 bool KvManager::Materialize(unsigned b, unsigned e, unsigned target) {
     std::lock_guard<std::mutex> lock(mutex_); CheckWriter();

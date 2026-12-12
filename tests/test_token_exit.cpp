@@ -388,6 +388,108 @@ void async_targets(){
         CHECK(rt.committed_steps()==4);
     }
 }
+void selective(){
+    auto c=causal_config();auto hp=std::make_shared<MockProbe>();
+    HeteroLoopRuntime rt(profile(),backend(false,hp),backend(true,std::make_shared<MockProbe>()),c);
+    for(int i=0;i<8;++i)CHECK(rt.AdvanceStep(10+i,{}).result.request.r_end==2);
+    const auto policy=KvDependencies::Selected();
+    const auto before=rt.snapshot();
+    const std::vector<KvTarget> goals={{7,4},{3,4},{3,3},{7,4}};
+    const auto plan=KvRecoveryPlanner::Plan(before,goals,16,policy);
+    CHECK(plan.full_missing==16&&plan.closure_missing==4&&plan.spans.size()==2);
+    CHECK(!rt.EnsureTargets(goals,2,policy));
+    rt.SetDeviceAdmission(false);CHECK(!rt.EnsureTargets(goals,1,policy));
+    rt.SetDeviceAdmission(true);
+    CHECK(rt.EnsureTargets({{7,4}},1,policy));
+    auto first=rt.snapshot();CHECK(first.slots[7][3].computed&&!strict_slot(first.slots[7][3]));
+    // Repairing 3 invalidates 7, which the original plan thought was done.
+    CHECK(rt.EnsureTargets(goals,1,policy));
+    const auto s=rt.snapshot();
+    CHECK(s.slots[7][3].version>first.slots[7][3].version&&s.exact_prefix==before.exact_prefix);
+    for(unsigned p=0;p<8;++p){
+        CHECK(s.slots[p][1].version==before.slots[p][1].version);
+        for(unsigned q:{2u,3u}){
+            const auto & slot=s.slots[p][q];
+            CHECK(slot.valid&&!slot.exact_dependency&&slot.computed==(p==3||p==7));
+            if(slot.computed)CHECK(slot.oldest_approx==0&&slot.max_round_gap==q-1);
+        }
+    }
+    CHECK(rt.EnsureTargets(goals,1,policy)&&rt.snapshot().commit_seq==s.commit_seq);
+    CHECK(rt.checkpoint_count()==8&&rt.pending_debt()==16);
+    CHECK(rt.ProbeReference(20).status==BackendStatus::UNAVAILABLE);
+    CHECK(rt.PreviewMixed(20,1).status==BackendStatus::OK&&rt.snapshot().commit_seq==s.commit_seq);
+    CHECK(rt.PreviewMixed(20,2).status==BackendStatus::UNAVAILABLE);
+    const auto w=rt.FinishMeasurements();
+    CHECK(w.truncated_rounds==6&&w.approximate_targets==3&&w.fallback_copies==6);
+    // A real same-token escalation must ignore the mixed rows and repair
+    // exact history before it can extend the unpublished foreground state.
+    hp->transform_result=[](const GraphRequest & r,StagedResult & x){
+        if(r.begin==8&&r.r_end<4)x.features.logits_entropy=10;
+    };
+    const auto output=rt.AdvanceStep(30,{});
+    CHECK(output.status==StepStatus::Produced&&output.result.request.r_end==4);
+    CHECK(rt.snapshot().exact_prefix[3]==9&&rt.committed_steps()==9&&!rt.pending_debt());
+    CHECK(rt.FinishMeasurements().replay==0&&rt.FinishMeasurements().resumed==2);
+}
+void windowed(){
+    auto c=causal_config();c.hidden_pool_bytes=8192;
+    HeteroLoopRuntime rt(profile(),backend(false,std::make_shared<MockProbe>()),backend(true,std::make_shared<MockProbe>()),c);
+    for(int i=0;i<8;++i)CHECK(rt.AdvanceStep(10+i,{}).result.request.r_end==2);
+    const auto policy=KvDependencies::Window({0,0,2,1});
+    const auto s=rt.snapshot();
+    const auto plan=KvRecoveryPlanner::Plan(s,{{6,4},{5,3},{6,4}},16,policy);
+    CHECK(plan.requested_missing==3&&plan.closure_missing==6&&plan.full_missing==14);
+    CHECK(plan.spans.size()==2&&plan.spans[0].begin==3&&plan.spans[0].end==5&&plan.spans[0].target_depth==3);
+    CHECK(plan.spans[1].begin==5&&plan.spans[1].end==7&&plan.spans[1].target_depth==4);
+    CHECK(KvRecoveryPlanner::Plan(s,{{2,4}},16,KvDependencies::Window({0,0,0,4})).closure_missing==6);
+    Throws([&]{KvRecoveryPlanner::Plan(s,{{2,4}},16,KvDependencies::Window({0,0,kContextLimit+1,0}));});
+    CHECK(rt.EnsureTargets({{6,4}},1,policy));
+    CHECK(rt.PreviewMixed(40,1).status==BackendStatus::UNAVAILABLE);
+    CHECK(rt.PrepareFallbacks(8,4,1));
+    CHECK(!rt.PrepareFallbacks(8,4,2));
+    const auto approx=rt.snapshot();
+    CHECK(rt.PrepareFallbacks(8,4,1)&&rt.snapshot().commit_seq==approx.commit_seq);
+    for(unsigned i=0;i<8;++i){
+        CHECK(approx.slots[i][2].computed==(i>=4&&i<=6));
+        CHECK(approx.slots[i][3].computed==(i>=5&&i<=6));
+        CHECK(approx.slots[i][1].version==s.slots[i][1].version);
+    }
+    CHECK(approx.slots[4][3].materialized_from==3&&!approx.slots[4][3].computed);
+    CHECK(rt.FinishMeasurements().replay==11);
+    CHECK(rt.EnsureTargets({{7,4}},1)&&rt.snapshot().exact_prefix[3]==8);
+    CHECK(rt.committed_steps()==8&&!rt.pending_debt());
+}
+void preview_guard(){
+    Rig r;r.seed(1,2);
+    GraphRequest g;g.begin=1;g.end=2;g.tokens={2};g.device_generation=r.owner.generation();
+    CHECK(!r.kv.PreparePreview(g,1));
+    r.owner.Control([](KvManager & kv){CHECK(kv.FillMissing(1,4,1).value()==2);}).get();
+    auto ticket=r.kv.PreparePreview(g,1);CHECK(ticket);
+    auto seq=r.kv.published_seq();auto x=r.owner.Submit(*ticket).get();
+    CHECK(x.status==BackendStatus::OK&&r.owner.Commit(x).get()==CommitStatus::Invalid);
+    CHECK(r.kv.published_seq()==seq&&!r.kv.Stats().pending);
+    ReadContract read;read.end=1;
+    CHECK(r.kv.CheckRead(read).action==BarrierAction::Blocked);
+    read.mode=ReadMode::BEST_AVAILABLE;CHECK(r.kv.CheckRead(read).action==BarrierAction::Blocked);
+}
+void selective_async(){
+    for(bool secondary:{false,true}){
+        auto c=causal_config();c.policy.affinity_mode=secondary?"gpu_only":"htp_only";
+        HeteroLoopRuntime rt(profile(),backend(false,std::make_shared<MockProbe>()),backend(true,std::make_shared<MockProbe>()),c);
+        for(int i=0;i<7;++i)CHECK(rt.AdvanceStep(10+i,{}).result.request.r_end==2);
+        const auto policy=KvDependencies::Window({0,0,2,1});
+        CHECK(rt.QueueTargets({{6,4}},1,policy));
+        for(unsigned i=0;i<16;++i){rt.FinishMeasurements();rt.Tick(100+i,true);}
+        const auto w=rt.FinishMeasurements();
+        CHECK(w.truncated_rounds==5&&w.approximate_targets==3&&rt.pending_debt()==14);
+        CHECK((secondary?w.background_secondary:w.background_primary)==5);
+        CHECK(rt.snapshot().slots[6][3].computed&&rt.snapshot().exact_prefix[3]==0);
+        ReadContract read;read.end=7;
+        CHECK(rt.EnsureRead(read,0).action==BarrierAction::Blocked);
+        CHECK(rt.EnsureRead(read,120).action==BarrierAction::Pass);
+        CHECK(rt.snapshot().exact_prefix[3]==7&&!rt.pending_debt());
+    }
+}
 void lost_boundary(){
     auto c=causal_config();c.hidden_pool_bytes=8192;
     auto hp=std::make_shared<MockProbe>();
@@ -444,6 +546,8 @@ int main(int argc,char ** argv){try{if(argc!=2)throw std::invalid_argument("test
     else if(s=="cancellation")cancellation();else if(s=="contracts")contracts();else if(s=="mixed_rebuild")mixed_rebuild();else if(s=="runtime"){runtime();result_residency();}
     else if(s=="demand_resume")demand_resume();else if(s=="sparse_targets")sparse_targets();else if(s=="async_targets")async_targets();else if(s=="lost_boundary")lost_boundary();
     else if(s=="suspended_conflict")suspended_conflict();else if(s=="round_ancestry")round_ancestry();
+    else if(s=="selective")selective();else if(s=="windowed")windowed();else if(s=="preview_guard")preview_guard();
+    else if(s=="selective_async")selective_async();
     else if(s=="bounded_priority")bounded_priority();
     else if(s=="guarded_chunks")guarded_chunks();else if(s=="stage_recovery")stage_recovery();
     else if(s=="reader_priority")reader_priority();

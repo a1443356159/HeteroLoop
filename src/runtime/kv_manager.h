@@ -76,6 +76,11 @@ public:
     bool IsCancelled(const GraphRequest &) const;
     KvManagerStats Stats() const;
     bool Materialize(unsigned begin,unsigned end,unsigned target);
+    // Owner only. Populate holes left by a source upgrade, never replace
+    // computed rows or grant read permission. Returns copies, or nullopt.
+    std::optional<unsigned> FillMissing(unsigned end,unsigned depth,uint64_t epoch);
+    // Non-publishable diagnostic ticket. Never grants a calibrated decode.
+    std::optional<GraphRequest> PreparePreview(GraphRequest,uint64_t epoch);
     void InvalidatePrefix(unsigned from);
     // Owner only. Keep an identical, native prefix. Reserve one input for
     // recomputing the next logits when the requested prompt matches in full.
