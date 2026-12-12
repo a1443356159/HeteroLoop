@@ -52,7 +52,9 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         q.graph_cache_enabled=r.graph_cache_enabled&&binding->graph_cache_enabled;
         q.workspace_limit_bytes=binding->workspace_limit_bytes;
         q.tokens=r.tokens;q.hidden=r.hidden;
-        if(previous){q.pair_previous_r2=true;q.hidden=previous->request.hidden;}
+        q.preview_r3=r.preview_r3;
+        q.partial_projection=r.preview_r3&&r.snapshot.reference_domain==ReferenceDomain::CUDA;
+        if(previous){q.pair_previous_r2=true;q.previous_position=previous->request.begin;q.hidden=previous->request.hidden;}
         std::shared_ptr<uint16_t> storage;
         if(binding->transfer_storage&&!q.device_append){
             const auto words=size_t(q.batch)*(previous?4:q.r_end-q.r_begin)*24*4096;
@@ -71,6 +73,7 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
         x.workspace_ms=std::chrono::duration<double,std::milli>(importing-initial+std::chrono::steady_clock::now()-reconciling).count();
         x.elapsed_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
         x.hidden=std::move(y.hidden);x.logits=std::move(y.logits);
+        x.preview_q=std::move(y.preview_q);x.preview_k=std::move(y.preview_k);
         const bool complete=r.export_features&&r.r_begin==0&&std::isfinite(y.entropy)&&std::isfinite(y.margin)&&
             std::isfinite(y.exit_gate_prob)&&std::isfinite(y.far_attention_mass);
         x.features={r.begin,r.export_features?(r.current_round_features?r.r_end:1u):0u,y.entropy,y.margin,y.exit_gate_prob,y.far_attention_mass,complete,false,false,y.hidden_delta,

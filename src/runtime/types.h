@@ -77,6 +77,7 @@ struct GraphRequest {
     bool idle_evidence = false, allow_b8 = false;
     bool graph_cache_enabled = true;
     bool token_continuation=false,current_round_features=false,export_attention_probe=true;
+    bool preview_r3=false;
     bool fixed_token_replay=false; // Recompute the same committed input after a lost checkpoint.
     bool prefill=false; // Full-depth, contiguous, known inputs. Only the last position produces logits.
     bool device_append=false; // issued only by KvManager for a new strict full-depth tail
@@ -123,6 +124,7 @@ struct StagedResult {
     bool device_published=false;
     std::vector<uint16_t> input_kv,output_kv;
     std::vector<float> hidden, logits;
+    std::vector<float> preview_q,preview_k;
     Features features;
     ReferenceDomain reference_domain=ReferenceDomain::HEXAGON;
 };
@@ -131,6 +133,8 @@ inline void validate_graph(const GraphRequest & r, bool gpu = false) {
     if(r.fixed_token_replay&&(r.recovery||r.token_continuation||r.r_begin))
         throw std::invalid_argument("invalid fixed token replay");
     const unsigned b = r.end - r.begin;
+    if(r.preview_r3&&(b!=1||r.r_begin||r.r_end!=2||r.prefill||r.fixed_token_replay||r.recovery||r.token_continuation))
+        throw std::invalid_argument("R3 preview requires a new R2 decode");
     if(r.prefill){
         const unsigned limit=r.snapshot.reference_domain==ReferenceDomain::CUDA?128:4;
         if(!b||b>limit||r.end>kContextLimit||r.r_begin||r.r_end!=kRounds||r.recovery||r.token_continuation||

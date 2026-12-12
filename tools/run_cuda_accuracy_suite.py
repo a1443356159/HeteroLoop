@@ -291,7 +291,7 @@ def main():
     global GPU
     import fcntl
     parser=argparse.ArgumentParser();parser.add_argument('--label',required=True);parser.add_argument('--build-label',required=True)
-    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer'],default='accuracy')
+    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead'],default='accuracy')
     parser.add_argument('--gpu-uuid',default=GPU)
     args=parser.parse_args()
     if not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',args.gpu_uuid):raise ValueError('Explicit GPU UUID required')
@@ -323,6 +323,14 @@ def main():
         ('baseline-runtime-first','baseline',['--ablation','B0','--config','configs/demo_b0.json','--warmup-tokens','2','--measure-tokens','8','--baseline-order','runtime_first']),
         ('generate-r4','generate',['--ablation','B0','--config','configs/demo_b0.json','--max-new-tokens','8']),
         ('generate-token-confidence','generate',['--experiment','custom','--config','configs/token_adaptive.json','--token-exit-config','experiments/token_exit/experimental_logits.json','--max-new-tokens','8'])]
+    if args.suite=='lookahead':
+        controls={}
+        common=['--experiment','custom','--consumer-config','experiments/consumer/lookahead.json',
+                '--affinity-mode','bidirectional','--dataset-file','prompts/kv_invalidation.jsonl','--max-examples','1']
+        fixed=['--config','configs/cuda_accuracy_r2_async.json','--accuracy-kind','repaired_prefix','--tool-window-ms','0']
+        guard=['--config','configs/token_adaptive.json','--token-exit-config','experiments/token_exit/experimental_logits.json']
+        cases=[('lookahead-'+key+'-'+timing,'accuracy',common+extra+['--timing-policy',timing])
+               for key,extra in [('fixed',fixed),('guard',guard)] for timing in ('on_demand','demand_aware')]
     if args.suite=='consumer':
         def consumer(key):
             return ['--consumer-config','experiments/consumer/'+key+'.json']
@@ -433,6 +441,42 @@ def main():
                 verify_events(rows,mode)
                 if args.suite=='consumer':
                     record['consumer']=consumer_summary(rows,mode,name)
+                    record['events_sha256']=digest(run/'events.jsonl')
+                if args.suite=='lookahead':
+                    info=consumer_summary(rows,mode,name)
+                    work=info['work']
+                    def events(kind):return [r for r in rows if r['event']==kind]
+                    paired=events('lookahead_pair')
+                    seen=events('lookahead_observe')
+                    enabled=name.endswith('demand_aware')
+                    if (not enabled and (seen or paired)) or (enabled and not paired):
+                        raise RuntimeError('Expected preview and joint launches only in enabled arm')
+                    if (any(r['key_dims']!=256 or r['query_dims']!=256 for r in seen) or
+                        any(not r['exact'] or not r['recovered']<=r['target']<r['current'] for r in paired) or
+                        len({r['recovered'] for r in paired})!=len(paired) or
+                        work['optional_reserved_rounds']!=2*len(paired) or work['background_primary_rounds']!=2*len(paired) or
+                        work['discarded_repair_rounds'] or work['discarded_foreground_rounds'] or work['fixed_replay_rounds']):
+                        raise RuntimeError('Incorrect cross-loop work or stale publication')
+                    info.update(observations=len(seen),pairs=paired)
+                    if 'fixed' in name:
+                        repair,=events('accuracy_repair_kv')
+                        n=repair['prefix_tokens']
+                        if (not repair['fp16_bitwise_equal'] or repair['fp16_words']!=n*4*24*4096 or
+                            not repair['fp32_logits_bitwise_equal'] or repair['probe_logits']!=49152 or
+                            work['catchup_rounds']!=2*(n-len(paired)) or work['total_rounds']!=4*n or
+                            (enabled and (len(paired)!=4 or not any(r['current']>r['recovered']+1 for r in paired)))):
+                            raise RuntimeError('Strict verification or non-adjacent refill failed')
+                        info.update(strict_check=repair)
+                    else:
+                        commits=[(r['position'],r['depth'],r['next_token']) for r in events('token_output_commit')]
+                        scores=[(r['candidate_nll'],r['kl_reference_to_candidate']) for r in events('accuracy_token')]
+                        if (not scores or len(set(x[0] for x in commits))!=len(commits) or
+                            not any(x[1]==2 for x in commits) or not any(x[1]>2 for x in commits) or
+                            work['history_pauses']!=work['history_resumes'] or
+                            controls.setdefault('guard',(commits,scores))!=(commits,scores)):
+                            raise RuntimeError('Changed adaptive outputs or conditional scores')
+                        info.update(commits=commits,scored_tokens=len(scores))
+                    record['lookahead']=info
                     record['events_sha256']=digest(run/'events.jsonl')
                 if args.suite=='loop':
                     record['loop']=loop_summary(rows)

@@ -48,10 +48,10 @@ bool SameRequest(const GraphRequest & a,const GraphRequest & b) {
     if(a.modules!=b.modules||a.prefill!=b.prefill||a.device_append!=b.device_append)return false;
     return std::tie(a.id,a.revision,a.device_generation,a.begin,a.end,a.r_begin,a.r_end,a.recovery,
                a.skip_tok_embd,a.skip_lm_head,a.export_hidden,a.export_features,a.idle_evidence,a.allow_b8,
-               a.graph_cache_enabled,a.token_continuation,a.current_round_features,a.export_attention_probe,a.fixed_token_replay,a.transport_policy,a.dmabuf_threshold_bytes,a.tokens,a.hidden)==
+               a.graph_cache_enabled,a.token_continuation,a.current_round_features,a.export_attention_probe,a.preview_r3,a.fixed_token_replay,a.transport_policy,a.dmabuf_threshold_bytes,a.tokens,a.hidden)==
            std::tie(b.id,b.revision,b.device_generation,b.begin,b.end,b.r_begin,b.r_end,b.recovery,
                b.skip_tok_embd,b.skip_lm_head,b.export_hidden,b.export_features,b.idle_evidence,b.allow_b8,
-               b.graph_cache_enabled,b.token_continuation,b.current_round_features,b.export_attention_probe,b.fixed_token_replay,b.transport_policy,b.dmabuf_threshold_bytes,b.tokens,b.hidden)&&
+               b.graph_cache_enabled,b.token_continuation,b.current_round_features,b.export_attention_probe,b.preview_r3,b.fixed_token_replay,b.transport_policy,b.dmabuf_threshold_bytes,b.tokens,b.hidden)&&
            SameSnapshot(a.snapshot,b.snapshot)&&SameStamps(a.read_set,b.read_set)&&SameStamps(a.target_set,b.target_set);
 }
 template<class T> bool SameOwner(const std::shared_ptr<T> & a,const std::weak_ptr<T> & b) {

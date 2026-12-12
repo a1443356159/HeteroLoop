@@ -21,6 +21,7 @@ RuntimeConfig HeteroLoopRuntime::Normalize(RuntimeConfig c) {
     if(c.select_history&&!c.consumer)throw std::invalid_argument("history selector requires a consumer policy");
     if(c.consumer){
         c.consumer->Validate();
+        if(c.consumer->lookahead&&c.select_history)throw std::invalid_argument("conflicting KV selectors");
         if(c.policy.barrier_mode_override=="best_available")
             throw std::invalid_argument("consumer recovery requires bounded or strict reads");
     }
@@ -37,6 +38,11 @@ HeteroLoopRuntime::HeteroLoopRuntime(Profile p,std::unique_ptr<ExecutionBackend>
         if(config_.consumer){
             if(layout.segmented())throw std::invalid_argument("KV consumers require per-loop Ouro");
             remaining_=config_.consumer->budget;
+            if(config_.consumer->lookahead){
+                auto lease=memory_->Reserve("lookahead.sketch",64*1024);
+                if(!lease)throw std::runtime_error("RESOURCE_EXHAUSTED");
+                resident_.push_back(*lease);
+            }
             if(config_.telemetry)config_.telemetry->Emit("consumer_config",0,config_.consumer->ToJson().object());
         }
         if(!(htp->layout()==layout)||!(gpu->layout()==layout))throw std::invalid_argument("model/profile geometry mismatch");
@@ -123,7 +129,7 @@ unsigned HeteroLoopRuntime::AlignPrompt(const std::string & session,const std::v
     tokens_.resize(keep);
     // No provisional repair, confidence observation or prediction from the
     // discarded suffix can cross into another turn. Device weights stay hot.
-    TrimCheckpoints(true);coordinator_.RestartPrompt();chunk_={};
+    TrimCheckpoints(true);coordinator_.RestartPrompt();chunk_={};lookahead_={};
     latest_features_.reset();features_epoch_=0;queued_targets_.clear();waiting_read_.reset();future_deep_=false;
     return keep;
 }
@@ -136,7 +142,7 @@ EventDisposition HeteroLoopRuntime::SubmitAgentEvent(const AgentEvent & e,bool d
     if(config_.consumer&&e.kind==AgentEventKind::StartRequest){
         if(gate_)gate_->revoked->store(true);
         PollCompletion(true);queued_targets_.clear();
-        remaining_=config_.consumer->budget;optional_exhausted_=false;
+        remaining_=config_.consumer->budget;optional_exhausted_=false;lookahead_={};
         if(config_.telemetry)config_.telemetry->Emit("consumer_turn",e.monotonic_us/1000.0,{{"session",session_id_},
             {"turn",double(e.turn_id)},{"rounds",int(remaining_.rounds)},{"service_ms",remaining_.service_ms}});
     }
@@ -192,6 +198,11 @@ StagedResult HeteroLoopRuntime::Probe(int32_t token,std::optional<uint64_t> mixe
     return result;
 }
 std::vector<KvTarget> HeteroLoopRuntime::ConsumerTargets(const Snapshot & s,unsigned depth,bool background,double probability) const {
+    if(background&&config_.consumer->lookahead&&coordinator_.agent.stage()!=AgentStage::TOOL_WAIT){
+        const auto hit=lookahead_.Predict(*config_.consumer->lookahead,s);
+        if(!hit||depth!=4)return {};
+        return {{hit->position,depth}};
+    }
     Features previous;
     if(latest_features_&&features_epoch_==s.prefix_epoch&&latest_features_->observed_position<s.length)
         previous=*latest_features_;
@@ -454,11 +465,19 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input,const 
         return EnsureTargets({{read.end-1,read.round}},read.prefix_epoch);
     };
     auto admitted=[this]{return !cancelled_&&device_admission_open_&&!memory_->urgent()&&coordinator_.qos.tier()!=QoS::URGENT;};
+    InferenceSession::R2Launch launch;
+    const bool predicted=input.stage==AgentStage::TOOL_CALL||input.future_demand_probability>=config_.policy.future_demand_threshold;
+    if(config_.consumer&&config_.consumer->lookahead&&config_.flags.hetero_repair&&
+       (!demand||automatic)&&!force_full&&input.stage!=AgentStage::PLANNING&&input.stage!=AgentStage::RESULT_REASONING&&
+       recovery_depth()==4&&decision.target_out_depth==2&&mode==ReadMode::STRICT_RECOVERY&&
+       input.qos<QoS::RED&&remaining_.rounds>=2&&remaining_.service_ms>0&&config_.policy.timing_policy!="on_demand"&&
+       (!config_.flags.demand_admission||predicted))
+        launch=[this](const GraphRequest & r){return LaunchLookahead(r);};
     auto out=modules?session_->AdvanceModules({session_id_,s.prefix_epoch,s.length},token,decision.target_out_depth,
         force_full?TokenExitPolicy{}:step_policy,trace,admitted,restore):
-        token_exit?session_->AdvanceAdaptiveStep({session_id_,s.prefix_epoch,s.length},token,step_policy,!force_full,trace,admitted,restore):
+        token_exit?session_->AdvanceAdaptiveStep({session_id_,s.prefix_epoch,s.length},token,step_policy,!force_full,trace,admitted,restore,launch):
         session_->AdvanceStep({session_id_,s.prefix_epoch,s.length},token,decision.target_out_depth,mode,
-                              low_risk&&mode!=ReadMode::STRICT_RECOVERY);
+                              low_risk&&mode!=ReadMode::STRICT_RECOVERY,launch);
     if(out.status!=StepStatus::Produced)return out;
     if(input.protect_output)chunk_={};
     if(step_policy.joint_scheduling)
@@ -513,9 +532,65 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input,const 
         if(!modules&&actual_depth<max_depth())htp_->Control([p=s.length,d=actual_depth](KvManager & kv){for(unsigned q=d+1;q<=4;++q)kv.Materialize(p,p+1,q);}).get();
         coordinator_.debt.SetDemand(config_.policy.timing_policy!="demand_aware"||!config_.flags.demand_admission||input.stage!=AgentStage::FINAL_RESPONSE||future_deep_);
     }
+    if(launch&&actual_depth==2&&native_depth==2){
+        lookahead_.Observe(*config_.consumer->lookahead,s.length,s.prefix_epoch,out.commit_seq,
+                           out.result.preview_q,out.result.preview_k);
+        if(config_.telemetry)config_.telemetry->Emit("lookahead_observe",now_,{{"position",int(s.length)},
+            {"query_dims",int(out.result.preview_q.size())},{"key_dims",int(out.result.preview_k.size())},
+            {"version",double(out.commit_seq)}});
+        if(s.reference_domain==ReferenceDomain::HEXAGON)Tick(now_,true);
+    }
     if(config_.observe_decode)config_.observe_decode(out.result,decision.target_out_depth);
     if(config_.policy.timing_policy=="immediate"||config_.policy.timing_policy=="periodic"||config_.policy.timing_policy=="fixed_lag")Tick(now_,true);
     return out;
+}
+StagedResult HeteroLoopRuntime::LaunchLookahead(const GraphRequest & current){
+    const auto solo=[&]{return htp_->Submit(current).get();};
+    const auto & s=current.snapshot;
+    if(s.reference_domain!=ReferenceDomain::CUDA||!kv_->HasNativeStorage()||gate_||waiting_read_||
+       !queued_targets_.empty()||optional_exhausted_||memory_->urgent()||!device_admission_open_)return solo();
+    const auto hit=lookahead_.Predict(*config_.consumer->lookahead,s);
+    if(!hit)return solo();
+    // Full closure to hit->position necessarily includes this exact frontier.
+    // Never skip a dependency, even when a later position scores much higher.
+    const unsigned p=s.exact_prefix[3];
+    if(p>=s.length||s.exact_prefix[2]!=p||s.exact_prefix[1]!=s.length||ResumeDepth(s,p)!=2||
+       !config_.policy.TimingReady(p,s.length,false,false,true))return solo();
+    auto ctx=ResourceContext(now_,s.length);
+    if(ctx.qos>=QoS::RED||(ctx.qos==QoS::YELLOW&&!ctx.probe_known&&now_<next_optional_ms_))return solo();
+    ctx.strict=true;ctx.secondary_available=false;ctx.resumable_tokens=1;ctx.deep_demand=true;
+    RecoveryJob job;job.begin=p;job.end=p+1;job.prefix_epoch=s.prefix_epoch;job.current_depth=2;job.target_depth=4;
+    const auto plan=coordinator_.PlanRecovery(job,ctx);
+    if(config_.telemetry)config_.telemetry->Emit("lookahead_plan",now_,{
+        {"current",int(s.length)},{"target",int(hit->position)},{"score",hit->score},{"observations",int(hit->observations)},
+        {"frontier",int(p)},{"reason",plan.reason},{"predicted_ms",plan.predicted_ms},{"resource_qos",int(ctx.qos)}});
+    if(plan.action!=Affinity::HTP_REPAIR||plan.batch!=1||!remaining_.Fits(2,plan.predicted_ms)){
+        if(plan.budget_rejections)++work_.budget_holds;
+        return solo();
+    }
+    auto r=RepairRequest(p,p+1,4);
+    if(!r.recovery||r.r_begin!=2)return solo();
+    r.export_hidden=false;r.id|=uint64_t{1}<<62;
+    const auto lease=memory_->Reserve("repair.paired",plan.staging_bytes);
+    if(!lease)return solo();
+    struct Release {PhysicalMemoryLedger & ledger;MemoryLease lease;~Release(){ledger.Release(lease,true);}} release{*memory_,*lease};
+    const auto old=PrepareRequest(std::move(r),true);
+    struct Ticket {KvManager & kv;const GraphRequest & request;~Ticket(){kv.Cancel(request);}} ticket{*kv_,old};
+    memory_->Fence(*lease);
+    ReserveOptional(2,plan.predicted_ms,"paired");
+    auto pair=htp_->RunPairedR2(current,old);
+    auto & x=pair.first;auto & y=pair.second;
+    // Charge the entire shared graph conservatively, never a guessed marginal cost.
+    SettleOptional(plan.predicted_ms,x);
+    if(!ctx.probe_known&&ctx.qos==QoS::YELLOW)next_optional_ms_=now_+config_.policy.yellow_batch_gap_ms;
+    bool exact=false;
+    const bool ok=x.status==BackendStatus::OK&&y.status==BackendStatus::OK&&y.staging_visible&&
+        htp_->Commit(y).get()==CommitStatus::Committed&&AcceptRepair(y.request,y.hidden,{},exact)&&exact;
+    RecordRepair(old,false,false,ok);
+    if(config_.telemetry)config_.telemetry->Emit("lookahead_pair",now_,{{"current",int(s.length)},
+        {"target",int(hit->position)},{"recovered",int(p)},{"exact",ok},{"graph_ms",x.graph_compute_ms}});
+    if(ok)ReconcileDebt();
+    return std::move(pair.first);
 }
 GraphRequest HeteroLoopRuntime::RecoveryRequest(unsigned begin,unsigned end) {
     GraphRequest r;r.id=++next_job_;r.begin=begin;r.end=end;r.device_generation=htp_->generation();
@@ -1078,6 +1153,11 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
     const bool wait=stage==AgentStage::TOOL_WAIT;
     const bool predicted=wait||stage==AgentStage::TOOL_CALL||future_deep_;
     const bool automatic=config_.consumer&&!reader&&!explicit_request;
+    const bool preview=automatic&&config_.consumer->lookahead&&!wait;
+    // During AR, CUDA has a single optional slot in the foreground graph.
+    // No concurrent speculative launch may race for its prefix or budget.
+    if(preview&&s.reference_domain==ReferenceDomain::CUDA)return;
+    if(automatic&&config_.consumer->lookahead&&wait&&coordinator_.agent.RemainingWindowMs(now)<=0)return;
     if(automatic&&(!s.length||(!wait&&config_.consumer->tool_wait_only)||
         stage==AgentStage::PLANNING||stage==AgentStage::RESULT_REASONING||
         (config_.flags.demand_admission&&!predicted)))return;
@@ -1151,6 +1231,9 @@ void HeteroLoopRuntime::Tick(double now,bool event) {
         {"budget_rejections",int(plan.budget_rejections)}});
     if(plan.action==Affinity::DROP_TO_REUSE){coordinator_.debt.Transition(job->id,DebtState::REUSE_DORMANT);return;}
     if(plan.action==Affinity::DEFER_HOLD)return;
+    // An uncalibrated secondary must never publish native HTP KV. Leave
+    // optional work for Tool-Wait or the reader instead of stalling decode.
+    if(preview&&plan.action!=Affinity::GPU_BACKFILL)return;
     const unsigned end=std::min(job->end,job->begin+plan.batch);
     if(dep.truncated()&&!PrepareFallbacks(job->begin,job->target_depth,s.prefix_epoch))return;
     auto dispatched=[&]{

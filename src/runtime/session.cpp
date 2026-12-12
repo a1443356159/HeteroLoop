@@ -22,8 +22,8 @@ std::optional<StepOutput> InferenceSession::Cached(const StepKey & key,int32_t i
     result.reference_domain=r.domain;result.features=r.features;
     return StepOutput{StepStatus::Produced,r.next,r.seq,std::move(result)};
 }
-StagedResult InferenceSession::RunPrepared(GraphRequest r) {
-    try{return owner_.Submit(r).get();}catch(...){store_.Cancel(r);throw;}
+StagedResult InferenceSession::RunPrepared(GraphRequest r,const R2Launch & launch) {
+    try{return launch&&r.preview_r3?launch(r):owner_.Submit(r).get();}catch(...){store_.Cancel(r);throw;}
 }
 StepOutput InferenceSession::Finish(const StepKey & key,int32_t input,StagedResult x,bool retry_conflict) {
     CancelPending cancel{store_,x.request};
@@ -81,23 +81,24 @@ StepOutput InferenceSession::AdvanceModules(const StepKey & key,int32_t input,un
     }
     return {StepStatus::Error,0,0,{}};
 }
-StepOutput InferenceSession::AdvanceStep(const StepKey & key,int32_t input,unsigned depth,ReadMode mode,bool calibrated) {
+StepOutput InferenceSession::AdvanceStep(const StepKey & key,int32_t input,unsigned depth,ReadMode mode,bool calibrated,const R2Launch & launch) {
     if(auto old=Cached(key,input))return *old;
     if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
     ReadContract contract;contract.end=key.position;contract.round=depth;contract.prefix_epoch=key.epoch;contract.mode=mode;contract.low_risk_calibrated=calibrated;
     contract.allow_cross_backend=policy_.allow_calibrated_gpu_strict;
     GraphRequest r;r.id=next_id_++;r.begin=key.position;r.end=key.position+1;r.r_end=depth;r.tokens={input};r.device_generation=owner_.generation();
     ConfigureGraph(r,policy_);r.export_features=policy_.token_safety_guard;
+    r.preview_r3=launch&&depth==2;
     const auto prepare=Timer::now();
     auto view=store_.AcquireRead(std::move(r),contract,policy_,true);
     if(!view.request)return {StepStatus::Blocked,0,0,{}};
     const auto duration=Since(prepare);
-    auto x=RunPrepared(std::move(*view.request));x.prepare_ms+=duration;
+    auto x=RunPrepared(std::move(*view.request),launch);x.prepare_ms+=duration;
     return Finish(key,input,std::move(x));
 }
 StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t input,const TokenExitPolicy & exit_policy,bool allow_early_exit,
     const std::function<void(const StagedResult &,const TokenExitDecision &)> & trace,const std::function<bool()> & admitted,
-    const std::function<bool(const ReadContract &)> & repair_history) {
+    const std::function<bool(const ReadContract &)> & repair_history,const R2Launch & launch) {
     if(auto old=Cached(key,input))return *old;
     if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
     exit_policy.Validate();if(!exit_policy.enabled)throw std::invalid_argument("token exit policy disabled");
@@ -112,6 +113,7 @@ StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t inp
     auto strict=policy_;strict.barrier_mode_override="strict";strict.allow_calibrated_gpu_strict=false;
     auto request=[&](unsigned begin,unsigned end){GraphRequest r;r.id=next_id_++;r.begin=key.position;r.end=key.position+1;
         r.r_begin=begin;r.r_end=end;r.tokens={input};r.device_generation=owner_.generation();ConfigureGraph(r,policy_);
+        r.preview_r3=launch&&!begin&&end==2;
         r.export_features=true;r.current_round_features=true;r.export_attention_probe=exit_policy.max_far_attention.has_value();return r;};
     ReadContract contract;contract.end=key.position;contract.round=allow_early_exit?exit_policy.min_depth:4;contract.prefix_epoch=key.epoch;
     auto preparing=Timer::now();
@@ -129,7 +131,7 @@ StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t inp
         prepare_ms+=Since(preparing);
     }
     if(!view.request)return {StepStatus::Blocked,0,0,{}};
-    auto x=RunPrepared(std::move(*view.request));CancelPending cancel{store_,x.request};prepare_ms+=x.prepare_ms;x.prepare_ms=prepare_ms;
+    auto x=RunPrepared(std::move(*view.request),launch);CancelPending cancel{store_,x.request};prepare_ms+=x.prepare_ms;x.prepare_ms=prepare_ms;
     for(;;){
         if(cancelled_||x.status==BackendStatus::CANCELLED)return {StepStatus::Cancelled,0,0,{}};
         if(x.status!=BackendStatus::OK||!Finite(x.logits)||!Finite(x.hidden))return {StepStatus::Error,0,0,{}};

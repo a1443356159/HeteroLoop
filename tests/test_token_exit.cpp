@@ -527,7 +527,7 @@ KvConsumerPolicy consumer_policy(const std::string & name){
     return KvConsumerPolicy::Parse(Json::ReadFile(std::string(HL_SOURCE_DIR)+"/experiments/consumer/"+name+".json"));
 }
 void consumer_config(){
-    for(const auto * name:{"full","selected","window","no_time","partial"}){
+    for(const auto * name:{"full","selected","window","no_time","partial","lookahead"}){
         const auto policy=consumer_policy(name);
         CHECK(KvConsumerPolicy::Parse(policy.ToJson()).ToJson().Dump()==policy.ToJson().Dump());
     }
@@ -548,6 +548,42 @@ void consumer_config(){
     j["typo"]=1;Throws([&]{KvConsumerPolicy::Parse(j);});
     KvRecoveryBudget b{3,8};b.Reserve(2,2);b.Settle(2,7);CHECK(b.rounds==1&&b.service_ms==1);
     Throws([&]{b.Reserve(2,0.5);});b.Settle(0,9);CHECK(!b.service_ms);
+}
+void lookahead(){
+    auto cfg=consumer_policy("lookahead");
+    const auto a=*cfg.lookahead;
+    for(int i=0;i<5;++i){
+        auto bad=cfg;
+        if(i==0)bad.lookahead->min_observations=1;
+        if(i==1)bad.lookahead->window=33;
+        if(i==2)bad.lookahead->min_score=1.1;
+        if(i==3)bad.tool_wait_only=true;
+        if(i==4)bad.dependencies.mode=KvDependencyMode::Selected;
+        Throws([&]{bad.Validate();});
+    }
+    KvLookahead predictor;
+    Snapshot s;s.length=2;s.slots.resize(2);s.exact_prefix={2,2,0,0};
+    for(unsigned p=0;p<2;++p)for(unsigned r=0;r<2;++r){
+        auto & h=s.slots[p][r];h.valid=h.computed=h.exact_dependency=true;
+        h.version=p+1;h.quality=ApproxQualityClass::EXACT_PREFIX;
+    }
+    std::vector<float> q(256),k(256);
+    q[63]=q[191]=10;
+    predictor.Observe(a,0,1,1,q,k);
+    CHECK(!predictor.Predict(a,s));
+    predictor.Observe(a,1,1,2,q,q);
+    const auto hit=predictor.Predict(a,s);
+    CHECK(hit&&hit->position==1&&hit->score>0.99);
+    auto plan=KvRecoveryPlanner::Plan(s,{{hit->position,4}},4);
+    CHECK(!plan.spans.empty()&&plan.spans.front().begin==0&&plan.closure_missing==4);
+    auto strict=a;strict.min_score=1;CHECK(!predictor.Predict(strict,s));
+    for(unsigned p:{0u,1u}){
+        auto stale=s;++stale.slots[p][1].version;CHECK(!predictor.Predict(a,stale));
+    }
+    auto newer=s;++newer.prefix_epoch;CHECK(!predictor.Predict(a,newer));
+    auto ready=s;ready.exact_prefix[3]=2;CHECK(!predictor.Predict(a,ready));
+    k[0]=std::numeric_limits<float>::quiet_NaN();predictor.Observe(a,1,1,2,q,k);
+    CHECK(!predictor.Predict(a,s));
 }
 void consumer_auto(){
     for(unsigned test=0;test<6;++test){
@@ -717,6 +753,7 @@ int main(int argc,char ** argv){try{if(argc!=2)throw std::invalid_argument("test
     else if(s=="consumer_auto")consumer_auto();else if(s=="consumer_async")consumer_async();
     else if(s=="consumer_limits")consumer_limits();else if(s=="consumer_router")consumer_router();
     else if(s=="consumer_config")consumer_config();
+    else if(s=="lookahead")lookahead();
     else if(s=="bounded_priority")bounded_priority();
     else if(s=="guarded_chunks")guarded_chunks();else if(s=="stage_recovery")stage_recovery();
     else if(s=="reader_priority")reader_priority();

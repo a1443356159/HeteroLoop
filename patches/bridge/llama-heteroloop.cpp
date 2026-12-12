@@ -48,6 +48,8 @@ struct CachedGraph {
     T * t_hidden_before=nullptr;
     T * t_logits=nullptr;
     T * t_feature_logits=nullptr;
+    T * t_preview_q=nullptr;
+    T * t_preview_k=nullptr;
     T * t_gate=nullptr;
     T * t_probe_q=nullptr;
     T * t_probe_k=nullptr;
@@ -228,6 +230,7 @@ std::string llama_hl_graph_key(const llama_hl_request & r) {
      <<".head"<<!r.skip_lm_head<<".features"<<r.export_features<<".prefill"<<r.prefill<<".native"<<r.native_prefill
      <<".continuation"<<r.token_continuation<<".current"<<r.current_round_features<<".probe"<<r.export_attention_probe
      <<".paired"<<r.pair_previous_r2;
+    if(r.preview_r3)s<<".r3preview"<<r.partial_projection;
     return s.str();
 }
 
@@ -257,7 +260,8 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
     if((r.native_prefill&&!r.prefill)||(r.device_append&&(r.transfer||r.r_begin||r.r_end!=R||r.token_continuation)))
         return GGML_STATUS_FAILED;
     const bool paired=r.pair_previous_r2;
-    if(paired&&(!r.begin||r.batch!=1||r.r_begin||r.r_end!=2||r.prefill||r.export_features||
+    if(r.preview_r3&&(r.batch!=1||r.r_begin||r.r_end!=2||r.prefill||r.skip_lm_head))return GGML_STATUS_FAILED;
+    if(paired&&(r.previous_position>=r.begin||r.batch!=1||r.r_begin||r.r_end!=2||r.prefill||
        r.device_append||r.native_prefill||r.hidden.size()!=D||!r.transfer||r.transfer_words!=size_t(R)*L*D*2))
         return GGML_STATUS_FAILED;
     const bool resume=r.r_begin!=0;
@@ -365,7 +369,25 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
                     h=norm(c,h,model.output_norm,eps);
                     if(q==0)r1_hidden=h;
                 }
-                if(paired)h=ggml_view_2d(c,h,D,1,h->nb[1],0);
+                if(paired){
+                    h=ggml_view_2d(c,h,D,1,h->nb[1],0);
+                    if(r.export_features&&!r.current_round_features)r1_hidden=ggml_view_2d(c,r1_hidden,D,1,r1_hidden->nb[1],0);
+                }
+                if(r.preview_r3){
+                    // First physical layer of the next Ouro loop. Reuse H2
+                    // in this graph, without touching a KV plane or sampling.
+                    const auto & w=model.layers[0];
+                    auto * x=norm(c,h,w.attn_norm,eps);
+                    auto projection=[&](T * weight){
+                        // Preserve the complete weight layout on packed HTP backends.
+                        if(r.partial_projection)weight=ggml_view_2d(c,weight,D,2*HD,weight->nb[1],0);
+                        auto * result=ggml_mul_mat(c,weight,x);
+                        built->mark_output(result);
+                        return result;
+                    };
+                    built->t_preview_q=projection(w.wq);
+                    built->t_preview_k=projection(w.wk);
+                }
                 if(r.prefill){
                     // All inputs attend causally, but only the final row predicts the next token.
                     h=ggml_view_2d(c,h,D,1,h->nb[1],size_t(n-1)*h->nb[1]);
@@ -401,15 +423,15 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
         if(!resume)ggml_backend_tensor_set(g->t_tokens,r.tokens.data(),0,r.tokens.size()*sizeof(llama_token));
         std::vector<int32_t> positions(n);std::vector<int64_t> rows(n);
         for(int i=0;i<n;++i){positions[i]=int32_t(r.begin)+i;rows[i]=positions[i];}
-        if(paired)positions.push_back(int32_t(r.begin-1));
+        if(paired)positions.push_back(int32_t(r.previous_position));
         ggml_backend_tensor_set(g->t_pos,positions.data(),0,positions.size()*sizeof(int32_t));
         ggml_backend_tensor_set(g->t_row_ids,rows.data(),0,rows.size()*sizeof(int64_t));
         std::vector<ggml_fp16_t> mask(size_t(padded)*n,ggml_fp32_to_fp16(-INFINITY));
         for(int i=0;i<n;++i)std::fill_n(mask.begin()+size_t(i)*padded,positions[i]+1,ggml_fp32_to_fp16(0));
         ggml_backend_tensor_set(g->t_causal_mask,mask.data(),0,mask.size()*sizeof(ggml_fp16_t));
         if(paired){
-            const int64_t previous=r.begin-1;
-            mask[r.begin]=ggml_fp32_to_fp16(-INFINITY);
+            const int64_t previous=r.previous_position;
+            std::fill(mask.begin()+previous+1,mask.end(),ggml_fp32_to_fp16(-INFINITY));
             ggml_backend_tensor_set(g->previous_row,&previous,0,sizeof(previous));
             ggml_backend_tensor_set(g->previous_mask,mask.data(),0,mask.size()*sizeof(ggml_fp16_t));
         }
@@ -420,6 +442,11 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
         if(status!=GGML_STATUS_SUCCESS)return status;
         const auto readback_started=std::chrono::steady_clock::now();
         if(g->t_hidden_out){out.hidden.resize(size_t(D)*n);ggml_backend_tensor_get(g->t_hidden_out,out.hidden.data(),0,out.hidden.size()*sizeof(float));}
+        if(r.preview_r3){
+            out.preview_q.resize(2*HD);out.preview_k.resize(2*HD);
+            ggml_backend_tensor_get(g->t_preview_q,out.preview_q.data(),0,2*HD*sizeof(float));
+            ggml_backend_tensor_get(g->t_preview_k,out.preview_k.data(),0,2*HD*sizeof(float));
+        }
         if(g->t_logits){out.logits.resize(size_t(ggml_nelements(g->t_logits)));ggml_backend_tensor_get(g->t_logits,out.logits.data(),0,out.logits.size()*sizeof(float));}
         if(r.export_features) {
             if(g->t_feature_logits){std::vector<float> first(size_t(g->t_feature_logits->ne[0]));ggml_backend_tensor_get(g->t_feature_logits,first.data(),0,first.size()*sizeof(float));features(first,out);}
@@ -440,7 +467,7 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
             for(unsigned q=r.r_begin;q<plane_end;++q)for(int l=0;l<L;++l){
                 const auto & plane=planes[q*L+l];
                 auto * dst=r.transfer+size_t((q-r.r_begin)*L+l)*2*words;
-                const size_t offset=size_t(r.begin-(paired&&q>=2))*D*2;
+                const size_t offset=size_t(paired&&q>=2?r.previous_position:r.begin)*D*2;
                 ggml_backend_tensor_get_async(backend,plane.k,dst,offset,words*2);
                 ggml_backend_tensor_get_async(backend,plane.v,dst+words,offset,words*2);
             }
@@ -448,7 +475,7 @@ ggml_status llama_hl_run(const llama_model & model,ggml_backend_t backend,
             // Prefill publishes packed rows atomically. Other consumers still
             // require ordinary slices for checkpoints, continuation and E1.
             if(!r.prefill)for(int i=0;i<n;++i)for(unsigned q=r.r_begin;q<plane_end;++q){
-                llama_hl_slice s;s.position=r.begin+i-(paired&&q>=2);s.round=q+1;s.data.resize(L*D*2);
+                llama_hl_slice s;s.position=paired&&q>=2?r.previous_position:r.begin+i;s.round=q+1;s.data.resize(L*D*2);
                 for(int l=0;l<L*2;++l){
                     const auto * src=r.transfer+(size_t(q-r.r_begin)*L*2+l)*words+i*D;
                     std::memcpy(s.data.data()+l*D,src,D*2);

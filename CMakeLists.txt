@@ -145,7 +145,7 @@ if(BUILD_TESTING)
     target_compile_options(heteroloop_token_exit_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
   endif()
   foreach(t signals staged equivalence conflicts cancellation contracts mixed_rebuild runtime demand_resume sparse_targets async_targets selective windowed preview_guard selective_async consumer join_repair lost_boundary suspended_conflict round_ancestry
-            consumer_config consumer_auto consumer_async consumer_limits consumer_router
+            consumer_config consumer_auto consumer_async consumer_limits consumer_router lookahead
             guarded_chunks stage_recovery checkpoint_pressure agent_generation reader_priority bounded_priority tool_handler)
     add_test(NAME token_exit_${t} COMMAND heteroloop_token_exit_tests ${t})
     set_tests_properties(token_exit_${t} PROPERTIES TIMEOUT 20)

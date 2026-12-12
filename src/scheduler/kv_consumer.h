@@ -2,6 +2,8 @@
 #include "scheduler/kv_recovery_planner.h"
 #include "telemetry/json.h"
 #include <functional>
+#include <deque>
+#include <optional>
 
 namespace heteroloop {
 // One turn shares a single allowance across tool calls, channels and retries.
@@ -13,15 +15,33 @@ struct KvRecoveryBudget {
     void Reserve(unsigned n,double ms);
     void Settle(double predicted_ms,double backend_ms);
 };
+struct LookaheadPolicy {
+    unsigned window=16,min_observations=2;
+    double min_score=0.05;
+};
 struct KvConsumerPolicy {
     KvDependencies dependencies;
     unsigned recent=1,max_target_depth=kRounds;
     bool tool_wait_only=true;
     KvRecoveryBudget budget{32,100};
     double max_wait_ms=10;
+    std::optional<LookaheadPolicy> lookahead;
     void Validate() const;
     Json ToJson() const;
     static KvConsumerPolicy Parse(const Json &);
+};
+// Ouro R3 layer 0, two complete 128-dimensional NeoX projections.
+// These sketches are never visible through the KV read interface.
+struct LookaheadHit {unsigned position;double score;unsigned observations;};
+class KvLookahead {
+public:
+    void Observe(const LookaheadPolicy &,unsigned position,uint64_t epoch,uint64_t version,
+                 const std::vector<float> & query,const std::vector<float> & key);
+    std::optional<LookaheadHit> Predict(const LookaheadPolicy &,const Snapshot &) const;
+private:
+    struct Entry {unsigned position;uint64_t epoch,version;std::vector<float> key;};
+    std::deque<Entry> keys_;
+    std::vector<float> query_;
 };
 // Only past observations are exposed to a selector. It has no authority over
 // read safety, QoS, epochs, or the optional allowance.
