@@ -411,7 +411,10 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input,const 
         }
         // Protected or uncalibrated reads, a rejected bound, and guarded
         // token continuations always get native history for the required round.
-        if(mode==ReadMode::STRICT_RECOVERY&&!EnsureTargets({{s.length-1,depth}},s.prefix_epoch))
+        // Adaptive execution owns the initial Strict read as well as every
+        // continuation. Its configured incremental/full/restart policy applies.
+        if(mode==ReadMode::STRICT_RECOVERY&&!(automatic&&token_exit)&&
+           !EnsureTargets({{s.length-1,depth}},s.prefix_epoch))
             return {StepStatus::Blocked,0,0,{}};
         if(config_.telemetry)config_.telemetry->Emit("kv_consumer",now_,{{"end",int(s.length)},
             {"source",!automatic?"explicit":input.protect_output?"protected":token_exit?"token_guard":"router"},
@@ -624,7 +627,13 @@ bool HeteroLoopRuntime::Repair(unsigned p,unsigned target,KvDependencies dep,std
     auto memory=memory_->Reserve("repair.sync",staged);if(!memory)return false;
     struct Release {PhysicalMemoryLedger & ledger;MemoryLease lease;~Release(){ledger.Release(lease,true);}} release{*memory_,*memory};
     auto request=PrepareRequest(std::move(r),true);
-    if(optional)ReserveOptional(target-request.r_begin,predicted,"sync");
+    if(optional){
+        const auto waited=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-wait_started).count();
+        if(waited+predicted>config_.consumer->max_wait_ms){
+            kv_->Cancel(request);++work_.budget_holds;return false;
+        }
+        ReserveOptional(target-request.r_begin,predicted,"sync");
+    }
     auto result=htp_->Submit(std::move(request)).get();
     if(optional)SettleOptional(predicted,result);
     if(!dep.truncated()&&result.status==BackendStatus::OK)work_.strict_rounds+=target-result.request.r_begin;

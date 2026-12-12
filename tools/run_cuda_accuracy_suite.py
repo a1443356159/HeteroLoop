@@ -115,6 +115,91 @@ def verify_events(rows,mode):
         if arms!=list(range(6)) or len(summaries)!=6 or not all(r['strict_pass'] for r in summaries):raise RuntimeError('Incomplete/failed six-arm matrix')
     elif not any(r['event']=='device_summary' and r['strict_pass'] for r in rows):raise RuntimeError('Strict did not pass')
 
+def consumer_summary(rows,mode,name):
+    """Validate real consumer paths and reconstruct each turn's reservations."""
+    def events(kind):
+        return [r for r in rows if r['event']==kind]
+    config,=events('consumer_config')
+    turns=[]
+    pending=None
+    for r in rows:
+        if r['event']=='consumer_turn':
+            if pending or (r['rounds'],r['service_ms'])!=(config['max_optional_rounds'],config['max_optional_ms']):
+                raise RuntimeError('Consumer turn started with stale reservations')
+            turns.append(dict(turn=r['turn'],reserved=0,remaining_ms=r['service_ms']))
+        elif r['event']=='consumer_reserve':
+            t=turns[-1]
+            t['reserved']+=r['rounds']
+            t['remaining_ms']-=r['predicted_ms']
+            if (pending or r['rounds']<=0 or config['max_optional_rounds']-t['reserved']!=r['rounds_left']
+                    or r['rounds_left']<0 or r['ms_left']<0 or abs(t['remaining_ms']-r['ms_left'])>1e-5):
+                raise RuntimeError('Consumer admission exceeded shared turn budget')
+            pending=r
+        elif r['event']=='consumer_settle':
+            if not pending or r['predicted_ms']!=pending['predicted_ms'] or r['backend_ms']<0:
+                raise RuntimeError('Unmatched consumer completion')
+            t=turns[-1]
+            t['remaining_ms']=max(0,t['remaining_ms']-max(0,r['backend_ms']-pending['predicted_ms']))
+            if abs(t['remaining_ms']-r['ms_left'])>1e-5 or pending['rounds_left']!=r['rounds_left']:
+                raise RuntimeError('Consumer settlement mismatch')
+            pending=None
+    work,=[r for r in events('kv_work') if r['consumer_enabled']]
+    if pending or not turns or work['optional_reserved_rounds']!=sum(t['reserved'] for t in turns):
+        raise RuntimeError('Incomplete turn accounting')
+    if work['total_rounds']!=sum(work[k] for k in ('foreground_rounds','catchup_rounds','background_primary_rounds','background_secondary_rounds')):
+        raise RuntimeError('Total recovery work mismatch')
+    readers=events('kv_consumer')
+    if not readers or any(not r['strict'] for r in readers):
+        raise RuntimeError('Uncalibrated mixed read or missing consumer')
+    info=dict(turns=turns,reads=len(readers),chunks=len(events('chunk_plan')),
+              guard_restores=len(events('consumer_guard')),work=work,policy=config)
+    if name in ('consumer-full','consumer-selected','consumer-window','consumer-no-time'):
+        plans=events('consumer_plan')
+        batches=[r for r in events('recovery_dispatch') if r['source']=='consumer']
+        repair,=events('accuracy_repair_kv')
+        n=repair['prefix_tokens']
+        expected={'consumer-full':[(0,4),(1,4)],'consumer-selected':[(n-1,4)],
+                  'consumer-window':[(n-3,3),(n-2,4),(n-1,4)],'consumer-no-time':[]}[name]
+        if (not plans or any(r['stage']!=2 or r['dependency']!=config['dependency'] for r in plans) or
+                [(r['begin'],r['target_depth']) for r in batches]!=expected or
+                any(r['lane']!='secondary' or r['end']!=r['begin']+1 for r in batches)):
+            raise RuntimeError('Unexpected consumer dispatch')
+        planned={'full':2*n,'selected':2,'window':5}[config['dependency']]
+        rounds=sum(d-2 for _,d in expected)
+        strict=2*n-(rounds if config['dependency']=='full' else 0)
+        if (plans[0]['full_missing']!=2*n or plans[0]['closure_missing']!=planned or
+                work['optional_reserved_rounds']!=rounds or work['strict_repair_rounds']!=strict or
+                work['background_secondary_rounds']!=rounds or work['catchup_rounds']!=strict or
+                work['discarded_repair_rounds'] or work['fixed_replay_rounds'] or
+                work['truncated_rounds']!=(rounds if config['dependency']!='full' else 0)):
+            raise RuntimeError('Unexpected recovery work')
+        if name in ('consumer-full','consumer-no-time') and not work['budget_holds']:
+            raise RuntimeError('Expected a budget stop before Strict')
+        if not (repair['fp16_bitwise_equal'] and repair['fp16_words']==n*4*24*4096 and
+                repair['fp32_logits_bitwise_equal'] and repair['probe_logits']==49152):
+            raise RuntimeError('Strict read differs from Full R4')
+        info.update(first_plan=plans[0],dispatch=expected,strict_check=repair)
+    if name=='consumer-guard':
+        commits=events('token_output_commit')
+        if (not any(r['continuation'] and r['strict'] for r in events('consumer_guard')) or
+                not work['history_resumes'] or work['history_pauses']!=work['history_resumes'] or
+                work['discarded_foreground_rounds'] or not commits or
+                len({r['position'] for r in commits})!=len(commits)):
+            raise RuntimeError('Guard failed to resume the same token')
+    if mode in ('generate','agent'):
+        if not info['chunks'] or any(r['optional_rounds_left'] is None for r in events('chunk_plan')):
+            raise RuntimeError('Missing budget-aware joint chunks')
+        if not any(r['source']=='token_guard' for r in readers):
+            raise RuntimeError('Missing token guard reads')
+    if mode=='agent':
+        if (len(turns)!=2 or not any(r['source']=='protected' for r in readers)
+                or not all(r['native_append'] for r in events('prefill_batch'))):
+            raise RuntimeError('Missing protected Agent or native prefill')
+        info.update(protected_samples=sum(r['protected'] for r in events('agent_sample')),
+                    result_prefills=sum(r['result'] for r in events('agent_prefill')))
+    return info
+
+
 def loop_summary(rows):
     """Validate the six schedules and report fully drained decode rates."""
     expected={'native':(32,0,0,0,0), 'full':(32,0,0,0,32), 'shallow':(32,0,0,0,32),
@@ -206,7 +291,7 @@ def main():
     global GPU
     import fcntl
     parser=argparse.ArgumentParser();parser.add_argument('--label',required=True);parser.add_argument('--build-label',required=True)
-    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery'],default='accuracy')
+    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer'],default='accuracy')
     parser.add_argument('--gpu-uuid',default=GPU)
     args=parser.parse_args()
     if not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',args.gpu_uuid):raise ValueError('Explicit GPU UUID required')
@@ -238,6 +323,21 @@ def main():
         ('baseline-runtime-first','baseline',['--ablation','B0','--config','configs/demo_b0.json','--warmup-tokens','2','--measure-tokens','8','--baseline-order','runtime_first']),
         ('generate-r4','generate',['--ablation','B0','--config','configs/demo_b0.json','--max-new-tokens','8']),
         ('generate-token-confidence','generate',['--experiment','custom','--config','configs/token_adaptive.json','--token-exit-config','experiments/token_exit/experimental_logits.json','--max-new-tokens','8'])]
+    if args.suite=='consumer':
+        def consumer(key):
+            return ['--consumer-config','experiments/consumer/'+key+'.json']
+        fixed=['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json','--max-gpu-batch','1',
+               '--dataset-file','prompts/kv_invalidation.jsonl','--max-examples','1',
+               '--accuracy-kind','repaired_prefix','--tool-window-ms','1000']
+        cases=[('consumer-'+key.replace('_','-'),'accuracy',fixed+consumer(key))
+               for key in ('full','selected','window','no_time')]
+        dynamic=['--experiment','custom','--config','configs/token_adaptive.json','--token-exit-config']
+        joint=dynamic+['experiments/token_exit/joint_chunk.json']+consumer('window')
+        cases.extend([
+            ('consumer-guard','accuracy',dynamic+['experiments/token_exit/experimental_logits.json',
+              '--dataset-file','prompts/kv_invalidation.jsonl','--max-examples','1']+consumer('no_time')),
+            ('consumer-generate','generate',joint+['--max-new-tokens','8']),
+            ('consumer-agent','agent',joint+['--prompt-file','prompts/agent_math.json','--max-new-tokens','96'])])
     if args.suite=='recovery':
         cases=[('recovery-contract','accuracy',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json',
                 '--timing-policy','on_demand','--max-gpu-batch','1','--dataset-file','prompts/kv_invalidation.jsonl',
@@ -295,6 +395,7 @@ def main():
                 '--accuracy-kind','kv_invalidation']))
         controls={}
     inputs=[Path(__file__),binary,model,*sorted((binary.parent/'bin').glob('lib*.so*')),*sorted((ROOT/'configs').glob('*.json')),*sorted((ROOT/'profiles').glob('*.json')),*sorted((ROOT/'prompts').glob('*')),*sorted((ROOT/'experiments/token_exit').glob('*.json'))]
+    inputs.extend(sorted((ROOT/'experiments/consumer').glob('*.json')))
     hashes={str(p.relative_to(ROOT)):digest(p) for p in inputs if p.is_file()}
     result={'source_commit':build_record['source_commit'],'driver_sha256':digest(Path(__file__)),'suite_kind':args.suite,'model_sha256':MODEL_SHA,'gpu_uuid':GPU,'status':'running','runs':[],'input_sha256':hashes,'acceptance_signed':False}
     signal.signal(signal.SIGTERM,lambda *_:(_ for _ in ()).throw(KeyboardInterrupt()))
@@ -330,6 +431,9 @@ def main():
                 if process.returncode:raise RuntimeError('CUDA CLI failed: '+name)
                 rows=[json.loads(line) for line in (run/'events.jsonl').read_text().splitlines() if line.strip()]
                 verify_events(rows,mode)
+                if args.suite=='consumer':
+                    record['consumer']=consumer_summary(rows,mode,name)
+                    record['events_sha256']=digest(run/'events.jsonl')
                 if args.suite=='loop':
                     record['loop']=loop_summary(rows)
                     record['events_sha256']=digest(run/'events.jsonl')
