@@ -98,9 +98,11 @@ ReplaySummary RunReplay(const Profile & profile,const std::string & trace,unsign
         if(flags.resource_admission&&q==QoS::YELLOW){next_gpu=now+policy.yellow_batch_gap_ms;now=next_gpu;event("batch_cooldown",{{"duration_ms",policy.yellow_batch_gap_ms}});}
     };
     for(unsigned p=0;p<count;++p) {
+        // Pressure evolves even while the timing policy keeps all debt dormant.
+        const auto current_qos=pressure(p);
         unsigned d=flags.htp_full?4:2;
         if(policy.fixed_output_depth&&!flags.htp_full)d=policy.fixed_output_depth;
-        if(flags.adaptive_depth&&!flags.htp_full){RouterInput input;input.position=p;input.stage=deep?AgentStage::TOOL_CALL:AgentStage::FINAL_RESPONSE;input.features.observed_position=p;input.features.valid=true;input.features.calibrated_low_risk=true;input.overlap=1;input.future_demand_probability=deep?1:0;d=coordinator.PlanStep(input).target_out_depth;}
+        if(flags.adaptive_depth&&!flags.htp_full){RouterInput input;input.qos=current_qos;input.position=p;input.stage=deep?AgentStage::TOOL_CALL:AgentStage::FINAL_RESPONSE;input.features.observed_position=p;input.features.valid=true;input.features.calibrated_low_risk=true;input.overlap=1;input.future_demand_probability=deep?1:0;d=coordinator.PlanStep(input).target_out_depth;}
         depths[p]=d;
         if(!effective_pass(p,d,true))native_catchup(p,d);
         const auto output=session.AdvanceStep({"replay",1,p},int32_t(100+p),d,ReadMode::STRICT_RECOVERY,true);
@@ -120,6 +122,10 @@ ReplaySummary RunReplay(const Profile & profile,const std::string & trace,unsign
         const bool prefill=policy.timing_policy=="demand_aware"&&flags.demand_admission;
         if(prefill&&!flags.htp_full) {
             coordinator.debt.SetDemand(true);coordinator.debt.RequireStrict();
+            // Only the simulator knows when the tool will actually return.
+            // Retry at control epochs while waiting for a stable recovery.
+            while(now<tool_return&&pressure(count-1)>=QoS::RED)
+                now=std::min(tool_return,now+policy.epoch_ms);
             for(unsigned p=0;p<count;++p) {
                 if(strict_slot(kv.AcquireSnapshot().slots[p][3]))continue;
                 if(now>=tool_return)break;
