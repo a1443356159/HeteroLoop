@@ -392,6 +392,68 @@ def final_numbers(prompt,answers):
     return [bool(v) and float(v[-1])==g for v,g in zip(numbers,gold)]
 
 
+def selective_summary(rows,name):
+    prompt,arm=name.split('-')
+    selected=arm!='strict'
+    def events(key):return [x for x in rows if x['event']==key]
+    work=[w for w in events('kv_work') if w['consumer_enabled']]
+    if not work or any(w['history_pauses']!=w['history_resumes'] or w['discarded_repair_rounds'] or
+                       w['discarded_foreground_rounds'] for w in work):
+        raise RuntimeError('Incomplete adaptive KV accounting')
+    pairs=events('selected_pair')
+    if selected:
+        if (events('consumer_guard') or events('recovery_complete') or events('lookahead_pair') or
+                any(w[k] for w in work for k in ('strict_repair_rounds','catchup_rounds','history_pauses',
+                                                'fixed_replay_rounds','background_secondary_rounds'))):
+            raise RuntimeError('Unexpected historical closure or blocking recovery')
+        target={'reuse':2,'r3':3,'r4':4}[arm]
+        total=sum(x['rows']*(x['depth']-2) for x in pairs)
+        if any(sum(w[k] for w in work)!=total for k in ('optional_reserved_rounds','background_primary_rounds','truncated_rounds')):
+            raise RuntimeError('Unexpected work outside selected rows')
+        exited=set()
+        for x in rows:
+            if x['event'] in ('agent_trial','kv_work'):exited.clear()
+            if x['event']=='token_output_commit':
+                if not x['selected_history']:raise RuntimeError('Selected policy bypassed')
+                if x['depth']==2:exited.add(x['position'])
+            if x['event']!='selected_pair':continue
+            p=x['positions']
+            if (target==2 or not x['committed'] or x['depth']!=target or not 1<=len(p)<=3 or
+                    len(p)!=x['rows'] or len(x['scores'])!=len(p) or p!=sorted(set(p)) or
+                    not exited.issuperset(p) or max(p)>=x['current'] or x['query_position']+1!=x['current'] or
+                    x['observations']<6 or min(x['scores'])<.01 or x['candidates']<len(p)):
+                raise RuntimeError('Invalid sparse prediction or repeated row')
+            exited.difference_update(p)
+    elif pairs or events('selected_probe'):
+        raise RuntimeError('Strict reference admitted mixed rows')
+    if prompt=='quality':
+        cfg,=events('accuracy_config')
+        summary,=events('accuracy_summary')
+        if (cfg['accuracy_kind']!='selected_history' or len(work)!=cfg['examples'] or
+                summary['scored_tokens']!=64*len(work) or len(events('accuracy_token'))!=summary['scored_tokens']):
+            raise RuntimeError('Unmatched teacher-forced histories')
+        return dict(summary=summary,paired_rows=sum(x['rows'] for x in pairs),graphs=len(pairs))
+    if ([x['trial'] for x in events('agent_trial')]!=list(range(4)) or
+            [x['trial'] for x in events('agent_trial_end')]!=list(range(4)) or
+            (selected and len(events('selected_probe'))!=2)):
+        raise RuntimeError('Incomplete Agent sample')
+    metrics=[]
+    for start,end in zip(events('agent_trial'),events('agent_trial_end')):
+        trial=[x for x in rows if start['event_seq']<x['event_seq']<end['event_seq']]
+        def get(key):return [x for x in trial if x['event']==key]
+        h,=get('agent_handoff')
+        calls=[(x['name'],x['arguments'],x['value']) for x in get('agent_math')]
+        answers=[x['answer'] for x in get('agent_answer')]
+        if len(calls)!=3 or (not selected and h['length']!=h['exact_prefix']):
+            raise RuntimeError('Missing calls or incomplete Strict prefix')
+        paired=get('selected_pair')
+        metrics.append(dict(wall_ms=end['wall_ms'],generated=len(get('agent_sample')),tools=calls,answers=answers,
+                            last_number_correct=final_numbers(prompt,answers),handoff_ms=h['elapsed_ms'],
+                            widths=[x['rows'] for x in paired],guards=len(get('consumer_guard')),
+                            recovered_rounds=sum(x['rows']*(x['depth']-2) for x in paired)))
+    return metrics
+
+
 def wide_r4_summary(rows,name):
     def events(key):return [x for x in rows if x['event']==key]
     if (any(x['depth']!=4 for x in events('agent_sample')) or events('lookahead_pair') or
@@ -597,7 +659,7 @@ def main():
     global GPU
     import fcntl
     parser=argparse.ArgumentParser();parser.add_argument('--label',required=True);parser.add_argument('--build-label',required=True)
-    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead','packing','agent-pack','partial','wide','wide-quality','wide-agent','wide-r4'],default='accuracy')
+    parser.add_argument('--suite',choices=['accuracy','system','kv','agent','speed','loop','recovery','consumer','lookahead','packing','agent-pack','partial','wide','wide-quality','wide-agent','wide-r4','selective','selective-quality'],default='accuracy')
     parser.add_argument('--gpu-uuid',default=GPU)
     args=parser.parse_args()
     if not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',args.gpu_uuid):raise ValueError('Explicit GPU UUID required')
@@ -661,6 +723,21 @@ def main():
               '--timing-policy','on_demand','--max-span-len','32','--strict-batch','32']
         cases=([('wide','throughput',opts+['--prompt-file','prompts/throughput.txt','--throughput-path','wide','--prefill-batch','128'])]
                if args.suite=='wide' else [('wide-quality','accuracy',opts+['--dataset-file','prompts/wide_validation.jsonl','--accuracy-kind','joint_projection'])])
+    if args.suite in ('selective','selective-quality'):
+        def prediction(arm):
+            policy='lookahead_multi' if arm=='strict' else 'selected_'+arm
+            return (['--experiment','custom','--config','configs/token_adaptive.json',
+                     '--token-exit-config','experiments/token_exit/experimental_logits.json',
+                     '--consumer-config',f'experiments/consumer/{policy}.json','--max-span-len','32']+
+                    (['--joint-projection','native','--joint-rows','7'] if arm=='strict' else []))
+        arms=('r3','r4','reuse','strict')
+        if args.suite=='selective':
+            cases=[(f'{prompt}-{arm}','agent',prediction(arm)+['--agent-handoff','1','--agent-trials','3',
+                    '--max-new-tokens','128','--prefill-batch','128','--prompt-file',f'prompts/agent_{prompt}.json'])
+                   for prompt in ('explain','formula','parts','boxes','receipt') for arm in arms]
+        else:
+            cases=[(f'quality-{arm}','accuracy',prediction(arm)+['--dataset-file','prompts/wide_validation.jsonl',
+                    '--accuracy-kind','selected_history']) for arm in arms]
     if args.suite=='wide-r4':
         cases=[(f'{prompt}-r4','agent',['--ablation','B0','--config','configs/demo_b0.json',
                 '--agent-handoff','1','--agent-trials','3','--max-new-tokens','128','--prefill-batch','128',
@@ -799,6 +876,9 @@ def main():
                 if process.returncode:raise RuntimeError('CUDA CLI failed: '+name)
                 rows=[json.loads(line) for line in (run/'events.jsonl').read_text().splitlines() if line.strip()]
                 verify_events(rows,mode)
+                if args.suite in ('selective','selective-quality'):
+                    record['selective']=selective_summary(rows,name)
+                    record['events_sha256']=digest(run/'events.jsonl')
                 if args.suite=='consumer':
                     record['consumer']=consumer_summary(rows,mode,name)
                     record['events_sha256']=digest(run/'events.jsonl')

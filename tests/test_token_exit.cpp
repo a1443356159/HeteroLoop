@@ -776,7 +776,12 @@ void selected_history(){
     auto hits=predictor.Rank(a,s);
     CHECK(hits.size()==2&&hits[0].position+hits[1].position==5);
     auto stale=s;++stale.slots[1][1].version;
-    CHECK(predictor.Rank(a,stale).size()==1);
+    CHECK(predictor.Rank(a,stale).empty()); // Only five valid observations remain.
+    a.min_observations=5;
+    auto valid=predictor.Rank(a,stale);
+    CHECK(valid.size()==1&&valid.front().position==4);
+    ++stale.slots[5][1].version;
+    CHECK(predictor.Rank(a,stale).empty());
     ReadContract read;read.end=s.length;read.round=4;
     CHECK(DemandDrivenCausalBarrier{}.Check(s,read).action==BarrierAction::Blocked);
     read.mode=ReadMode::SELECTED_HISTORY;

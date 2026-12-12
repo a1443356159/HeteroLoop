@@ -112,6 +112,7 @@ std::vector<LookaheadHit> KvLookahead::Rank(const LookaheadPolicy & policy,const
     if(keys_.empty()||keys_.back().position+1!=s.length||s.length>s.slots.size()||s.exact_prefix[3]>=s.length)return {};
     std::vector<const Entry *> rows;
     for(const auto & e:keys_){
+        if(e.position>=s.length)continue;
         const auto & h=s.slots[e.position][1];
         if(e.epoch==s.prefix_epoch&&h.epoch==e.epoch&&h.version==e.version&&strict_slot(h))rows.push_back(&e);
     }
