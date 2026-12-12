@@ -111,7 +111,7 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
     }
     if(c.experiment!="ablation"&&c.experiment!="custom")throw std::invalid_argument("experiment must be ablation or custom");
     if(c.e1_recovery_lane!="primary"&&c.e1_recovery_lane!="secondary")throw std::invalid_argument("E1 recovery lane must be primary or secondary");
-    if(c.accuracy_kind!="completion"&&c.accuracy_kind!="repaired_prefix")throw std::invalid_argument("accuracy-kind must be completion or repaired_prefix");
+    if(c.accuracy_kind!="completion"&&c.accuracy_kind!="repaired_prefix"&&c.accuracy_kind!="kv_invalidation")throw std::invalid_argument("invalid accuracy-kind");
     if(c.baseline_order!="reference_first"&&c.baseline_order!="runtime_first")throw std::invalid_argument("invalid baseline order");
     if(c.experiment=="custom"&&(c.ablation_explicit||c.matrix||c.mode==DeviceMode::Matrix))throw std::invalid_argument("custom experiment cannot carry an ablation label or matrix");
     for(const auto & f:files){const auto j=Json::ReadFile(f);for(const auto & e:j.object())c.file_values[e.first]=e.second;}
@@ -120,6 +120,11 @@ CliConfig ParseCli(const std::vector<std::string> & args,CliTarget target) {
     if(c.matrix||(target!=CliTarget::Replay&&c.mode==DeviceMode::Matrix))for(const auto * k:{"adaptive_depth","demand_admission","resource_admission","hetero_repair","htp_full","profile_only"})
         if(c.file_values.count(k)||c.overrides.count(k))throw std::invalid_argument("matrix freezes B0..B5 feature flags; use single-arm overrides");
     (void)c.Effective(c.ablation);
+    if(c.accuracy_kind=="kv_invalidation"){
+        const auto depth=c.Effective(c.ablation).fixed_output_depth;
+        if(target!=CliTarget::Cuda||c.mode!=DeviceMode::Accuracy||c.experiment!="custom"||!c.token_exit_file.empty()||!depth||depth>=4)
+            throw std::invalid_argument("kv_invalidation requires custom CUDA accuracy with fixed source depth 1..3");
+    }
     if(c.trace!="A"&&c.trace!="B"&&c.trace!="C")throw std::invalid_argument("trace must be A, B or C");
     if(c.load!="Idle"&&c.load!="Steady-FG"&&c.load!="Burst-FG")throw std::invalid_argument("unknown foreground load");
     if(target!=CliTarget::Replay&&!c.help){
@@ -144,7 +149,8 @@ std::string CliHelp(CliTarget t) {
     o<<(t==CliTarget::Replay?"heteroloop_replay [--matrix] [--trace A|B|C] [--load Idle|Steady-FG|Burst-FG]":"heteroloop_android_cli --model GGUF --prompt-file FILE --mode unit|e1_equiv|e4_qos|e52_toolwait|e6_matrix|weight_audit|generate|baseline|accuracy [--max-new-tokens 32] [--tool-result-file FILE] [--foreground-socket PATH] [--capacity 2048] [--cl-cache .cl_cache] [--probe-timeout-ms 1000]");
     o<<" [--experiment ablation|custom] [--profile FILE] [--config FILE] [--ablation B0..B5] [--output JSONL] [--tool-window-ms N] [--warmup-tokens 2] [--measure-tokens 8] [--baseline-order reference_first|runtime_first]\nPrecedence: defaults < B arm < JSON files < CLI; B-arm feature flags and deployment safety bounds cannot be overridden. B0 requires R4; matrix fixes B1..B5 at R2. Custom mode has no B label.\n";
     if(t!=CliTarget::Replay)o<<"  accuracy: --dataset-file JSONL [--max-examples 128] [--accuracy-kind completion|repaired_prefix]\n  token adaptive execution: --experiment custom --token-exit-config FILE (current-token confidence; independent of chunk router)\n  e1_equiv: --e1-recovery-lane primary|secondary\n";
-    if(t==CliTarget::Cuda)o<<"  CUDA: --cuda-device 0 --cuda-vram-floor-mib 512 (both lanes use this physical GPU)\n";
+    if(t==CliTarget::Cuda)o<<"  CUDA: --cuda-device 0 --cuda-vram-floor-mib 512 (both lanes use this physical GPU)\n"
+        <<"  Isolated CUDA probe: --mode accuracy --accuracy-kind kv_invalidation --experiment custom --fixed-output-depth 1|2|3\n";
     const auto schema=PolicyConfig{}.ToJson();
     for(const auto & e:schema.object()){auto k=e.first;std::replace(k.begin(),k.end(),'_','-');o<<"  --"<<k<<" (V1 default "<<e.second.Dump()<<")\n";}
     auto result=o.str();

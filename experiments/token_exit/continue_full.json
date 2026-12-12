@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "min_depth": 2,
+  "signals": "logits",
+  "max_entropy": 3.0,
+  "min_margin": 0.15,
+  "history_repair": "continue_full"
+}

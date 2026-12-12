@@ -15,13 +15,13 @@ endif()
 option(HETEROLOOP_SANITIZERS "Enable address/undefined sanitizers on GCC/Clang" OFF)
 find_package(Threads REQUIRED)
 add_library(heteroloop STATIC
-  src/experiments/accuracy.cpp
+  src/experiments/accuracy.cpp src/experiments/kv_invalidation.cpp
   src/runtime/backend.cpp src/runtime/device_admission.cpp
   src/runtime/kv_planes.cpp src/runtime/kv_manager.cpp src/runtime/checkpoint_pool.cpp
   src/runtime/memory_ledger.cpp src/runtime/transport.cpp
   src/runtime/htp_owner.cpp src/runtime/adreno_worker.cpp
   src/backends/mock/mock_backend.cpp src/backends/llama_cpp/adapter.cpp
-  src/scheduler/router.cpp src/scheduler/debt.cpp src/scheduler/barrier.cpp
+  src/scheduler/router.cpp src/scheduler/debt.cpp src/scheduler/barrier.cpp src/scheduler/kv_recovery_planner.cpp
   src/scheduler/qos.cpp src/scheduler/coordinator.cpp
   src/agent/adapter.cpp src/telemetry/json.cpp src/telemetry/emitter.cpp
   src/runtime/profile.cpp src/runtime/policy.cpp src/runtime/session.cpp src/runtime/replay.cpp src/runtime/engine.cpp
@@ -103,7 +103,7 @@ if(BUILD_TESTING)
   if(NOT MSVC)
     target_compile_options(heteroloop_token_exit_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
   endif()
-  foreach(t signals staged equivalence conflicts cancellation contracts mixed_rebuild runtime)
+  foreach(t signals staged equivalence conflicts cancellation contracts mixed_rebuild runtime demand_resume sparse_targets lost_boundary suspended_conflict round_ancestry)
     add_test(NAME token_exit_${t} COMMAND heteroloop_token_exit_tests ${t})
     set_tests_properties(token_exit_${t} PROPERTIES TIMEOUT 20)
   endforeach()

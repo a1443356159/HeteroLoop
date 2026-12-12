@@ -64,6 +64,7 @@ struct GraphRequest {
     bool idle_evidence = false, allow_b8 = false;
     bool graph_cache_enabled = true;
     bool token_continuation=false,current_round_features=false,export_attention_probe=true;
+    bool fixed_token_replay=false; // Recompute the same committed input after a lost checkpoint.
     std::string transport_policy = "asymmetric";
     size_t dmabuf_threshold_bytes = 2*1024*1024;
     std::vector<int32_t> tokens;
@@ -95,6 +96,8 @@ struct StagedResult {
     ReferenceDomain reference_domain=ReferenceDomain::HEXAGON;
 };
 inline void validate_graph(const GraphRequest & r, bool gpu = false) {
+    if(r.fixed_token_replay&&(r.recovery||r.token_continuation||r.r_begin))
+        throw std::invalid_argument("invalid fixed token replay");
     const unsigned b = r.end - r.begin;
     if (r.end <= r.begin || r.end > kContextLimit || r.r_begin >= r.r_end || r.r_end > 4 ||
         (b != 1 && b != 2 && b != 4 && !(b == 8 && gpu && r.allow_b8 && r.idle_evidence)))

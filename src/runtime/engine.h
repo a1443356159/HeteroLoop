@@ -2,10 +2,15 @@
 #include "runtime/adreno_worker.h"
 #include "runtime/session.h"
 #include "scheduler/coordinator.h"
+#include "scheduler/kv_recovery_planner.h"
 #include <optional>
 #include "telemetry/emitter.h"
 
 namespace heteroloop {
+struct RecoveryWork {
+    uint64_t foreground=0,committed_foreground=0,catchup=0,background_primary=0,background_secondary=0;
+    uint64_t replay=0,discarded_repair=0,paused=0,resumed=0;
+};
 struct RuntimeConfig {
     unsigned capacity=2048,words_per_layer=4; // Device adapter sets 4096; host uses reduced deterministic planes.
     size_t hidden_pool_bytes=64*MiB;
@@ -29,6 +34,9 @@ public:
     // and admission path but cancels its ticket: no token/KV/Agent publication.
     StagedResult ProbeReference(int32_t token);
     BarrierDecision EnsureRead(const ReadContract &,double blocked_ms,double hard_deadline_ms=1000);
+    // Resolve explicit, possibly sparse, native targets and their causal closure.
+    bool EnsureTargets(const std::vector<KvTarget> &,uint64_t prefix_epoch);
+    RecoveryWork FinishMeasurements();
     void ObserveResources(const ResourceSample &);
     // Collector admission gate: closing stops new foreground/repair work;
     // already submitted graphs are drained at their normal device boundary.
@@ -47,14 +55,15 @@ public:
 private:
     struct Checkpoint {HiddenLease lease;unsigned depth;size_t words;uint64_t version,epoch;};
     struct Pending {uint64_t job;unsigned end;MemoryLease memory;std::future<GpuCompletion> future;};
-    struct HtpPending {uint64_t job;unsigned begin,end;std::future<StagedResult> staged;std::optional<std::future<CommitStatus>> committed;};
+    struct HtpPending {uint64_t job;unsigned begin,end;std::future<StagedResult> staged;std::optional<std::future<CommitStatus>> committed;unsigned executed_rounds=0;};
     void CheckCoordinator() const;
     static RuntimeConfig Normalize(RuntimeConfig);
     void PollCompletion(bool wait=false);
     void ReconcileDebt();
-    bool Repair(unsigned begin,unsigned end,bool strict);
+    bool Repair(unsigned position,unsigned target);
+    void RecordRepair(const GraphRequest &,bool secondary,bool synchronous,bool committed);
     GraphRequest RecoveryRequest(unsigned begin,unsigned end);
-    GraphRequest RepairRequest(unsigned begin,unsigned end);
+    GraphRequest RepairRequest(unsigned begin,unsigned end,unsigned target=kRounds);
     GraphRequest PrepareRequest(GraphRequest);
     Profile profile_;RuntimeConfig config_;std::thread::id coordinator_thread_;
     std::shared_ptr<PhysicalMemoryLedger> memory_;
@@ -65,6 +74,7 @@ private:
     std::unique_ptr<AdrenoWorker> gpu_;
     std::unique_ptr<InferenceSession> session_;
     Coordinator coordinator_;
+    RecoveryWork work_;
     std::map<unsigned,Checkpoint> checkpoints_;
     std::vector<int32_t> tokens_;
     std::optional<Pending> pending_;

@@ -113,7 +113,109 @@ void result_residency(){
     CHECK(!repeated.result.host_reservation&&repeated.result.slices.empty()&&memory->reserved()==4*MiB);
     result={};CHECK(memory->reserved()==0); // receipt cache does not retain the payload charge
 }
+RuntimeConfig causal_config(){
+    RuntimeConfig c;c.capacity=16;c.hidden_pool_bytes=16*8192;c.token_exit=policy();
+    c.token_exit.min_depth=2;c.policy.stage_prior_enabled=false;c.policy.timing_policy="on_demand";
+    return c;
+}
+void demand_resume(){
+    for(const std::string mode:{"incremental","continue_full","restart_full"}){
+        auto c=causal_config();c.token_exit.history_repair=mode;
+        auto hp=std::make_shared<MockProbe>();
+        hp->transform_result=[](const GraphRequest & r,StagedResult & x){
+            const unsigned target=r.begin<3?2:r.begin==3?3:4;
+            x.features.logits_entropy=r.r_end<target?8:0.1;
+        };
+        HeteroLoopRuntime rt(profile(),backend(false,hp),backend(true,std::make_shared<MockProbe>()),c);
+        for(int i=0;i<3;++i)CHECK(rt.AdvanceStep(10+i,{}).result.request.r_end==2);
+        const auto before=rt.snapshot();
+        auto advance=[&](int token){
+            auto x=rt.AdvanceStep(token,{});
+            if(mode=="restart_full"){
+                CHECK(x.status==StepStatus::Blocked);
+                ReadContract read;read.end=rt.snapshot().length;
+                CHECK(rt.EnsureRead(read,120).action==BarrierAction::Pass);
+                x=rt.AdvanceStep(token,{});
+            }
+            CHECK(x.status==StepStatus::Produced);
+            return x.result.request.r_end;
+        };
+        CHECK(advance(13)==3);
+        const auto middle=rt.snapshot();
+        CHECK(middle.exact_prefix[2]==4&&middle.exact_prefix[3]==(mode=="incremental"?0u:3u));
+        CHECK(rt.pending_debt()==(mode=="incremental"?4u:1u));
+        for(unsigned i=0;i<3;++i)CHECK(middle.slots[i][1].version==before.slots[i][1].version);
+        CHECK(advance(14)==4&&rt.snapshot().exact_prefix[3]==5&&rt.pending_debt()==0);
+        const auto w=rt.FinishMeasurements();
+        CHECK(w.replay==0&&w.catchup==7&&w.committed_foreground==13&&rt.committed_steps()==5);
+        CHECK(w.foreground==(mode=="restart_full"?18u:13u));
+        CHECK(w.paused==w.resumed&&w.resumed==(mode=="restart_full"?0u:2u));
+    }
+}
+void sparse_targets(){
+    auto c=causal_config();auto hp=std::make_shared<MockProbe>();
+    HeteroLoopRuntime rt(profile(),backend(false,hp),backend(true,std::make_shared<MockProbe>()),c);
+    for(int i=0;i<5;++i)CHECK(rt.AdvanceStep(10+i,{}).result.request.r_end==2);
+    const std::vector<KvTarget> targets={{3,3},{1,4},{1,3},{3,3}};
+    auto s=rt.snapshot();const auto plan=KvRecoveryPlanner::Plan(s,targets,16);
+    CHECK(plan.requested_missing==3&&plan.closure_missing==6&&plan.spans.size()==2);
+    CHECK(plan.spans[0].begin==0&&plan.spans[0].end==2&&plan.spans[0].target_depth==4);
+    CHECK(plan.spans[1].begin==2&&plan.spans[1].end==4&&plan.spans[1].target_depth==3);
+    Throws([&]{rt.EnsureTargets({{5,2}},1);});Throws([&]{rt.EnsureTargets({{4,0}},1);});
+    CHECK(!rt.EnsureTargets(targets,2));rt.SetDeviceAdmission(false);CHECK(!rt.EnsureTargets(targets,1));
+    rt.SetDeviceAdmission(true);CHECK(rt.EnsureTargets(targets,1));CHECK(rt.EnsureTargets(targets,1));
+    CHECK(rt.pending_debt()==4&&rt.snapshot().exact_prefix[2]==4&&rt.snapshot().exact_prefix[3]==2);
+    CHECK(rt.FinishMeasurements().catchup==6);
+    ReadContract r;r.end=5;r.round=3;
+    CHECK(rt.EnsureRead(r,120).action==BarrierAction::Pass&&rt.pending_debt()==3);
+    CHECK(rt.snapshot().exact_prefix[3]==2&&rt.FinishMeasurements().catchup==7);
+    r.round=4;CHECK(rt.EnsureRead(r,120).action==BarrierAction::Pass&&rt.pending_debt()==0);
+    CHECK(rt.FinishMeasurements().catchup==10&&rt.FinishMeasurements().replay==0);
+}
+void lost_boundary(){
+    auto c=causal_config();c.hidden_pool_bytes=8192;
+    auto hp=std::make_shared<MockProbe>();
+    hp->transform_result=[](const GraphRequest & r,StagedResult & x){if(r.begin==3&&r.r_end==2)x.features.logits_entropy=5;};
+    HeteroLoopRuntime rt(profile(),backend(false,hp),backend(true,std::make_shared<MockProbe>()),c);
+    for(int i=0;i<3;++i)CHECK(rt.AdvanceStep(10+i,{}).result.request.r_end==2);
+    const auto s=rt.snapshot();
+    CHECK(rt.AdvanceStep(13,{}).result.request.r_end==3);
+    const auto w=rt.FinishMeasurements();
+    CHECK(w.replay==6&&w.catchup==7&&w.resumed==1&&w.foreground==9);
+    for(unsigned p=0;p<3;++p)CHECK(rt.snapshot().slots[p][1].version==s.slots[p][1].version);
+    CHECK(rt.snapshot().exact_prefix[3]==0);
+}
+void suspended_conflict(){
+    for(bool cancel:{false,true}){
+        Rig r;r.seed(10,2);auto p=policy();p.min_depth=2;
+        r.probe->transform_result=[](const GraphRequest &,StagedResult & x){x.features.logits_entropy=7;};
+        auto x=r.session.AdvanceAdaptiveStep({"s",1,1},11,p,true,{},{},[&](const ReadContract & read){
+            CHECK(read.round==3&&read.end==1&&r.kv.AcquireSnapshot().length==1);
+            if(cancel)r.session.Cancel();else r.seed(77,4);
+            return true;
+        });
+        CHECK(x.status==(cancel?StepStatus::Cancelled:StepStatus::Blocked));
+        CHECK(!r.session.committed_steps()&&r.kv.AcquireSnapshot().length==1&&!r.kv.Stats().pending);
+    }
+}
+void round_ancestry(){
+    Rig r;r.seed(10,2);r.owner.Control([](KvManager & kv){CHECK(kv.Materialize(0,1,3)&&kv.Materialize(0,1,4));}).get();
+    GraphRequest q;q.begin=1;q.end=2;q.tokens={11};q.device_generation=r.owner.generation();
+    auto x=r.owner.Submit(r.kv.Prepare(q)).get();CHECK(r.owner.Commit(x).get()==CommitStatus::Committed);
+    const auto s=r.kv.AcquireSnapshot();
+    CHECK(strict_slot(s.slots[1][0])&&strict_slot(s.slots[1][1])&&!strict_slot(s.slots[1][2])&&!strict_slot(s.slots[1][3]));
+    q.begin=0;q.end=1;q.fixed_token_replay=true;Throws([&]{r.kv.Prepare(q);});
+    q.tokens={10};x=r.owner.Submit(r.kv.Prepare(q)).get();CHECK(r.owner.Commit(x).get()==CommitStatus::Committed);
+    const auto after=r.kv.AcquireSnapshot();
+    CHECK(after.slots[1][1].version==s.slots[1][1].version&&!after.slots[1][2].valid&&!after.slots[1][3].valid);
+    CHECK(r.kv.Stats().preserved_replay_slots==2&&r.kv.Stats().invalidated_computed==2);
+    x=r.owner.Submit(r.kv.Prepare(q)).get();x.slices[1].data.front()^=1;
+    CHECK(r.owner.Commit(x).get()==CommitStatus::Committed);
+    CHECK(strict_slot(r.kv.AcquireSnapshot().slots[1][0])&&!r.kv.AcquireSnapshot().slots[1][1].valid);
+}
 int main(int argc,char ** argv){try{if(argc!=2)throw std::invalid_argument("test name");const std::string s=argv[1];
     if(s=="signals")signals();else if(s=="staged")staged();else if(s=="equivalence")full_equivalence();else if(s=="conflicts")conflicts();
-    else if(s=="cancellation")cancellation();else if(s=="contracts")contracts();else if(s=="mixed_rebuild")mixed_rebuild();else if(s=="runtime"){runtime();result_residency();}else throw std::invalid_argument("test name");
+    else if(s=="cancellation")cancellation();else if(s=="contracts")contracts();else if(s=="mixed_rebuild")mixed_rebuild();else if(s=="runtime"){runtime();result_residency();}
+    else if(s=="demand_resume")demand_resume();else if(s=="sparse_targets")sparse_targets();else if(s=="lost_boundary")lost_boundary();
+    else if(s=="suspended_conflict")suspended_conflict();else if(s=="round_ancestry")round_ancestry();else throw std::invalid_argument("test name");
     std::cout<<s<<": PASS\n";return 0;}catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}}

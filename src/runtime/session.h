@@ -17,7 +17,8 @@ public:
     StepOutput AdvanceStep(const StepKey &,int32_t input,unsigned depth,ReadMode,bool calibrated=false);
     StepOutput AdvanceAdaptiveStep(const StepKey &,int32_t,const TokenExitPolicy &,bool allow_early_exit,
         const std::function<void(const StagedResult &,const TokenExitDecision &)> & trace={},
-        const std::function<bool()> & admitted={});
+        const std::function<bool()> & admitted={},
+        const std::function<bool(const ReadContract &)> & repair_history={});
     void Cancel(){cancelled_=true;}
     size_t committed_steps() const {return committed_.size();}
 private:

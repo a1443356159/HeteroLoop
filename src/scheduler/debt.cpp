@@ -61,5 +61,33 @@ void SpanDebtQueue::Advance(uint64_t id,unsigned end,bool exact){
     if(end==j.end)Transition(id,exact?DebtState::COMPLETED_EXACT:DebtState::COMPLETED_APPROX);
     else {j.begin=end;Transition(id,DebtState::READY_COALESCED);}
 }
+void SpanDebtQueue::Reconcile(const Snapshot & s){
+    // Split only on changed frontiers. In-flight spans keep their original
+    // ticket and coordinates until completion is observed.
+    std::vector<RecoveryJob> updated;
+    for(const auto & j:jobs_){
+        if(j.prefix_epoch!=s.prefix_epoch||j.state==DebtState::CANCELLED_REUSED||
+           j.state==DebtState::DISPATCHED_GPU||j.state==DebtState::DISPATCHED_HTP){
+            updated.push_back(j);
+            continue;
+        }
+        unsigned p=j.begin;
+        while(p<j.end){
+            auto part=j;
+            if(p!=j.begin)part.id=next_++;
+            part.begin=p;
+            unsigned depth=0;
+            while(depth<j.target_depth&&s.exact_prefix[depth]>p)++depth;
+            if(depth)part.end=std::min(j.end,s.exact_prefix[depth-1]);
+            if(depth==j.target_depth)part.state=DebtState::COMPLETED_EXACT;
+            else if(j.state==DebtState::COMPLETED_EXACT)part.state=DebtState::READY_COALESCED;
+            if(j.policy==ReadMode::STRICT_RECOVERY||depth>j.current_depth)part.current_depth=depth;
+            if(part.begin!=j.begin||part.end!=j.end||part.current_depth!=j.current_depth||part.state!=j.state)++part.revision;
+            updated.push_back(part);
+            p=part.end;
+        }
+    }
+    jobs_.swap(updated);
+}
 unsigned SpanDebtQueue::pending_rounds() const {unsigned n=0;for(const auto & j:jobs_)if(j.state!=DebtState::CANCELLED_REUSED&&j.state!=DebtState::COMPLETED_EXACT&&j.state!=DebtState::COMPLETED_APPROX)n+=(j.end-j.begin)*(j.target_depth-j.current_depth);return n;}
 } // namespace heteroloop

@@ -13,6 +13,14 @@ void ContiguousKVPlaneManager::Write(const KVSlice & s) {
     for (unsigned l = 0; l < kPhysicalLayers; ++l)
         std::copy_n(s.data.begin() + l * width_, width_, planes_[(s.round - 1) * kPhysicalLayers + l].begin() + s.position * width_);
 }
+bool ContiguousKVPlaneManager::Matches(const KVSlice & s) const {
+    if(s.position>=capacity_||!s.round||s.round>kRounds||s.data.size()!=words_per_token())return false;
+    for(unsigned l=0;l<kPhysicalLayers;++l){
+        const auto first=s.data.begin()+l*width_;
+        if(!std::equal(first,first+width_,planes_[(s.round-1)*kPhysicalLayers+l].begin()+s.position*width_))return false;
+    }
+    return true;
+}
 std::vector<uint16_t> ContiguousKVPlaneManager::Read(unsigned p, unsigned r) const {
     if (p >= capacity_ || !r || r > 4) throw std::out_of_range("KV coordinate");
     std::vector<uint16_t> result(words_per_token());

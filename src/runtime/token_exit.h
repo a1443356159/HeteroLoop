@@ -11,6 +11,7 @@ struct TokenExitPolicy {
     std::string signals="gate_and_logits";
     double max_entropy=3,min_margin=0.15,min_exit_prob=0.8;
     std::optional<double> max_hidden_delta,max_far_attention;
+    std::string history_repair="incremental"; // continue_full and restart_full are ablations
     void Validate() const;
     Json ToJson() const;
     static TokenExitPolicy Load(const std::string &);

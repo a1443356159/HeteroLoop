@@ -1,4 +1,5 @@
 #include "experiments/accuracy.h"
+#include "experiments/kv_invalidation.h"
 #include "runtime/engine.h"
 #include "runtime/cli_config.h"
 #include "backends/mock/mock_backend.h"
@@ -54,6 +55,11 @@ void metrics(){
     Throws([&]{metrics.Add({}, {},0);});Throws([&]{metrics.Add({NAN}, {0},0);});Throws([&]{metrics.Add({1}, {0},1);});
 }
 void cli(){
+    const std::vector<std::string> study={"cli","--model","test","--mode","accuracy","--dataset-file","rows.jsonl",
+        "--accuracy-kind","kv_invalidation","--experiment","custom","--fixed-output-depth","2"};
+    CHECK(ParseCli(study,CliTarget::Cuda).accuracy_kind=="kv_invalidation");
+    Throws([&]{ParseCli(study,CliTarget::Android);});
+    auto invalid=study;invalid.back()="4";Throws([&]{ParseCli(invalid,CliTarget::Cuda);});
     auto c=ParseCli({"cuda","--model","ouro.gguf","--mode","accuracy","--dataset-file","prompts/accuracy_smoke.jsonl","--cuda-device","2"},CliTarget::Cuda);
     CHECK(c.target==CliTarget::Cuda&&c.cuda_device==2&&c.profile=="profiles/cuda_accuracy.json");
     CHECK(CliHelp(CliTarget::Cuda).rfind("heteroloop_cuda_cli --model",0)==0);
@@ -67,6 +73,17 @@ void cli(){
     CudaOptions o;o.model="ouro.gguf";o.Validate();o.vram_floor_bytes=MiB;Throws([&]{o.Validate();});
     o.vram_floor_bytes=512*MiB;o.policy.transport_policy="dmabuf_only";Throws([&]{o.Validate();});
 }
+void invalidation(){
+    auto memory=std::make_shared<PhysicalMemoryLedger>();
+    auto probe=std::make_shared<MockProbe>();
+    PolicyConfig policy;policy.fixed_output_depth=2;policy.adaptive_depth=false;
+    const auto result=MeasureKvInvalidation(backend(false,probe),memory,policy,8,4,{10,11,12,13,14},1,1);
+    CHECK(result.at("invalidated_computed").number()==4&&result.at("rebuilt_bitwise_equal").boolean());
+    CHECK(result.at("stale_strict_rejected").boolean()&&!result.at("probe_committed").boolean());
+    // The mock is independent of attention. Invalid versions alone do not imply numerical drift.
+    for(const auto & r:result.at("suffix_by_round").array())CHECK(r.at("changed_words").number()==0);
+    CHECK(memory->reserved()==0);
+}
 int main(int argc,char ** argv){try{if(argc!=2)throw std::invalid_argument("test name");const std::string name=argv[1];
-    if(name=="domains")domains();else if(name=="async")async();else if(name=="metrics")metrics();else if(name=="cli")cli();else throw std::invalid_argument("test name");
+    if(name=="domains")domains();else if(name=="async")async();else if(name=="metrics")metrics();else if(name=="cli"){cli();invalidation();}else throw std::invalid_argument("test name");
     std::cout<<name<<": PASS\n";return 0;}catch(const std::exception & e){std::cerr<<e.what()<<'\n';return 1;}}

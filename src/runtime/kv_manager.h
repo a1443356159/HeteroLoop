@@ -13,6 +13,7 @@ enum class KvTransactionState { Prepared, Committed, Cancelled, Rejected };
 struct KvCommitReceipt { CommitStatus status=CommitStatus::Invalid;uint64_t commit_seq=0; };
 struct KvManagerStats {
     uint64_t prepared=0, committed=0, conflicts=0, cancelled=0, rejected=0;
+    uint64_t invalidated_computed=0,invalidated_copies=0,preserved_replay_slots=0;
     size_t pending=0;
     bool closed=false;
 };
@@ -78,6 +79,7 @@ private:
     mutable std::mutex mutex_;
     std::thread::id writer_{};
     Snapshot state_;
+    std::vector<std::optional<int32_t>> committed_inputs_;
     ContiguousKVPlaneManager planes_;
     std::atomic<uint64_t> published_{0};
     std::shared_ptr<PhysicalMemoryLedger> capture_ledger_;

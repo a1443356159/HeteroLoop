@@ -5,6 +5,7 @@
 namespace heteroloop {
 void TokenExitPolicy::Validate() const {
     if(min_depth<1||min_depth>4||(signals!="gate_and_logits"&&signals!="logits")||
+       (history_repair!="incremental"&&history_repair!="continue_full"&&history_repair!="restart_full")||
        !std::isfinite(max_entropy)||max_entropy<0||!std::isfinite(min_margin)||min_margin<0||
        !std::isfinite(min_exit_prob)||min_exit_prob<0||min_exit_prob>1||
        (max_hidden_delta&&(!std::isfinite(*max_hidden_delta)||*max_hidden_delta<0))||
@@ -16,16 +17,17 @@ Json TokenExitPolicy::ToJson() const {
         {"signals",signals},{"max_entropy",max_entropy},{"min_margin",min_margin},{"min_exit_prob",min_exit_prob},
         {"max_hidden_delta",max_hidden_delta?Json(*max_hidden_delta):Json()},
         {"max_far_attention",max_far_attention?Json(*max_far_attention):Json()},
-        {"quality_calibrated",false}};
+        {"history_repair",history_repair},{"quality_calibrated",false}};
 }
 TokenExitPolicy TokenExitPolicy::Load(const std::string & path) {
     const auto j=Json::ReadFile(path);TokenExitPolicy p;p.enabled=true;
-    const std::set<std::string> fields={"schema_version","min_depth","signals","max_entropy","min_margin","min_exit_prob","max_hidden_delta","max_far_attention"};
+    const std::set<std::string> fields={"schema_version","min_depth","signals","max_entropy","min_margin","min_exit_prob","max_hidden_delta","max_far_attention","history_repair"};
     for(const auto & e:j.object())if(!fields.count(e.first))throw std::invalid_argument("unknown token exit field: "+e.first);
     if(j.at("schema_version").number()!=1)throw std::invalid_argument("token exit schema");
     for(const auto & e:j.object()){
         if(e.first=="min_depth"){const auto v=e.second.number();if(v!=std::floor(v)||v<1||v>4)throw std::invalid_argument("token exit min_depth");p.min_depth=unsigned(v);}
         else if(e.first=="signals")p.signals=e.second.string();
+        else if(e.first=="history_repair")p.history_repair=e.second.string();
         else if(e.first=="max_entropy")p.max_entropy=e.second.number();
         else if(e.first=="min_margin")p.min_margin=e.second.number();
         else if(e.first=="min_exit_prob")p.min_exit_prob=e.second.number();

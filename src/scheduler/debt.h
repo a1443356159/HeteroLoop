@@ -25,6 +25,7 @@ public:
     std::optional<RecoveryJob> Next(unsigned exact_frontier,double now) const;
     const std::vector<RecoveryJob> & jobs() const {return jobs_;}
     void Advance(uint64_t id,unsigned end,bool exact);
+    void Reconcile(const Snapshot &);
     unsigned pending_rounds() const;
 private:
     PolicyConfig policy_;

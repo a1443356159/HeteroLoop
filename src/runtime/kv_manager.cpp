@@ -37,10 +37,10 @@ bool SameSnapshot(const Snapshot & a,const Snapshot & b) {
 bool SameRequest(const GraphRequest & a,const GraphRequest & b) {
     return std::tie(a.id,a.revision,a.device_generation,a.begin,a.end,a.r_begin,a.r_end,a.recovery,
                a.skip_tok_embd,a.skip_lm_head,a.export_hidden,a.export_features,a.idle_evidence,a.allow_b8,
-               a.graph_cache_enabled,a.token_continuation,a.current_round_features,a.export_attention_probe,a.transport_policy,a.dmabuf_threshold_bytes,a.tokens,a.hidden)==
+               a.graph_cache_enabled,a.token_continuation,a.current_round_features,a.export_attention_probe,a.fixed_token_replay,a.transport_policy,a.dmabuf_threshold_bytes,a.tokens,a.hidden)==
            std::tie(b.id,b.revision,b.device_generation,b.begin,b.end,b.r_begin,b.r_end,b.recovery,
                b.skip_tok_embd,b.skip_lm_head,b.export_hidden,b.export_features,b.idle_evidence,b.allow_b8,
-               b.graph_cache_enabled,b.token_continuation,b.current_round_features,b.export_attention_probe,b.transport_policy,b.dmabuf_threshold_bytes,b.tokens,b.hidden)&&
+               b.graph_cache_enabled,b.token_continuation,b.current_round_features,b.export_attention_probe,b.fixed_token_replay,b.transport_policy,b.dmabuf_threshold_bytes,b.tokens,b.hidden)&&
            SameSnapshot(a.snapshot,b.snapshot)&&SameStamps(a.read_set,b.read_set)&&SameStamps(a.target_set,b.target_set);
 }
 template<class T> bool SameOwner(const std::shared_ptr<T> & a,const std::weak_ptr<T> & b) {
@@ -51,6 +51,7 @@ KvManager::KvManager(unsigned c,unsigned w,std::shared_ptr<PhysicalMemoryLedger>
     :planes_(c,w),capture_ledger_(std::move(ledger)),max_pending_(max_pending),reference_domain_(domain) {
     if(!max_pending_)throw std::invalid_argument("KV pending capacity");
     state_.slots.resize(c);
+    committed_inputs_.resize(c);
     state_.reference_domain=domain;
 }
 void KvManager::BindWriter(std::thread::id id) {
@@ -76,6 +77,10 @@ SpanKVVersion KvManager::SpanVersion(unsigned b,unsigned e,unsigned target) cons
 GraphRequest KvManager::PrepareLocked(GraphRequest r,bool token_extension) {
     if(stats_.closed)throw std::logic_error("KV manager closed");
     if(r.token_continuation&&!token_extension)throw std::invalid_argument("use ContinueToken for unpublished token state");
+    if(r.fixed_token_replay&&(r.end>state_.length||r.r_begin||r.token_continuation||r.recovery||r.tokens.size()!=r.end-r.begin))
+        throw std::invalid_argument("replay must cover committed inputs");
+    if(r.fixed_token_replay)for(unsigned p=r.begin;p<r.end;++p)
+        if(committed_inputs_[p]!=r.tokens[p-r.begin])throw std::invalid_argument("replay token mismatch");
     if(r.end>state_.slots.size()||r.begin>=r.end||r.r_begin>=r.r_end||r.r_end>kRounds||
        (r.recovery&&r.r_begin==0)||(!r.recovery&&!r.token_continuation&&r.r_begin!=0))throw std::invalid_argument("KV preparation range");
     // Re-preparing always issues a new ticket and a fresh physical read view.
@@ -266,35 +271,72 @@ CommitStatus KvManager::CommitPayload(const StagedResult & result, uint64_t gene
     }
     if(!publish)return CommitStatus::Committed;
     // Derive closure from authoritative provenance, never trust a backend's 'exact' flag.
-    bool closure = true;
-    NumericClass numeric=result.numeric;
-    unsigned oldest = kContextLimit, gap = 0;
+    // A fused R1..R4 graph reads R4 history only after producing R1..R3.
+    // Propagate each stamp to its own round and later rounds, never backwards.
+    struct Ancestry {
+        bool closed=true;
+        NumericClass numeric=NumericClass::REFERENCE;
+        unsigned oldest=kContextLimit,gap=0;
+    };
+    std::array<Ancestry,kRounds> ancestry;
+    for(auto & a:ancestry)a.numeric=result.numeric;
     for (const auto & stamp : r.read_set) {
         const auto & s = state_.slots[stamp.position][stamp.round-1];
         // Causal completeness and numeric ancestry are separate contracts. In particular,
         // a closed GPU prefix stays causally closed without becoming native HTP state.
-        if(s.numeric==NumericClass::CROSS_BACKEND_FP16)numeric=NumericClass::CROSS_BACKEND_FP16;
-        if (!closed_slot(s)) {
-            closure = false; oldest = std::min(oldest, std::min(stamp.position, s.oldest_approx));
-            gap = std::max(gap, std::max(s.max_round_gap, stamp.round-s.materialized_from));
+        for(unsigned q=stamp.round;q<=r.r_end;++q){
+            auto & a=ancestry[q-1];
+            if(s.numeric==NumericClass::CROSS_BACKEND_FP16)a.numeric=NumericClass::CROSS_BACKEND_FP16;
+            if(!closed_slot(s)){
+                a.closed=false;
+                a.oldest=std::min(a.oldest,std::min(stamp.position,s.oldest_approx));
+                a.gap=std::max(a.gap,std::max(s.max_round_gap,stamp.round-s.materialized_from));
+            }
         }
     }
     const uint64_t seq = state_.commit_seq + 1;
+    // Native fixed-input replay can reproduce a strict lower round exactly.
+    // Keep its old version only if the entire batch and all lower rounds
+    // match, including native, closed ancestry. Never promote copied bytes.
+    unsigned unchanged=first_round;
+    if(r.fixed_token_replay){
+        for(unsigned q=1;q<=r.r_end;++q){
+            if(!ancestry[q-1].closed||ancestry[q-1].numeric!=NumericClass::REFERENCE)break;
+            bool equal=true;
+            for(const auto & s:result.slices)if(s.round==q){
+                const auto & old=state_.slots[s.position][q-1];
+                if(!strict_slot(old)||old.epoch!=state_.prefix_epoch||!planes_.Matches(s)){equal=false;break;}
+            }
+            if(!equal)break;
+            unchanged=q;
+        }
+        stats_.preserved_replay_slots+=uint64_t(unchanged)*(r.end-r.begin);
+    }
     // Shadow payload has already been validated in full; host copies cannot partially fail.
-    for (const auto & s : result.slices) planes_.Write(s);
+    for (const auto & s : result.slices) if(s.round>unchanged)planes_.Write(s);
     // Upgrading a source invalidates conservative dependent suffixes, including materialized copies.
     for (unsigned p = r.begin; p < state_.length; ++p) {
         for (unsigned q = 1; q <= 4; ++q) {
             auto & slot = state_.slots[p][q-1];
-            if (q > first_round && (p >= r.end || q > r.r_end)) { slot.valid = false; slot.version = seq; }
+            if (unchanged<r.r_end&&q>unchanged&&(p>=r.end||q>r.r_end)) {
+                if(slot.valid){
+                    if(slot.computed)++stats_.invalidated_computed;
+                    else ++stats_.invalidated_copies;
+                }
+                slot.valid=false; slot.version=seq;
+            }
         }
     }
     for (const auto & s : result.slices) {
+        if(s.round<=unchanged)continue;
         auto & slot = state_.slots[s.position][s.round-1];
-        slot = {true, true, closure, s.round, numeric,
-                closure ? ApproxQualityClass::EXACT_PREFIX : ApproxQualityClass::BOUNDED_WINDOW,
-                seq, state_.prefix_epoch, oldest, gap};
+        const auto & a=ancestry[s.round-1];
+        slot = {true, true, a.closed, s.round, a.numeric,
+                a.closed ? ApproxQualityClass::EXACT_PREFIX : ApproxQualityClass::BOUNDED_WINDOW,
+                seq, state_.prefix_epoch, a.oldest, a.gap};
     }
+    if(!r.recovery&&r.tokens.size()==r.end-r.begin)
+        for(unsigned p=r.begin;p<r.end;++p)committed_inputs_[p]=r.tokens[p-r.begin];
     state_.length = std::max(state_.length, r.end);
     state_.commit_seq = seq; RecomputeFrontiers();
     published_.store(seq, std::memory_order_release);

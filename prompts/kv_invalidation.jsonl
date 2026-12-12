@@ -1,0 +1,6 @@
+{"id":"lookup","prompt":"Order 619 maps to code BLUE. The code for order 619 is","completion":" BLUE"}
+{"id":"math","prompt":"A box holds 7 pens. Two boxes hold a total of","completion":" 14"}
+{"id":"capital","prompt":"The capital of France is","completion":" Paris"}
+{"id":"api","prompt":"The last tool returned status 404. The HTTP status was","completion":" 404"}
+{"id":"repeat","prompt":"alpha beta gamma alpha beta gamma alpha beta","completion":" gamma"}
+{"id":"logic","prompt":"Every robin is a bird. Pip is a robin. Pip is a","completion":" bird"}

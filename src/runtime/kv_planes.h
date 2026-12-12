@@ -14,6 +14,7 @@ class ContiguousKVPlaneManager {
 public:
     explicit ContiguousKVPlaneManager(unsigned capacity = 2048, unsigned words_per_layer = 4096);
     void Write(const KVSlice & slice);
+    bool Matches(const KVSlice &) const;
     std::vector<uint16_t> Read(unsigned position, unsigned round) const;
     void Materialize(unsigned position, unsigned source, unsigned target);
     uint64_t bytes() const;

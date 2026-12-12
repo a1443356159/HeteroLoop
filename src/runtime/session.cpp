@@ -50,7 +50,8 @@ StepOutput InferenceSession::AdvanceStep(const StepKey & key,int32_t input,unsig
     return Finish(key,input,RunPrepared(std::move(*view.request)));
 }
 StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t input,const TokenExitPolicy & exit_policy,bool allow_early_exit,
-    const std::function<void(const StagedResult &,const TokenExitDecision &)> & trace,const std::function<bool()> & admitted) {
+    const std::function<void(const StagedResult &,const TokenExitDecision &)> & trace,const std::function<bool()> & admitted,
+    const std::function<bool(const ReadContract &)> & repair_history) {
     if(auto old=Cached(key,input))return *old;
     if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
     exit_policy.Validate();if(!exit_policy.enabled)throw std::invalid_argument("token exit policy disabled");
@@ -68,6 +69,14 @@ StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t inp
         r.export_features=true;r.current_round_features=true;r.export_attention_probe=exit_policy.max_far_attention.has_value();return r;};
     ReadContract contract;contract.end=key.position;contract.round=allow_early_exit?exit_policy.min_depth:4;contract.prefix_epoch=key.epoch;
     auto view=store_.AcquireRead(request(0,contract.round),contract,strict);
+    auto restore=[&](const KvReadView & blocked){
+        if(blocked.decision.action!=BarrierAction::Blocked||!repair_history||cancelled_||
+           exit_policy.history_repair=="restart_full"||(admitted&&!admitted()))return false;
+        auto needed=contract;
+        if(exit_policy.history_repair=="continue_full")needed.round=kRounds;
+        return repair_history(needed)&&!cancelled_&&(!admitted||admitted());
+    };
+    if(!view.request&&restore(view))view=store_.AcquireRead(request(0,contract.round),contract,strict);
     if(!view.request)return {StepStatus::Blocked,0,0,{}};
     auto x=RunPrepared(std::move(*view.request));CancelPending cancel{store_,x.request};
     for(;;){
@@ -82,7 +91,14 @@ StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t inp
         if(admitted&&!admitted())return {StepStatus::Blocked,0,0,{}};
         auto next=request(x.request.r_end,x.request.r_end+1);next.token_continuation=true;next.skip_tok_embd=true;next.hidden=x.hidden;
         contract.round=next.r_end;
-        auto continuation=store_.ContinueToken(std::move(next),x,contract,strict,owner_.generation());
+        auto continuation=store_.ContinueToken(next,x,contract,strict,owner_.generation());
+        // No manager lock is held while the owner repairs history. Retain
+        // the unpublished ticket, hidden, slices and snapshot lease. Never
+        // rebase a stale ticket onto the new prefix, even after a valid repair.
+        if(!continuation.request&&restore(continuation)){
+            continuation=store_.ContinueToken(std::move(next),x,contract,strict,owner_.generation());
+        }
+        if(cancelled_)return {StepStatus::Cancelled,0,0,{}};
         if(!continuation.request){if(trace)trace(x,{false,"history_not_ready_or_changed"});return {StepStatus::Blocked,0,0,{}};}
         auto y=RunPrepared(std::move(*continuation.request));
         auto slices=std::move(x.slices);for(auto & s:y.slices)slices.push_back(std::move(s));y.slices=std::move(slices);

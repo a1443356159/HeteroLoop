@@ -5,7 +5,7 @@
 #include <set>
 
 namespace heteroloop {
-struct GpuCompletion { StagedResult staged; CommitStatus commit=CommitStatus::Cancelled; bool preempted=false; };
+struct GpuCompletion { StagedResult staged; CommitStatus commit=CommitStatus::Cancelled; bool preempted=false,executed=false; };
 class AdrenoWorker {
 public:
     AdrenoWorker(std::unique_ptr<ExecutionBackend>,HtpOwner &,HiddenStatePool &,size_t capacity=8,PolicyConfig policy={});

@@ -5,6 +5,7 @@
 #include "platform/sm8850/device_factory.h"
 #include "platform/cuda/device_factory.h"
 #include "experiments/accuracy.h"
+#include "experiments/kv_invalidation.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -122,6 +123,7 @@ void run_runtime(const CliConfig & c,const Profile & profile,const std::vector<l
     observe();
     out.Emit("device_summary",MonotonicMs(),{{"mode",DeviceModeName(c.mode)},{"simulation",false},{"acceptance_signed",false},{"fixed_history",true},{"tokens",int(tokens.size())},{"tool_window_ms",window},{"strict_pass",barrier.action==BarrierAction::Pass},{"tool_return_to_read_ms",read_ms},{"tool_return_to_first_output_ms",first_output_ms<0?Json():Json(first_output_ms)},{"wall_ms",MonotonicMs()-start},{"reserved_bytes",double(memory->reserved())},{"ledger_peak_bytes",double(memory->peak())}});
     if(barrier.action!=BarrierAction::Pass)throw std::runtime_error("native Strict failed");
+    runtime.FinishMeasurements();
 }
 uint64_t hash_words(const std::vector<uint16_t> & words){uint64_t h=1469598103934665603ULL;for(auto w:words){h^=w;h*=1099511628211ULL;}return h;}
 struct BaselineTotals {
@@ -166,6 +168,7 @@ void run_baseline(const CliConfig & c,const Profile & profile,const std::vector<
                 if(step.status!=StepStatus::Produced)throw std::runtime_error("baseline runtime step failed");
                 record(pos,step.result,step.next_token,MonotonicMs()-started);
             }
+            runtime.FinishMeasurements();
         }
         auto sorted=totals.graphs;std::sort(sorted.begin(),sorted.end());
         const auto rate=[&](double ms){return ms>0?1000*c.measure_tokens/ms:0;};
@@ -227,6 +230,7 @@ void run_generation(const CliConfig & c,const Profile & profile,const std::vecto
         {"provided_tool_text",!tool.empty()},{"external_tool_executed",false},{"generated_tokens",int(result.tokens.size())},
         {"stop_reason",result.stop_reason},{"token_ids",std::move(token_ids)},{"text",Utf8Display(text)},
         {"output_bytes_hex",bytes_hex},{"wall_ms",MonotonicMs()-start},{"ledger_peak_bytes",double(memory->peak())}});
+    runtime.FinishMeasurements();
 }
 struct EquivalenceData {
     std::shared_ptr<void> host_charge; // destroyed after the returned CPU vectors
@@ -289,6 +293,21 @@ EquivalenceData equivalence_pass(const CliConfig & c,const std::vector<llama_tok
     return values;
 }
 void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter & out) {
+    if(c.accuracy_kind=="kv_invalidation"){
+        const auto policy=c.Effective(c.ablation);
+        const auto dataset=LoadAccuracyDataset(c.dataset_file,c.max_examples);
+        for(const auto & row:dataset){
+            const auto prompt=tokenize_text(c,row.prompt),completion=tokenize_text(c,row.completion,false);
+            if(prompt.size()<4)throw std::invalid_argument("invalidation requires at least four prompt tokens");
+            auto memory=ledger(policy);
+            auto pair=create_pair(c,policy,memory,&out);
+            auto result=MeasureKvInvalidation(std::move(pair.htp),memory,policy,c.capacity,4096,prompt,
+                completion.front(),unsigned((prompt.size()-2)/2)).object();
+            result["id"]=row.id;out.Emit("kv_invalidation",MonotonicMs(),std::move(result));
+        }
+        out.Emit("invalidation_summary",MonotonicMs(),{{"examples",int(dataset.size())},{"task_accuracy_claimed",false}});
+        return;
+    }
     const bool repaired=c.accuracy_kind=="repaired_prefix";
     const auto candidate=c.Effective(c.ablation);auto reference=candidate;
     reference.htp_full=true;reference.fixed_output_depth=4;reference.adaptive_depth=false;reference.hetero_repair=false;
@@ -371,6 +390,7 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
                 }
                 if(pos+1<scored)last=advance(completion[pos]);
             }
+            runtime.FinishMeasurements();
         };
         pass(reference,true);pass(candidate,false);
         auto summary=example.Summary().object();summary["id"]=row.id;summary["prompt_tokens"]=int(prompt.size());

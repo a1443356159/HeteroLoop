@@ -35,6 +35,17 @@ def verify_events(rows,mode):
     if mode=='e1_equiv':
         equivalent=[r for r in rows if r['event']=='e1_equivalence']
         if len(equivalent)!=3 or not all(r['fp16_bitwise_equal'] and r['probe_checked'] and r['fp32_logits_bitwise_equal'] for r in equivalent):raise RuntimeError('CUDA E1 KV/logits mismatch')
+    elif mode=='accuracy' and any(r['event']=='invalidation_summary' for r in rows):
+        studies=[r for r in rows if r['event']=='kv_invalidation']
+        if len(studies)!=6 or len({r['id'] for r in studies})!=6:raise RuntimeError('Missing fixed-history controls')
+        for study in studies:
+            if not study['rebuilt_bitwise_equal'] or not study['stale_strict_rejected'] or study['probe_committed']:
+                raise RuntimeError('Invalid stale probe or rebuilt prefix')
+            depth=study['source_depth']
+            if study['invalidated_computed']!=study['suffix_tokens']*(4-depth):
+                raise RuntimeError('Unexpected invalidation boundary')
+            if any(q['changed_words'] for q in study['suffix_by_round'] if q['round']<=depth):
+                raise RuntimeError('A later round changed an earlier round')
     elif mode=='accuracy':
         summaries=[r for r in rows if r['event']=='accuracy_summary']
         if len(summaries)!=1 or summaries[0]['scored_tokens']<=0:raise RuntimeError('No accuracy scores')
@@ -53,7 +64,7 @@ def main():
     global GPU
     import fcntl
     parser=argparse.ArgumentParser();parser.add_argument('--label',required=True);parser.add_argument('--build-label',required=True)
-    parser.add_argument('--suite',choices=['accuracy','system'],default='accuracy')
+    parser.add_argument('--suite',choices=['accuracy','system','kv'],default='accuracy')
     parser.add_argument('--gpu-uuid',default=GPU)
     args=parser.parse_args()
     if not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',args.gpu_uuid):raise ValueError('Explicit GPU UUID required')
@@ -93,6 +104,19 @@ def main():
             ('on-demand-wait','e52_toolwait',['--experiment','custom','--config','configs/cuda_accuracy_r2_async.json','--timing-policy','on_demand','--tool-window-ms','400']),
             ('e1-secondary-context-boundary','e1_equiv',['--prompt-file','prompts/agent_tool_32.txt','--ablation','B0','--config','configs/demo_b0.json','--e1-recovery-lane','secondary']),
             ('token-repaired-prefix','accuracy',['--experiment','custom','--config','configs/token_adaptive.json','--token-exit-config','experiments/token_exit/experimental_logits.json','--dataset-file','prompts/accuracy_smoke.jsonl','--max-examples','3','--accuracy-kind','repaired_prefix','--tool-window-ms','400'])]
+    if args.suite=='kv':
+        cases=[]
+        for repair in ('restart_full','continue_full','incremental'):
+            config='experimental_logits' if repair=='incremental' else repair
+            base=['--experiment','custom','--config','configs/token_adaptive.json','--token-exit-config',
+                  'experiments/token_exit/'+config+'.json','--timing-policy','on_demand']
+            cases.append(('kv-gen-'+repair,'generate',base+['--max-new-tokens','8']))
+            cases.append(('kv-fixed-'+repair,'accuracy',base+['--dataset-file','prompts/kv_invalidation.jsonl','--max-examples','6']))
+        for d in (1,2,3):
+            cases.append(('kv-stale-r'+str(d),'accuracy',['--experiment','custom','--fixed-output-depth',str(d),
+                '--adaptive-depth','false','--dataset-file','prompts/kv_invalidation.jsonl','--max-examples','6',
+                '--accuracy-kind','kv_invalidation']))
+        controls={}
     inputs=[Path(__file__),binary,model,*sorted((binary.parent/'bin').glob('lib*.so*')),*sorted((ROOT/'configs').glob('*.json')),*sorted((ROOT/'profiles').glob('*.json')),*sorted((ROOT/'prompts').glob('*')),*sorted((ROOT/'experiments/token_exit').glob('*.json'))]
     hashes={str(p.relative_to(ROOT)):digest(p) for p in inputs if p.is_file()}
     result={'source_commit':build_record['source_commit'],'driver_sha256':digest(Path(__file__)),'suite_kind':args.suite,'model_sha256':MODEL_SHA,'gpu_uuid':GPU,'status':'running','runs':[],'input_sha256':hashes,'acceptance_signed':False}
@@ -158,7 +182,24 @@ def main():
                 if name=='toolwait-secondary':
                     if not any(r['event']=='cuda_admission' and r['role']=='recovery' for r in rows):raise RuntimeError('No actual secondary repair')
                     record['secondary_commits']=sum(r['event']=='recovery_complete' and r.get('lane')=='secondary' for r in rows)
-                record['summaries']=[r for r in rows if r['event'] in ('e1_equivalence','accuracy_summary','accuracy_repair_kv','device_summary','baseline_summary','baseline_comparison','generation_summary','tool_wait')]
+                if name.startswith(('kv-gen-','kv-fixed-')):
+                    commits=[(r['session'],r['position'],r['depth'],r['next_token']) for r in rows if r['event']=='token_output_commit']
+                    if not commits or len({t[:2] for t in commits})!=len(commits):raise RuntimeError('Duplicate or absent decoded outputs')
+                    scores=[(r['id'],r['continuation_position'],r['candidate_nll'],r['kl_reference_to_candidate']) for r in rows if r['event']=='accuracy_token']
+                    if controls.setdefault(mode,(commits,scores))!=(commits,scores):raise RuntimeError('Repair strategy changed depth, sampled token or conditional scores')
+                    work=[r for r in rows if r['event']=='kv_work' and r['token_confidence']]
+                    if len(work)!=(1 if mode=='generate' else 6):raise RuntimeError('Missing KV accounting')
+                    if sum(r['committed_foreground_rounds'] for r in work)!=sum(t[2] for t in commits):raise RuntimeError('Incorrect number of published rounds')
+                    if not name.endswith('restart_full'):
+                        if not sum(r['history_resumes'] for r in work) or any(r['discarded_foreground_rounds'] or r['history_pauses']!=r['history_resumes'] for r in work):
+                            raise RuntimeError('Expected in-place demand continuation')
+                    elif not sum(r['discarded_foreground_rounds'] for r in work):raise RuntimeError('Restart control did not restart')
+                    for r in work:
+                        if r['total_rounds']!=sum(r[k] for k in ('foreground_rounds','catchup_rounds','background_primary_rounds','background_secondary_rounds')):
+                            raise RuntimeError('Inconsistent KV accounting')
+                if name.startswith('kv-stale-') and not any(r['event']=='kv_invalidation' for r in rows):
+                    raise RuntimeError('Missing stale-history diagnostic')
+                record['summaries']=[r for r in rows if r['event'] in ('e1_equivalence','accuracy_summary','accuracy_repair_kv','device_summary','baseline_summary','baseline_comparison','generation_summary','tool_wait','kv_work','invalidation_summary','kv_invalidation')]
                 result['runs'].append(record);(output/'suite.json').write_text(json.dumps(result,indent=2));print('CUDA_PASS',name,flush=True)
             if any(digest(ROOT/name)!=sha for name,sha in hashes.items()):raise RuntimeError('Experiment input changed during suite')
             result['status']='pass'
