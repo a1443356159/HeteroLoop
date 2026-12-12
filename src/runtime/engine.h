@@ -35,6 +35,7 @@ public:
     HeteroLoopRuntime(Profile,std::unique_ptr<ExecutionBackend> htp,std::unique_ptr<ExecutionBackend> gpu,RuntimeConfig={});
     ~HeteroLoopRuntime();
     EventDisposition SubmitAgentEvent(const AgentEvent &);
+    unsigned AlignPrompt(const std::string & session,const std::vector<int32_t> & prompt,bool reuse);
     StepOutput AdvanceStep(int32_t token,RouterInput input);
     // Diagnostic R4 read of the current canonical prefix. Runs the real owner
     // and admission path but cancels its ticket: no token/KV/Agent publication.

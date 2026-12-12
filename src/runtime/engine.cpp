@@ -98,6 +98,23 @@ std::optional<uint64_t> HeteroLoopRuntime::joint_tool_window_us() const {
     if(coordinator_.agent.stage()!=AgentStage::TOOL_CALL||!chunk_.forecast())return 0;
     return uint64_t(chunk_.forecast()->predicted_tool_window_ms*1000);
 }
+unsigned HeteroLoopRuntime::AlignPrompt(const std::string & session,const std::vector<int32_t> & prompt,bool reuse){
+    CheckCoordinator();
+    if(cancelled_||session.empty()||(!tokens_.empty()&&session_id_!=session)||
+       coordinator_.agent.stage()==AgentStage::TOOL_WAIT)throw std::logic_error("invalid prompt boundary");
+    if(prompt.empty()||prompt.size()>config_.capacity)throw std::invalid_argument("invalid prompt length");
+    if(gate_)gate_->revoked->store(true);
+    PollCompletion(true);
+    unsigned keep=0;
+    htp_->Control([&](KvManager & kv){keep=kv.RetainPrompt(prompt,reuse);}).get();
+    if(keep<tokens_.size())session_->DiscardOldReceipts();
+    tokens_.resize(keep);
+    // No provisional repair, confidence observation or prediction from the
+    // discarded suffix can cross into another turn. Device weights stay hot.
+    TrimCheckpoints(true);coordinator_.RestartPrompt();chunk_={};
+    latest_features_.reset();features_epoch_=0;queued_targets_.clear();waiting_read_.reset();future_deep_=false;
+    return keep;
+}
 EventDisposition HeteroLoopRuntime::SubmitAgentEvent(const AgentEvent & e) {
     CheckCoordinator();
     const auto old_stage=coordinator_.agent.stage();
@@ -206,7 +223,9 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
     const bool token_exit=config_.token_exit.enabled;
     const bool protected_stage=config_.policy.stage_prior_enabled&&(input.stage==AgentStage::PLANNING||input.stage==AgentStage::RESULT_REASONING);
     auto step_policy=config_.token_exit;
-    const bool guarded=token_exit&&step_policy.chunk_router;
+    // Explicit protocol fields do not train the calm/danger state of the
+    // next free-form chunk. Their mandatory depth is unrelated to confidence.
+    const bool guarded=token_exit&&step_policy.chunk_router&&!input.protect_output;
     auto proposal=chunk_;
     const bool force_full=protected_stage||input.protect_output;
     std::optional<ChunkEstimate> joint;
@@ -264,6 +283,7 @@ StepOutput HeteroLoopRuntime::AdvanceStep(int32_t token,RouterInput input) {
         token_exit?session_->AdvanceAdaptiveStep({session_id_,s.prefix_epoch,s.length},token,step_policy,!force_full,trace,admitted,restore):
         session_->AdvanceStep({session_id_,s.prefix_epoch,s.length},token,decision.target_out_depth,mode,low_risk);
     if(out.status!=StepStatus::Produced)return out;
+    if(input.protect_output)chunk_={};
     if(step_policy.joint_scheduling)
         future_deep_=input.future_demand_probability>=config_.policy.future_demand_threshold;
     if(!token_exit)(void)coordinator_.PlanStep(input);

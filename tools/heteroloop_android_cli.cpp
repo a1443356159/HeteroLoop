@@ -1,6 +1,7 @@
 #include "runtime/cli_config.h"
 #include "runtime/engine.h"
 #include "runtime/generation.h"
+#include "backends/llama_cpp/agent_codec.h"
 #include "platform/android/probes.h"
 #include "platform/sm8850/device_factory.h"
 #include "platform/cuda/device_factory.h"
@@ -461,6 +462,63 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
     out.Emit("accuracy_summary",MonotonicMs(),std::move(summary));
 }
 }
+static void run_agent(const CliConfig & c,const Profile & profile,const PolicyConfig & policy,TelemetryEmitter & out){
+    const auto request=Json::ReadFile(c.prompt_file);
+    const auto & turns=request.at("turns").array();
+    if(request.object().size()!=1||turns.empty()||turns.size()>32)throw std::invalid_argument("agent turns required");
+    std::vector<std::pair<std::string,AgentOptions>> tasks;
+    for(const auto & turn:turns){
+        AgentOptions options;options.reuse_prefix=c.reuse_prefix;options.max_action_tokens=c.max_new_tokens;
+        for(const auto & item:turn.object()){
+            if(item.first=="user")continue;
+            const double n=item.second.number();
+            if(n<0||n>32||std::floor(n)!=n)throw std::invalid_argument("invalid agent budget");
+            if(item.first=="min_calls")options.min_calls=unsigned(n);
+            else if(item.first=="max_calls")options.max_calls=unsigned(n);
+            else throw std::invalid_argument("unknown agent option");
+        }
+        if(options.min_calls>options.max_calls||turn.at("user").string().empty())throw std::invalid_argument("invalid agent turn");
+        tasks.emplace_back(turn.at("user").string(),options);
+    }
+    LlamaAgentCodec codec(c.model,c.capacity);
+    ToolRegistry tools;
+    for(const std::string name:{"add","mul"}){
+        tools.Add(name,{{{"a",ToolType::Integer},{"b",ToolType::Integer}},
+            [](const ToolCall & call,const std::atomic_bool &){
+                const int a=int(call.arguments.at("a").number()),b=int(call.arguments.at("b").number());
+                return Json(call.name=="add"?a+b:a*b);
+            }});
+    }
+    auto thermal=thermal_monitor(c);auto memory=ledger(policy);auto pair=create_pair(c,policy,memory,&out,thermal);
+    RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;
+    config.telemetry=&out;config.physical_memory=memory;config.capture_device_snapshots=true;
+    if(!c.token_exit_file.empty())config.token_exit=TokenExitPolicy::Load(c.token_exit_file);
+    HtpInflationTracker inflation(profile);ForegroundFrameProbe foreground(c.probe_timeout_ms);ProcMemReader proc;
+    bind_probes(c,config,inflation,foreground,out);
+    HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
+    AgentHooks h;h.now_ms=MonotonicMs;h.telemetry=&out;
+    h.observe=[&]{observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);};
+    h.begin_action=[&](const std::string & grammar){codec.Begin(grammar);};
+    h.select=[&](const std::vector<float> & logits){return codec.Select(logits);};
+    h.piece=[&](int32_t token){return codec.Piece(token);};
+    h.format_result=[&](const ToolCall & call,const Json & value){
+        out.Emit("agent_math",MonotonicMs(),{{"call_id",call.id},{"name",call.name},{"arguments",call.arguments},{"value",value}});
+        return codec.Result(value);
+    };
+    AgentLoop loop(runtime,"agent",std::move(tools),std::move(h));
+    const std::string instructions=R"(Use JSON actions. Available tools: add, mul. Arguments a and b are integers from -9999 to 9999. Example: {"tool":"add","args":{"a":2,"b":3}}. Use the Result to choose the next action. End with {"final":"5"}. Give only the answer in final.)";
+    AgentTokens history;unsigned total=0;
+    for(const auto & task:tasks){
+        out.Emit("agent_request",MonotonicMs(),{{"min_calls",int(task.second.min_calls)},{"max_calls",int(task.second.max_calls)},
+            {"chat_template",codec.fallback()?"chatml":"model"},{"prefix_reuse",c.reuse_prefix},{"sampling","llama_grammar_greedy"}});
+        auto result=loop.Run(codec.Prompt(history,task.first,instructions),task.second);
+        out.Emit("agent_answer",MonotonicMs(),{{"answer",result.answer},{"calls",int(result.calls)}});
+        total+=result.calls;history=std::move(result.transcript);
+    }
+    loop.Close();runtime.FinishMeasurements();
+    out.Emit("agent_summary",MonotonicMs(),{{"turns",int(tasks.size())},{"calls",int(total)},{"prefix_reuse",c.reuse_prefix},
+        {"tool_execution","local_math"},{"simulation",false},{"task_accuracy_claimed",false},{"acceptance_signed",false}});
+}
 int main(int argc,char ** argv) {
     try{
         #ifdef HETEROLOOP_CUDA_CLI
@@ -479,7 +537,7 @@ int main(int argc,char ** argv) {
 #endif
         const auto profile=Profile::Load(c.profile);const auto p=c.Effective(c.ablation);validate_platform(c,p);
         if(profile.layout().segmented())throw std::invalid_argument("this llama bridge only admits Ouro");
-        const auto tokens=(c.mode==DeviceMode::WeightAudit||c.mode==DeviceMode::Accuracy)?std::vector<llama_token>{}:tokenize(c,c.prompt_file);
+        const auto tokens=(c.mode==DeviceMode::WeightAudit||c.mode==DeviceMode::Accuracy||c.mode==DeviceMode::Agent)?std::vector<llama_token>{}:tokenize(c,c.prompt_file);
         std::ofstream file;if(!c.output.empty()){file.open(std::filesystem::u8path(c.output));if(!file)throw std::runtime_error("cannot open output");}
         TelemetryEmitter out(c.output.empty()?std::cout:file);
         out.Emit("device_run",MonotonicMs(),{{"mode",DeviceModeName(c.mode)},{"experiment",c.experiment},{"ablation",c.experiment=="ablation"?Json(int(c.ablation)):Json()},
@@ -487,6 +545,7 @@ int main(int argc,char ** argv) {
         if(c.mode==DeviceMode::WeightAudit){out.Emit("weight_audit",MonotonicMs(),Sm8850DeviceFactory::AuditWeights().ToJson().object());return 0;}
         if(p.profile_only){out.Emit("policy_config",MonotonicMs(),p.ToJson().object());return 0;}
         if(c.mode==DeviceMode::Accuracy){run_accuracy(c,profile,out);return 0;}
+        if(c.mode==DeviceMode::Agent){run_agent(c,profile,p,out);return 0;}
         if(c.mode==DeviceMode::Generate){run_generation(c,profile,tokens,out);return 0;}
         if(c.mode==DeviceMode::Baseline){run_baseline(c,profile,tokens,out);return 0;}
         if(c.mode==DeviceMode::Equivalence){const auto reference=equivalence_pass(c,tokens,0,out);bool equal=true;

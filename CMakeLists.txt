@@ -23,7 +23,7 @@ add_library(heteroloop STATIC
   src/backends/mock/mock_backend.cpp src/backends/llama_cpp/adapter.cpp
   src/scheduler/router.cpp src/scheduler/debt.cpp src/scheduler/barrier.cpp src/scheduler/kv_recovery_planner.cpp
   src/scheduler/qos.cpp src/scheduler/coordinator.cpp src/scheduler/chunk_cost.cpp
-  src/agent/adapter.cpp src/telemetry/json.cpp src/telemetry/emitter.cpp
+  src/agent/adapter.cpp src/agent/agent_loop.cpp src/telemetry/json.cpp src/telemetry/emitter.cpp
   src/runtime/profile.cpp src/runtime/policy.cpp src/runtime/session.cpp src/runtime/replay.cpp src/runtime/engine.cpp
   src/runtime/cli_config.cpp src/runtime/generation.cpp src/runtime/token_exit.cpp src/platform/android/probes.cpp
   src/platform/android/frame_publisher.cpp

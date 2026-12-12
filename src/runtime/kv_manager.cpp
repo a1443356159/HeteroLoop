@@ -23,7 +23,7 @@ bool SameStamps(const std::vector<ReadStamp> & a,const std::vector<ReadStamp> & 
     });
 }
 bool SameSnapshot(const Snapshot & a,const Snapshot & b) {
-    if(!(a.layout==b.layout)||a.modules.size()!=b.modules.size()||a.full_output_prefix!=b.full_output_prefix)return false;
+    if(a.owner!=b.owner||!(a.layout==b.layout)||a.modules.size()!=b.modules.size()||a.full_output_prefix!=b.full_output_prefix)return false;
     for(size_t i=0;i<a.modules.size();++i){
         const auto & x=a.modules[i];const auto & y=b.modules[i];
         if(std::tie(x.input,x.output,x.output_source,x.ready,x.output_depth)!=
@@ -58,6 +58,7 @@ KvManager::KvManager(unsigned c,unsigned w,std::shared_ptr<PhysicalMemoryLedger>
     :layout_(layout),planes_(c,w,layout),capture_ledger_(std::move(ledger)),max_pending_(max_pending),reference_domain_(domain) {
     if(!max_pending_)throw std::invalid_argument("KV pending capacity");
     state_.slots.resize(c);
+    state_.owner=identity_;
     state_.layout=layout;
     if(layout.segmented())state_.modules.resize(c);
     committed_inputs_.resize(c);
@@ -408,6 +409,29 @@ bool KvManager::Materialize(unsigned b, unsigned e, unsigned target) {
         dst.max_round_gap = std::max(dst.max_round_gap,target-source);
     }
     RecomputeFrontiers(); published_.store(seq,std::memory_order_release); return true;
+}
+unsigned KvManager::RetainPrompt(const std::vector<int32_t> & prompt,bool reuse) {
+    std::lock_guard<std::mutex> lock(mutex_);CheckWriter();PruneTransactions();
+    if(stats_.closed||!transactions_.empty())throw std::logic_error("prompt alignment needs a drained KV manager");
+    if(prompt.empty()||prompt.size()>state_.slots.size())throw std::invalid_argument("invalid prompt length");
+    unsigned ready=state_.length;
+    if(layout_.segmented())ready=state_.full_output_prefix;
+    else for(auto n:state_.exact_prefix)ready=std::min(ready,n);
+    unsigned keep=0;
+    while(reuse&&keep<ready&&keep+1<prompt.size()&&committed_inputs_[keep]==prompt[keep])++keep;
+    if(keep==state_.length)return keep;
+    ++state_.prefix_epoch;++state_.commit_seq;
+    for(unsigned p=0;p<state_.length;++p){
+        if(p>=keep){
+            committed_inputs_[p].reset();
+            if(layout_.segmented())state_.modules[p]={};
+            state_.slots[p]={};
+        }
+        for(auto & slot:state_.slots[p])slot.epoch=state_.prefix_epoch;
+    }
+    state_.length=keep;RecomputeFrontiers();
+    published_.store(state_.commit_seq,std::memory_order_release);
+    return keep;
 }
 void KvManager::InvalidatePrefix(unsigned from) {
     std::lock_guard<std::mutex> lock(mutex_); CheckWriter();

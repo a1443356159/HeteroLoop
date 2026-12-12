@@ -69,6 +69,9 @@ public:
     KvManagerStats Stats() const;
     bool Materialize(unsigned begin,unsigned end,unsigned target);
     void InvalidatePrefix(unsigned from);
+    // Owner only. Keep an identical, native prefix. Reserve one input for
+    // recomputing the next logits when the requested prompt matches in full.
+    unsigned RetainPrompt(const std::vector<int32_t> & prompt,bool reuse);
     uint64_t published_seq() const { return published_.load(std::memory_order_acquire); }
     std::vector<uint16_t> ReadSlice(unsigned pos,unsigned round) const;
     uint64_t payload_bytes() const { return planes_.bytes(); }

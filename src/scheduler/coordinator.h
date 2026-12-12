@@ -44,6 +44,7 @@ public:
     explicit Coordinator(Profile p,FeatureFlags f={}):Coordinator(std::move(p),FromFlags(f)){legacy_batch_override_=true;}
     Coordinator(Profile p,PolicyConfig c,bool secondary_reference=false):debt(c),barrier(c),qos(c),profile_(std::move(p)),flags_(c.Flags()),policy_(c),router_(c),last_epoch_(-c.epoch_ms),secondary_reference_(secondary_reference){c.Validate();}
     ExitDecision PlanStep(const RouterInput &,bool commit=true);
+    void RestartPrompt(){router_=DebtAwareChunkRouter(policy_);debt=SpanDebtQueue(policy_);}
     Admission PlanRecovery(const RecoveryJob &,const AdmissionContext &) const;
     ChunkEstimate EstimateChunk(const Snapshot &,const ChunkContext &) const;
     bool EpochDue(double now_ms,bool event);

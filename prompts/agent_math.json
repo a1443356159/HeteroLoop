@@ -1,0 +1,6 @@
+{
+  "turns": [
+    {"user": "Compute (7 + 5) times 3. Use add first, then mul. Return the number.", "min_calls": 2, "max_calls": 2},
+    {"user": "Add 4 to the previous answer. Use add once. Return the number.", "min_calls": 1, "max_calls": 1}
+  ]
+}

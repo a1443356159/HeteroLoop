@@ -51,7 +51,7 @@ LlamaDeviceBindings binding(const CudaOptions & o,const std::shared_ptr<CudaResi
         {"vram_reserved_bytes",double(memory->ledger->reserved())},{"vram_peak_bytes",double(memory->ledger->peak())}});
     LlamaDeviceBindings b;b.model=s->model;b.backend=s->backend;b.planes=s->planes;
     b.gpu_worker=secondary;b.graph_cache_enabled=o.policy.graph_cache_enabled;b.workspace_limit_bytes=o.workspace_bytes;
-    b.import_snapshot=[s](const GraphRequest & r){return s->import(r);};
+    b.import_snapshot=[s](const GraphRequest & r){return s->import(r,true);};
     b.transfer=[](TransferDirection,TransportMode mode,const GraphRequest &){return mode==TransportMode::STAGING_COPY;};
     b.producer_fence=[s]{return s->fence();};
     b.prepare_workspace=[s,memory,sink=o.telemetry,secondary,floor=uint64_t(o.policy.mem_floor_mib)*MiB]{

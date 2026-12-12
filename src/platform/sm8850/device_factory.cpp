@@ -120,7 +120,7 @@ LlamaDeviceBindings make_binding(const Sm8850Options & o,std::shared_ptr<Physica
     LlamaDeviceBindings b;b.model=s->model;b.backend=s->backend;b.planes=s->planes;
     b.gpu_worker=gpu;b.workspace_limit_bytes=o.workspace_bytes;b.graph_cache_enabled=o.policy.graph_cache_enabled;
     b.verified_dmabuf=transfer->verified();
-    b.import_snapshot=[s,gpu](const GraphRequest & r){return gpu||s->import(r);}; // GPU transfer already imported the immutable snapshot
+    b.import_snapshot=[s,gpu](const GraphRequest & r){return gpu||s->import(r,true);}; // OpenCL has a separate DMA-BUF import path
     b.transfer=[s,gpu,transfer](TransferDirection d,TransportMode m,const GraphRequest & r){return transfer->Transfer(d,gpu?m:TransportMode::STAGING_COPY,r);};
     b.producer_fence=[s]{return s->fence();};
     b.prepare_workspace=[s]{return s->prepare_workspace();};b.reconcile_workspace=[s]{return s->reconcile_workspace();};

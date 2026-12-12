@@ -23,6 +23,7 @@ public:
         const std::function<bool()> & admitted={},
         const std::function<bool(const ReadContract &)> & repair_history={});
     void Cancel(){cancelled_=true;}
+    void DiscardOldReceipts(){committed_.clear();}
     size_t committed_steps() const {return committed_.size();}
 private:
     StepOutput Finish(const StepKey &,int32_t,StagedResult,bool retry_conflict=false);

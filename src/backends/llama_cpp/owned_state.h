@@ -2,6 +2,7 @@
 // Shared by Android and CUDA: identical model placement, FP16 planes, frozen
 // snapshot import, workspace reconciliation, fencing and teardown.
 #include "backends/llama_cpp/device_backend.h"
+#include "backends/llama_cpp/plane_residency.h"
 #include "runtime/memory_ledger.h"
 #include "ggml-alloc.h"
 #include <filesystem>
@@ -23,20 +24,32 @@ struct OwnedLlamaState {
     std::string workspace_id;
     void reserve(const std::string & id,uint64_t bytes){auto l=ledger->Reserve(id,bytes);if(!l)throw std::runtime_error("RESOURCE_EXHAUSTED: "+id);leases.push_back(*l);}
     bool fence(){if(!backend)return false;ggml_backend_synchronize(backend);return true;}
-    bool import(const GraphRequest & r) {
+    PlaneResidency residency;
+    bool import(const GraphRequest & r,bool incremental=false) {
+        if(incremental)residency.Begin(r);
         if(r.read_set.empty())return true;
         if(!r.snapshot_slices||r.snapshot_slices->size()!=r.read_set.size())return false;
         // Validate the complete transaction before touching private backend planes.
-        std::set<std::pair<unsigned,unsigned>> seen;
-        for(const auto & s:*r.snapshot_slices){
-            if(s.position>=options.capacity||s.round<1||s.round>4||s.data.size()!=24*4096||!seen.emplace(s.position,s.round).second)return false;
+        for(size_t i=0;i<r.read_set.size();++i){
+            const auto & s=r.snapshot_slices->at(i);
+            const auto & stamp=r.read_set[i];
+            if(s.position>=options.capacity||s.position>=r.snapshot.slots.size()||s.round<1||s.round>4||
+               s.data.size()!=24*4096||s.position!=stamp.position||s.round!=stamp.round||
+               r.snapshot.slots[s.position][s.round-1].version!=stamp.version)return false;
         }
-        for(const auto & stamp:r.read_set)if(!seen.count({stamp.position,stamp.round}))return false;
-        for(const auto & s:*r.snapshot_slices)for(unsigned layer=0;layer<24;++layer){
-            auto * p=const_cast<uint16_t *>(s.data.data()+layer*4096);
-            if(!llama_hl_slice_io(planes[(s.round-1)*24+layer],s.position,true,p,p+2048))return false;
+        for(size_t i=0;i<r.read_set.size();++i){
+            const auto & stamp=r.read_set[i];
+            if(incremental&&residency.Hit(stamp))continue;
+            if(incremental)residency.Forget(stamp);
+            const auto & s=r.snapshot_slices->at(i);
+            for(unsigned layer=0;layer<24;++layer){
+                auto * p=const_cast<uint16_t *>(s.data.data()+layer*4096);
+                if(!llama_hl_slice_io(planes[(s.round-1)*24+layer],s.position,true,p,p+2048))return false;
+            }
         }
-        return fence();
+        if(!fence())return false;
+        if(incremental)residency.Fenced(r);
+        return true;
     }
     bool prepare_workspace(){
         if(!workspace_leases.empty())return true;
