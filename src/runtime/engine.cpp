@@ -578,37 +578,43 @@ StagedResult HeteroLoopRuntime::LaunchLookahead(const GraphRequest & current,uns
     const auto resource_cap=ctx.qos==QoS::YELLOW?(ctx.probe_known?2u:1u):kMaxJointRepairs;
     const auto limit=std::min({resource_cap,config_.consumer->lookahead->max_paired_rows,config_.policy.max_gpu_batch,
         config_.policy.span_coalescing?config_.policy.max_span_len:1u,remaining_.rounds/2});
-    const auto span=R2ReadySpan::Inspect(s,hit->position+1,limit,[&](unsigned pos)->std::optional<KvResumeBoundary>{
+    const auto lookup=[&](unsigned pos)->std::optional<KvResumeBoundary>{
         const auto i=checkpoints_.find(pos);
         if(i==checkpoints_.end())return {};
         const auto & c=i->second;
         return KvResumeBoundary{pos,c.depth,c.version,c.epoch};
-    });
+    };
+    const auto gap=R2ReadySpan::LeadingR3(s,hit->position+1,remaining_.rounds,lookup);
+    const auto span=R2ReadySpan::Inspect(s,hit->position+1,limit,lookup);
     const unsigned p=span.begin;
-    if(!span.ready||!config_.policy.TimingReady(p,s.length,false,false,true))return solo();
+    if((!span.ready&&!gap)||!config_.policy.TimingReady(p,s.length,false,false,true))return solo();
     // Consuming every new H2 immediately starves wider batches. Bound
     // intentional deferral by head age, never by a future token's contents.
     const bool collect=config_.policy.timing_policy!="immediate"&&s.length-p<limit;
-    const unsigned width=span.Width(limit,steps_to_strict,collect);
+    const unsigned width=gap?std::min(gap,limit):span.Width(limit,steps_to_strict,collect);
     if(!width){
         if(config_.telemetry)config_.telemetry->Emit("lookahead_collect",now_,{
             {"current",int(s.length)},{"frontier",int(p)},{"ready",int(span.ready)},
             {"limit",int(limit)},{"steps_to_strict",int(steps_to_strict)}});
         return solo();
     }
-    ctx.strict=true;ctx.secondary_available=false;ctx.resumable_tokens=width;ctx.deep_demand=true;ctx.joint_cuda=true;
-    RecoveryJob job;job.begin=p;job.end=p+width;job.prefix_epoch=s.prefix_epoch;job.current_depth=2;job.target_depth=4;
+    // An R3 exit leaves a different frontier for R4. Spend at most one
+    // additional standalone launch this step to unblock future joint graphs.
+    // The pending foreground ticket reads only R1/R2 and stays valid.
+    ctx.strict=true;ctx.secondary_available=false;ctx.resumable_tokens=width;ctx.deep_demand=true;ctx.joint_cuda=!gap;
+    RecoveryJob job;job.begin=p;job.end=p+width;job.prefix_epoch=s.prefix_epoch;job.current_depth=gap?3:2;job.target_depth=4;
     const auto plan=coordinator_.PlanRecovery(job,ctx);
     if(config_.telemetry)config_.telemetry->Emit("lookahead_plan",now_,{
         {"current",int(s.length)},{"target",int(hit->position)},{"score",hit->score},{"observations",int(hit->observations)},
-        {"frontier",int(p)},{"ready",int(width)},{"queued",int(s.length-p)},{"admitted",plan.action==Affinity::HTP_REPAIR?int(plan.batch):0},
+        {"frontier",int(p)},{"ready",int(width)},{"leading_r3",int(gap)},{"queued",int(s.length-p)},{"admitted",plan.action==Affinity::HTP_REPAIR?int(plan.batch):0},
         {"reason",plan.reason},{"predicted_ms",plan.predicted_ms},{"resource_qos",int(ctx.qos)}});
-    if(plan.action!=Affinity::HTP_REPAIR||!plan.batch||plan.batch>width||!remaining_.Fits(2*plan.batch,plan.predicted_ms)){
+    const auto cost=plan.batch*(4-job.current_depth);
+    if(plan.action!=Affinity::HTP_REPAIR||!plan.batch||plan.batch>width||!remaining_.Fits(cost,plan.predicted_ms)){
         if(plan.budget_rejections)++work_.budget_holds;
         return solo();
     }
     auto r=RepairRequest(p,p+plan.batch,4);
-    if(!r.recovery||r.r_begin!=2)return solo();
+    if(!r.recovery||r.r_begin!=job.current_depth)return solo();
     r.export_hidden=false;r.id|=uint64_t{1}<<62;
     const auto lease=memory_->Reserve("repair.paired",plan.staging_bytes);
     if(!lease)return solo();
@@ -616,19 +622,22 @@ StagedResult HeteroLoopRuntime::LaunchLookahead(const GraphRequest & current,uns
     const auto old=PrepareRequest(std::move(r),true);
     struct Ticket {KvManager & kv;const GraphRequest & request;~Ticket(){kv.Cancel(request);}} ticket{*kv_,old};
     memory_->Fence(*lease);
-    ReserveOptional(2*plan.batch,plan.predicted_ms,"paired");
-    auto pair=htp_->RunPairedR2(current,old);
+    ReserveOptional(cost,plan.predicted_ms,gap?"align_r4":"paired");
+    std::pair<StagedResult,StagedResult> pair;
+    if(gap)pair.second=htp_->Submit(old).get();
+    else pair=htp_->RunPairedR2(current,old);
     auto & x=pair.first;auto & y=pair.second;
     // Charge the entire shared graph conservatively, never a guessed marginal cost.
-    SettleOptional(plan.predicted_ms,x);
+    SettleOptional(plan.predicted_ms,gap?y:x);
     if(!ctx.probe_known&&ctx.qos==QoS::YELLOW)next_optional_ms_=now_+config_.policy.yellow_batch_gap_ms;
     bool exact=false;
-    const bool ok=x.status==BackendStatus::OK&&y.status==BackendStatus::OK&&y.staging_visible&&
+    const bool ok=(gap||x.status==BackendStatus::OK)&&y.status==BackendStatus::OK&&y.staging_visible&&
         htp_->Commit(y).get()==CommitStatus::Committed&&AcceptRepair(y.request,y.hidden,{},exact)&&exact;
     RecordRepair(old,false,false,ok);
-    if(config_.telemetry)config_.telemetry->Emit("lookahead_pair",now_,{{"current",int(s.length)},
-        {"target",int(hit->position)},{"recovered",int(p)},{"rows",int(plan.batch)},{"exact",ok},{"graph_ms",x.graph_compute_ms}});
+    if(config_.telemetry)config_.telemetry->Emit(gap?"lookahead_align":"lookahead_pair",now_,{{"current",int(s.length)},
+        {"target",int(hit->position)},{"recovered",int(p)},{"rows",int(plan.batch)},{"exact",ok},{"graph_ms",(gap?y:x).graph_compute_ms}});
     if(ok)ReconcileDebt();
+    if(gap)return solo();
     return std::move(pair.first);
 }
 GraphRequest HeteroLoopRuntime::RecoveryRequest(unsigned begin,unsigned end) {

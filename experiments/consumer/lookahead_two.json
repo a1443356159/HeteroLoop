@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "dependency": "full",
+  "lookback": [0, 0, 0, 0],
+  "recent": 1,
+  "max_target_depth": 4,
+  "tool_wait_only": false,
+  "max_optional_rounds": 64,
+  "max_optional_ms": 2000,
+  "max_wait_ms": 20,
+  "lookahead": { "window": 8, "min_observations": 3, "min_score": 0.05, "max_paired_rows": 2 }
+}

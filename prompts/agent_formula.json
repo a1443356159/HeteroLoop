@@ -1,0 +1,7 @@
+{
+  "answer_style": "free",
+  "turns": [
+    {"user": "Use add to compute 7 + 5. Use mul to multiply the sum by 3. Your final answer must be a complete sentence of the form: The sum of 7 and 5 is X and the product of X and 3 is Y.", "min_calls": 2, "max_calls": 2},
+    {"user": "Add 4 to the previous answer. Use add once. Return the number.", "min_calls": 1, "max_calls": 1}
+  ]
+}

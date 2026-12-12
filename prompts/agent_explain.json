@@ -1,0 +1,7 @@
+{
+  "answer_style": "free",
+  "turns": [
+    {"user": "Compute (7 + 5) times 3. Use add first, then mul. Write out your final answer exactly in this format, filling in both blanks: First, I added 7 and 5 to get __. Then, I multiplied that result by 3 to get __.", "min_calls": 2, "max_calls": 2},
+    {"user": "Add 4 to the previous answer. Use add once. Return the number.", "min_calls": 1, "max_calls": 1}
+  ]
+}

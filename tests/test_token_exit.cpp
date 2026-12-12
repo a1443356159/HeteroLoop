@@ -598,6 +598,13 @@ void lookahead(){
     CHECK(R2ReadySpan::Inspect(s,2,3,stamp).ready==1);
     s.exact_prefix[2]=1;
     CHECK(!R2ReadySpan::Inspect(s,2,3,stamp).ready);
+    s.slots[0][2]=s.slots[0][1];s.slots[1][1].version=2;
+    const auto mixed=[](unsigned p){return KvResumeBoundary{p,p?2u:3u,p+1,1};};
+    CHECK(R2ReadySpan::LeadingR3(s,2,3,mixed)==1);
+    CHECK(!R2ReadySpan::LeadingR3(s,2,2,mixed)&&!R2ReadySpan::LeadingR3(s,1,3,mixed));
+    CHECK(!R2ReadySpan::LeadingR3(s,2,3,stamp));
+    ++s.slots[0][2].version;CHECK(!R2ReadySpan::LeadingR3(s,2,3,mixed));
+    --s.slots[0][2].version;++s.slots[1][1].version;CHECK(!R2ReadySpan::LeadingR3(s,2,3,mixed));
     PolicyConfig policy;
     Coordinator planner(profile(),policy,true);
     AdmissionContext ctx;ctx.strict=ctx.joint_cuda=true;ctx.secondary_available=false;ctx.resumable_tokens=3;

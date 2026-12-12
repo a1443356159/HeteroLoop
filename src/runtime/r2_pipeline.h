@@ -13,6 +13,9 @@ struct R2ReadySpan {
     unsigned begin=0,ready=0;
     using Lookup=std::function<std::optional<KvResumeBoundary>(unsigned)>;
     static R2ReadySpan Inspect(const Snapshot &,unsigned target_end,unsigned cap,const Lookup &);
+    // Number of leading H3 checkpoints that prevent a subsequent H2 span
+    // from joining AR. Only unblock when the whole gap and a real H2 row fit.
+    static unsigned LeadingR3(const Snapshot &,unsigned target_end,unsigned rounds,const Lookup &);
     unsigned Width(unsigned limit,unsigned steps_left=0,bool coalesce=false) const;
 };
 struct LoopTiming {

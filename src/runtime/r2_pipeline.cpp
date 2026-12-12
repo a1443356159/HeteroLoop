@@ -17,6 +17,20 @@ void check(const StagedResult & x,bool output){
 }
 }
 
+unsigned R2ReadySpan::LeadingR3(const Snapshot & s,unsigned target_end,unsigned rounds,const Lookup & lookup){
+    const unsigned first=s.exact_prefix[3],next=s.exact_prefix[2];
+    if(s.layout.segmented()||s.reference_domain!=ReferenceDomain::CUDA||s.length>s.slots.size()||
+       s.exact_prefix[1]!=s.length||first>=next||next>=target_end||target_end>s.length||
+       rounds<next-first+2)return 0;
+    for(unsigned p=first;p<=next;++p){
+        const unsigned depth=p==next?2:3;
+        const auto stamp=lookup(p);
+        const auto & cell=s.slots[p][depth-1];
+        if(!stamp||stamp->position!=p||stamp->round!=depth||stamp->prefix_epoch!=s.prefix_epoch||
+           !strict_slot(cell)||cell.epoch!=s.prefix_epoch||!cell.version||cell.version!=stamp->version)return 0;
+    }
+    return next-first;
+}
 R2ReadySpan R2ReadySpan::Inspect(const Snapshot & s,unsigned target_end,unsigned cap,const Lookup & lookup){
     R2ReadySpan span{s.exact_prefix[3],0};
     if(s.layout.segmented()||s.reference_domain!=ReferenceDomain::CUDA||s.length>s.slots.size()||

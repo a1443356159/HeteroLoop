@@ -203,6 +203,83 @@ def consumer_summary(rows,mode,name):
     return info
 
 
+def agent_pack_summary(rows,name,controls,repeats):
+    prompt,arm=name.split('-',1)
+    events=lambda key:[r for r in rows if r['event']==key]
+    starts=events('agent_trial')
+    ends=events('agent_trial_end')
+    work,=events('kv_work')
+    if (len(starts)!=repeats+1 or len(ends)!=len(starts) or
+            any(not e['native_append'] for e in events('prefill_batch')) or
+            work['discarded_foreground_rounds'] or work['discarded_repair_rounds'] or
+            work['history_pauses']!=work['history_resumes']):
+        raise RuntimeError('Invalid Agent repeats, native prefill or recovery accounting')
+    metrics=[]
+    for i,(start,end) in enumerate(zip(starts,ends)):
+        if (start['trial']!=i or end['trial']!=i or start['warmup']!=(i==0) or
+                not start['dedicated_cuda'] or end['wall_ms']<=0):
+            raise RuntimeError('Invalid Agent trial boundary')
+        group=[r for r in rows if start['event_seq']<r['event_seq']<end['event_seq']]
+        get=lambda key:[r for r in group if r['event']==key]
+        first,last=get('agent_turn')
+        samples=get('agent_sample')
+        tools=[(r['name'],r['arguments'],r['value']) for r in get('agent_math')]
+        answers=[r['answer'] for r in get('agent_answer')]
+        calls=[r['selected_id'] for r in samples]
+        depths=[r['depth'] for r in samples]
+        decisions=get('token_exit_decision')
+        exits=[(r['position'],r['round_begin'],r['depth'],r['exit'],r['reason']) for r in decisions]
+        commits=get('token_output_commit')
+        if (len(tools)!=3 or len(answers)!=2 or first['calls']!=2 or last['calls']!=1 or
+                len(samples)!=first['generated']+last['generated'] or
+                len(get('agent_prefill'))!=5 or get('agent_prefill')[0]['reused'] or
+                any(r['output_committed'] or r['reason']=='history_not_ready_or_changed' for r in decisions) or
+                len(set(r['position'] for r in commits))!=len(commits) or
+                len(commits)!=sum(r['exit'] for r in decisions) or
+                (arm!='r4' and not decisions)):
+            raise RuntimeError('Invalid Agent trajectory or duplicated foreground token')
+        series=(tools,answers,calls,depths,exits)
+        if controls.setdefault(name,series)!=series:raise RuntimeError('Non-repeatable Agent trajectory')
+        pairs=get('lookahead_pair')
+        align=get('lookahead_align')
+        widths=[sum(r['rows']==w for r in pairs) for w in (1,2,3)]
+        cap={'one':1,'two':2,'three':3,'joint':2}.get(arm,0)
+        if (any(not r['exact'] or not 1<=r['rows']<=cap or
+                r['recovered']+r['rows']-1>r['target'] or r['target']>=r['current'] for r in pairs+align) or
+                sum(widths)!=len(pairs) or sum(r['rows']*2 for r in pairs)+sum(r['rows'] for r in align)>64):
+            raise RuntimeError('Invalid joint repair or optional budget')
+        if prompt in ('explain','formula') and arm in ('one','two','three'):
+            if not widths[cap-1] or not any(r['round_begin'] for r in decisions):
+                raise RuntimeError('Missing dynamic continuation or requested packing width')
+            if prompt=='explain' and not align:raise RuntimeError('R3 frontier not advanced')
+        if arm.startswith('joint') and not get('chunk_plan'):raise RuntimeError('Joint router not exercised')
+        handoff=get('agent_handoff')
+        if arm!='replay':
+            h,=handoff
+            if h['length']!=h['exact_prefix'] or get('agent_prefill')[3]['reused']!=h['length']:
+                raise RuntimeError('Next turn did not consume the exact prefix')
+        elif handoff:raise RuntimeError('Replay control performed handoff')
+        metrics.append(dict(wall_ms=end['wall_ms'],generated=len(samples),free_tokens=first['free_tokens'],
+            free_ms=first['free_ms'],handoff_ms=handoff[0]['elapsed_ms'] if handoff else 0,
+            pending=handoff[0]['pending'] if handoff else None,protected=sum(r['protected'] for r in samples),
+            prefilled=first['prefilled']+last['prefilled'],pair_widths=widths,aligned=sum(r['rows'] for r in align),
+            continued=sum(r['round_begin']==2 for r in decisions),depths=[depths.count(d) for d in (2,3,4)],
+            result_prefill_ms=sum(r['elapsed_ms'] for r in get('agent_prefill') if r['result']),
+            wait_ms=sum(r['wait_ms'] for r in get('agent_tool')),tool_strict_ms=sum(r['strict_ms'] for r in get('agent_tool'))))
+    if arm=='replay':return dict(measured=metrics[1:],answers=answers,tools=tools)
+    probe,=events('agent_probe')
+    logits=events('agent_logits')
+    if (len(probe['kv_hashes'])!=probe['length']*4 or probe['logits']!=49152 or
+            len(logits)!=len(samples) or any(r['values']!=49152 for r in logits)):
+        raise RuntimeError('Incomplete Agent warmup fingerprints')
+    identity=(series,[r['hash'] for r in logits],probe['kv_hashes'],probe['probe_hash'],probe['probe_token'])
+    family='r4' if arm=='r4' else 'chunk' if arm.startswith('joint') else 'adaptive'
+    if controls.setdefault((prompt,family),identity)!=identity:
+        raise RuntimeError('Packing changed decisions, sampled logits, tools, KV or probe')
+    return dict(measured=metrics[1:],answers=answers,tools=tools,kv_rows=len(probe['kv_hashes']),
+                output_logit_vectors=len(logits),probe_logits=probe['logits'],family=family)
+
+
 def live_summary(rows):
     meta,=[r for r in rows if r['event']=='throughput_inputs']
     repeats=meta['measured_passes']
@@ -433,16 +510,25 @@ def main():
                       ('e1-primary','e1_equiv',full+['--e1-recovery-lane','primary'])])
     if args.suite=='agent-pack':
         controls={}
-        common_agent=['--max-new-tokens','128','--prefill-batch','128','--agent-trials','5']
-        adaptive=['--experiment','custom','--config','configs/token_adaptive.json',
-            '--token-exit-config','experiments/token_exit/experimental_logits.json','--consumer-config','experiments/consumer/lookahead_multi.json']
+        repeats=5
+        common_agent=['--max-new-tokens','128','--prefill-batch','128','--agent-trials',str(repeats)]
+        def adaptive_agent(consumer,guard='experimental_logits'):
+            return ['--experiment','custom','--config','configs/token_adaptive.json',
+                    '--token-exit-config',f'experiments/token_exit/{guard}.json',
+                    '--consumer-config',f'experiments/consumer/{consumer}.json']
+        adaptive=adaptive_agent('lookahead_multi')
         full=['--ablation','B0','--config','configs/demo_b0.json']
         cases=[]
-        for prompt in ['receipt','math']:
-            for arm,options in [('r4',full),('demand',adaptive+['--timing-policy','on_demand']),
-                                ('one',adaptive+['--max-gpu-batch','1']),('two',adaptive+['--max-gpu-batch','2']),
-                                ('three',adaptive),('replay',adaptive+['--timing-policy','on_demand'])]:
-                if prompt=='math' and arm not in ('r4','two','demand'):continue
+        two=adaptive_agent('lookahead_two')
+        joint=adaptive_agent('lookahead_two','agent_joint')
+        demand=['--timing-policy','on_demand']
+        for prompt in ['explain','formula','math','receipt']:
+            for arm,options in [('demand',adaptive+demand),('two',two),('one',adaptive+['--max-gpu-batch','1']),
+                                ('three',adaptive),('r4',full),('replay',adaptive+demand),
+                                ('joint-demand',joint+demand),('joint',joint)]:
+                if prompt in ('math','receipt') and arm not in ('r4','two','demand'):continue
+                if prompt=='formula' and arm in ('one','three','replay'):continue
+                if prompt=='explain' and arm.startswith('joint'):continue
                 cases.append((prompt+'-'+arm,'agent',common_agent+['--prompt-file','prompts/agent_'+prompt+'.json',
                     '--agent-handoff','0' if arm=='replay' else '1']+options))
     if args.suite=='agent':
@@ -616,7 +702,13 @@ def main():
                     record['tool_results']=[(r['name'],r['arguments'],r['value']) for r in rows if r['event']=='agent_math']
                     record['answers']=[r['answer'] for r in rows if r['event']=='agent_answer']
                     record['sample_depths']={str(d):sum(r['event']=='agent_sample' and r['depth']==d for r in rows) for d in range(1,5)}
-                    record['answers_exact']=record['answers']==['36','40']
+                    if args.suite=='agent-pack':
+                        info=agent_pack_summary(rows,name,controls,repeats)
+                        record['agent_packing']=info
+                        record['events_sha256']=digest(run/'events.jsonl')
+                        print(name,round(statistics.median(t['wall_ms'] for t in info['measured']),2),
+                              'ms',info['measured'][0]['pair_widths'],flush=True)
+                    else:record['answers_exact']=record['answers']==['36','40']
                     if name in ('agent-full','agent-cold'):
                         identity=record['tool_results'],record['answers'],[r['selected_id'] for r in rows if r['event']=='agent_sample']
                         if controls.setdefault('reference',identity)!=identity:raise RuntimeError('Prefix reuse changed the Full R4 transcript')
