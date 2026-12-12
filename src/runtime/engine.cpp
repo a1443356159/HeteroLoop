@@ -39,6 +39,12 @@ HeteroLoopRuntime::HeteroLoopRuntime(Profile p,std::unique_ptr<ExecutionBackend>
             if(layout.segmented())throw std::invalid_argument("KV consumers require per-loop Ouro");
             remaining_=config_.consumer->budget;
             if(config_.consumer->lookahead){
+                // CUDA pairing imports two independently stamped read sets.
+                // Enable the manager's resident-row path for every live entry point.
+                if(htp->reference_domain()==ReferenceDomain::CUDA){
+                    config_.reuse_snapshot_rows=true;
+                    config_.capture_device_snapshots=true;
+                }
                 auto lease=memory_->Reserve("lookahead.sketch",64*1024);
                 if(!lease)throw std::runtime_error("RESOURCE_EXHAUSTED");
                 resident_.push_back(*lease);
@@ -66,7 +72,7 @@ HeteroLoopRuntime::HeteroLoopRuntime(Profile p,std::unique_ptr<ExecutionBackend>
             auto lease=memory_->Reserve(entry.first,entry.second);if(!lease)throw std::runtime_error("RESOURCE_EXHAUSTED");resident_.push_back(*lease);
         }
         kv_=std::make_unique<KvManager>(config.capacity,config.words_per_layer,
-            config.capture_device_snapshots||layout.segmented()?memory_:nullptr,64,htp->reference_domain(),layout,config.reuse_snapshot_rows);
+            config_.capture_device_snapshots||layout.segmented()?memory_:nullptr,64,htp->reference_domain(),layout,config_.reuse_snapshot_rows);
         pool_=std::make_unique<HiddenStatePool>(config.hidden_pool_bytes,layout.checkpoint_words()*sizeof(float));
         htp_=std::make_unique<HtpOwner>(std::move(htp),*kv_);
         gpu_=std::make_unique<AdrenoWorker>(std::move(gpu),*htp_,*pool_,8,config_.policy);
@@ -189,7 +195,11 @@ StagedResult HeteroLoopRuntime::Probe(int32_t token,std::optional<uint64_t> mixe
         if(s.full_output_prefix!=s.length)return unavailable;
         view.request=kv_->PrepareModule(std::move(request),ModuleTask::Decode);
         if(view.request&&view.request->snapshot.commit_seq!=s.commit_seq){kv_->Cancel(*view.request);return unavailable;}
-    }else view=kv_->AcquireRead(std::move(request),read,strict_policy,kv_->HasNativeStorage());
+    }else if(kv_->HasNativeStorage()){
+        // Verification needs every physical row, including device hits.
+        // Only the primary owner may export them; normal decode stays resident.
+        htp_->Control([&](KvManager & kv){view=kv.AcquireRead(std::move(request),read,strict_policy,false);}).get();
+    }else view=kv_->AcquireRead(std::move(request),read,strict_policy,false);
     if(!view.request)return unavailable;
     struct Cancel {KvManager & kv;GraphRequest request;~Cancel(){kv.Cancel(request);}} cancel{*kv_,*view.request};
     auto result=htp_->Submit(std::move(*view.request)).get();

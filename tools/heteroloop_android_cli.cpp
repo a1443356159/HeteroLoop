@@ -411,7 +411,7 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
         if(prompt.size()+completion.size()-1>c.capacity)throw std::invalid_argument("accuracy example exceeds KV capacity: "+row.id);
         auto memory=ledger(candidate);std::vector<std::vector<float>> reference_logits;std::vector<MemoryLease> leases;
         struct Release {std::shared_ptr<PhysicalMemoryLedger> memory;std::vector<MemoryLease> & leases;~Release(){for(auto l:leases)memory->Release(l,true);}} release{memory,leases};
-        AccuracyMetrics example;std::shared_ptr<const std::vector<KVSlice>> reference_prefix;
+        AccuracyMetrics example;GraphRequest reference_prefix;
         auto pass=[&](const PolicyConfig & policy,bool baseline){
             auto thermal=thermal_monitor(c);auto pair=create_pair(c,policy,memory,&out,thermal);
             RuntimeConfig config;config.capacity=c.capacity;config.words_per_layer=4096;config.policy=policy;
@@ -478,13 +478,17 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
                 observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);
                 last.result=runtime.ProbeReference(prompt.back());last.commit_seq=runtime.snapshot().commit_seq;
                 if(last.result.status!=BackendStatus::OK||last.result.logits.empty())throw std::runtime_error("accuracy repaired-prefix R4 probe failed");
-                const auto prefix=last.result.request.snapshot_slices;
-                if(baseline)reference_prefix=prefix;
+                const auto & prefix=last.result.request;
+                if(prefix.SnapshotSize()!=size_t(read.end)*kRounds)throw std::runtime_error("incomplete accuracy probe snapshot");
+                if(baseline){
+                    reference_prefix.snapshot_slices=prefix.snapshot_slices;
+                    reference_prefix.snapshot_rows=prefix.snapshot_rows;
+                }
                 else {
-                    const size_t n=reference_prefix?reference_prefix->size():0;
-                    if((prefix?prefix->size():0)!=n)throw std::runtime_error("accuracy prefix slice count mismatch");
+                    const size_t n=reference_prefix.SnapshotSize();
+                    if(prefix.SnapshotSize()!=n)throw std::runtime_error("accuracy prefix slice count mismatch");
                     uint64_t words=0,mismatches=0;double squared=0,max_abs=0;
-                    for(size_t i=0;i<n;++i){const auto & a=reference_prefix->at(i);const auto & b=prefix->at(i);
+                    for(size_t i=0;i<n;++i){const auto & a=reference_prefix.SnapshotAt(i);const auto & b=prefix.SnapshotAt(i);
                         if(a.position!=b.position||a.round!=b.round||a.data.size()!=b.data.size())throw std::runtime_error("accuracy prefix layout mismatch");
                         for(size_t j=0;j<a.data.size();++j){const double av=ggml_fp16_to_fp32(a.data[j]),bv=ggml_fp16_to_fp32(b.data[j]);
                             if(!std::isfinite(av)||!std::isfinite(bv))throw std::runtime_error("non-finite repaired KV");
