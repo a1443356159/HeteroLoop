@@ -32,6 +32,20 @@ BarrierDecision DemandDrivenCausalBarrier::Check(const Snapshot & s,const ReadCo
             wait>=policy_.strict_escalation_ms?BarrierAction::HtpCatchUp:BarrierAction::Blocked;
         return {action,s.full_output_prefix,c.end-s.full_output_prefix};
     }
+    if(c.mode==ReadMode::SELECTED_HISTORY){
+        if(s.reference_domain!=ReferenceDomain::CUDA||c.allow_cross_backend||s.length>s.slots.size())
+            return {BarrierAction::Conflict,0,0};
+        unsigned mixed=0;
+        for(unsigned p=0;p<c.end;++p)for(unsigned q=1;q<=c.round;++q){
+            const auto & cell=s.slots[p][q-1];
+            if(!cell.valid||!cell.version||cell.epoch!=c.prefix_epoch||cell.numeric!=NumericClass::REFERENCE||
+               (q<=2&&!strict_slot(cell))||(!cell.computed&&(cell.materialized_from<2||cell.materialized_from>=q||
+                 !s.slots[p][cell.materialized_from-1].computed)))
+                return {BarrierAction::Blocked,p,mixed};
+            mixed+=!strict_slot(cell);
+        }
+        return {BarrierAction::Pass,c.end,mixed};
+    }
     if(c.mode!=ReadMode::STRICT_RECOVERY&&!c.low_risk_calibrated)
         return {wait>=hard?BarrierAction::StrictTimeout:BarrierAction::Blocked,0,0};
     unsigned first=c.end,debt=0;bool ok=c.hidden_reference||c.mode!=ReadMode::STRICT_RECOVERY;

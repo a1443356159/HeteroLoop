@@ -29,9 +29,10 @@ std::pair<StagedResult,StagedResult> HtpOwner::RunPairedR2(GraphRequest a,GraphR
        !s.owner||s.prefix_epoch!=b.snapshot.prefix_epoch||s.commit_seq!=b.snapshot.commit_seq||
        !a.kv_transaction||!b.kv_transaction||a.id==b.id||a.begin!=s.length||!a.begin||
        a.end!=a.begin+1||a.r_begin||a.r_end!=2||a.fixed_token_replay||
-       b.end>a.begin||b.end-b.begin>JointLimit(b.joint_projection,4)||!b.recovery||b.r_begin!=2||b.r_end!=4||
-       b.hidden.size()!=size_t(b.end-b.begin)*s.layout.hidden||s.exact_prefix[1]!=a.begin||s.exact_prefix[3]!=b.begin||
-       s.exact_prefix[2]!=b.begin||!store_.HasNativeStorage())
+       b.end>a.begin||b.row_count()>JointLimit(b.joint_projection,4)||!b.recovery||b.r_begin!=2||
+       b.hidden.size()!=size_t(b.row_count())*s.layout.hidden||s.exact_prefix[1]!=a.begin||
+       (b.selected.empty()?(s.exact_prefix[3]!=b.begin||s.exact_prefix[2]!=b.begin||b.r_end!=4):!store_.SelectedHistory())||
+       !store_.HasNativeStorage())
         throw std::invalid_argument("expected independent CUDA R1/2 + R3/4 frontiers");
     auto old=std::make_shared<StagedResult>();old->request=std::move(b);
     old->status=BackendStatus::CANCELLED;

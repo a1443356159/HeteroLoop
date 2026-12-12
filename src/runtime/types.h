@@ -33,7 +33,7 @@ inline const char * JointName(JointProjection p){
 }
 inline constexpr unsigned kMaxWideRepairs=31;
 inline const char * ReferenceDomainName(ReferenceDomain d){return d==ReferenceDomain::CUDA?"cuda":"hexagon";}
-enum class ReadMode { STRICT_RECOVERY, BOUNDED_APPROX, BEST_AVAILABLE };
+enum class ReadMode { STRICT_RECOVERY, BOUNDED_APPROX, BEST_AVAILABLE, SELECTED_HISTORY };
 enum class BackendStatus { OK, SYNC_FAIL, TIMEOUT, STALE_GENERATION, CANCELLED, UNAVAILABLE, BACKPRESSURE, INVALID };
 struct SpanKVVersion {
     unsigned token_begin = 0, token_end = 0;
@@ -95,6 +95,9 @@ struct GraphRequest {
     bool prefill=false; // Full-depth, contiguous, known inputs. Only the last position produces logits.
     bool partial_prefill=false; // Strict CUDA recovery from a contiguous matrix of FP32 checkpoints.
     JointProjection joint_projection=JointProjection::Compact; // historical ticket only
+    // Sorted physical positions in [begin,end). Unselected gaps remain inputs.
+    std::vector<unsigned> selected;
+    unsigned row_count() const {return selected.empty()?end-begin:unsigned(selected.size());}
     bool device_append=false; // issued only by KvManager for a new strict full-depth tail
     std::string transport_policy = "asymmetric";
     size_t dmabuf_threshold_bytes = 2*1024*1024;
@@ -157,13 +160,20 @@ inline void validate_graph(const GraphRequest & r, bool gpu = false,bool joint_h
     if(r.fixed_token_replay&&(r.recovery||r.token_continuation||r.r_begin))
         throw std::invalid_argument("invalid fixed token replay");
     const unsigned b = r.end - r.begin;
+    if(!r.selected.empty()){
+        if(r.joint_projection!=JointProjection::Native||r.selected.front()!=r.begin||
+           r.selected.back()>=kContextLimit||r.selected.back()+1!=r.end||
+           std::adjacent_find(r.selected.begin(),r.selected.end(),std::greater_equal<unsigned>())!=r.selected.end())
+            throw std::invalid_argument("invalid selected KV positions");
+    }
     if(r.joint_projection!=JointProjection::Compact){
         if(!joint_history||gpu||r.snapshot.reference_domain!=ReferenceDomain::CUDA||
            (r.joint_projection!=JointProjection::Grouped&&r.joint_projection!=JointProjection::Native)||
-           r.end<=r.begin||r.end>kContextLimit||b>kMaxWideRepairs||!r.recovery||r.r_begin!=2||r.r_end!=4||
+           r.end<=r.begin||r.end>kContextLimit||r.row_count()>kMaxWideRepairs||!r.recovery||r.r_begin!=2||
+           (r.r_end!=4&&(r.selected.empty()||r.r_end!=3))||
            r.partial_prefill||r.prefill||r.device_append||r.allow_b8||r.token_continuation||r.preview_r3||
            !r.skip_tok_embd||!r.skip_lm_head||r.export_features||r.current_round_features||
-           !r.tokens.empty()||r.hidden.size()!=size_t(b)*r.snapshot.layout.hidden)
+           !r.tokens.empty()||r.hidden.size()!=size_t(r.row_count())*r.snapshot.layout.hidden)
             throw std::invalid_argument("invalid CUDA joint history");
         return;
     }

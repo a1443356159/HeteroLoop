@@ -20,6 +20,8 @@ struct LookaheadPolicy {
     double min_score=0.05;
     unsigned max_paired_rows=1;
     JointProjection projection=JointProjection::Compact;
+    unsigned stride=1;
+    double alpha=0;
 };
 struct KvConsumerPolicy {
     KvDependencies dependencies;
@@ -28,6 +30,7 @@ struct KvConsumerPolicy {
     KvRecoveryBudget budget{32,100};
     double max_wait_ms=10;
     std::optional<LookaheadPolicy> lookahead;
+    bool selected_history() const {return lookahead&&dependencies.mode==KvDependencyMode::Selected;}
     void Validate() const;
     Json ToJson() const;
     static KvConsumerPolicy Parse(const Json &);
@@ -41,10 +44,12 @@ public:
                  const std::vector<float> & query,const std::vector<float> & key);
     std::optional<LookaheadHit> Predict(const LookaheadPolicy &,const Snapshot &,
                                         std::optional<LookaheadHit> * below_threshold=nullptr) const;
+    std::vector<LookaheadHit> Rank(const LookaheadPolicy &,const Snapshot &) const;
 private:
     struct Entry {unsigned position;uint64_t epoch,version;std::vector<float> key;};
     std::deque<Entry> keys_;
     std::vector<float> query_;
+    unsigned observations_=0;
 };
 // Only past observations are exposed to a selector. It has no authority over
 // read safety, QoS, epochs, or the optional allowance.

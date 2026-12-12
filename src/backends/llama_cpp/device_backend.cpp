@@ -60,11 +60,12 @@ LlamaCppHooks MakeLlamaDeviceHooks(std::function<LlamaDeviceBindings()> factory)
             q.pair_previous_r2=true;q.previous_position=previous->request.begin;
             q.wide_joint=previous->request.joint_projection!=JointProjection::Compact;
             q.native_joint=previous->request.joint_projection==JointProjection::Native;
-            q.previous_count=previous->request.end-previous->request.begin;q.hidden=previous->request.hidden;
+            q.previous_count=previous->request.row_count();q.hidden=previous->request.hidden;
+            q.previous_positions=previous->request.selected;q.previous_depth=previous->request.r_end;
         }
         std::shared_ptr<uint16_t> storage;
         if(binding->transfer_storage&&!q.device_append){
-            const auto words=(size_t(q.batch)*(q.r_end-q.r_begin)+(previous?2*q.previous_count:0))*24*4096;
+            const auto words=(size_t(q.batch)*(q.r_end-q.r_begin)+(previous?(q.previous_depth-2)*q.previous_count:0))*24*4096;
             storage=binding->transfer_storage(words);
             if(storage){q.transfer=storage.get();q.transfer_words=words;}
         }

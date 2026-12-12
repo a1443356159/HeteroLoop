@@ -752,6 +752,44 @@ void wide_joint(){
     Throws([&]{ParseCli(args,CliTarget::Android);});
     args.back()="unknown";Throws([&]{ParseCli(args,CliTarget::Cuda);});
 }
+void selected_history(){
+    const auto cfg=consumer_policy("selected_r3");
+    CHECK(cfg.selected_history()&&cfg.max_target_depth==3);
+    CHECK(KvConsumerPolicy::Parse(cfg.ToJson()).lookahead->stride==6);
+    for(int i=0;i<4;++i){
+        auto bad=cfg;
+        if(i==0)bad.lookahead->projection=JointProjection::Compact;
+        if(i==1)bad.lookahead->stride=0;
+        if(i==2)bad.max_target_depth=2;
+        if(i==3)bad.lookahead->alpha=0;
+        Throws([&]{bad.Validate();});
+    }
+    Snapshot s;s.reference_domain=ReferenceDomain::CUDA;s.slots.resize(8);s.length=6;s.exact_prefix={6,6,0,0};
+    KvLookahead predictor;auto a=*cfg.lookahead;
+    std::vector<float> q(256),zero(256);q[63]=q[191]=10;
+    for(unsigned p=0;p<s.length;++p){
+        for(unsigned r=1;r<=4;++r)
+            s.slots[p][r-1]={true,r<=2,r<=2,std::min(r,2u),NumericClass::REFERENCE,
+                r<=2?ApproxQualityClass::EXACT_PREFIX:ApproxQualityClass::REUSE_APPROX,p+1,1};
+        predictor.Observe(a,p,1,p+1,q,p==1||p==4?q:zero);
+    }
+    auto hits=predictor.Rank(a,s);
+    CHECK(hits.size()==2&&hits[0].position+hits[1].position==5);
+    auto stale=s;++stale.slots[1][1].version;
+    CHECK(predictor.Rank(a,stale).size()==1);
+    ReadContract read;read.end=s.length;read.round=4;
+    CHECK(DemandDrivenCausalBarrier{}.Check(s,read).action==BarrierAction::Blocked);
+    read.mode=ReadMode::SELECTED_HISTORY;
+    CHECK(DemandDrivenCausalBarrier{}.Check(s,read).action==BarrierAction::Pass);
+    stale=s;stale.slots[3][2].valid=false;
+    CHECK(DemandDrivenCausalBarrier{}.Check(stale,read).action==BarrierAction::Blocked);
+    GraphRequest r;r.snapshot=s;r.selected={1,4};r.begin=1;r.end=5;r.r_begin=2;r.r_end=3;
+    r.recovery=r.skip_tok_embd=r.skip_lm_head=true;
+    r.joint_projection=JointProjection::Native;r.hidden.resize(4096);validate_graph(r,false,true);
+    for(const auto & ids:std::vector<std::vector<unsigned>>{{1,1,4},{1,3,2,4},{1,6}}){
+        r.selected=ids;Throws([&]{validate_graph(r,false,true);});
+    }
+}
 void lookahead_edge(){
     for(int option=0;option<4;++option){
         auto cfg=causal_config();cfg.consumer=consumer_policy("lookahead");
@@ -952,6 +990,7 @@ int main(int argc,char ** argv){try{if(argc!=2)throw std::invalid_argument("test
     else if(s=="lookahead")lookahead();
     else if(s=="lookahead_edge")lookahead_edge();
     else if(s=="wide_joint")wide_joint();
+    else if(s=="selected_history")selected_history();
     else if(s=="bounded_priority")bounded_priority();
     else if(s=="guarded_chunks")guarded_chunks();else if(s=="stage_recovery")stage_recovery();
     else if(s=="reader_priority")reader_priority();

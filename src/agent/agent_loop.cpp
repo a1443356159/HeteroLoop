@@ -136,17 +136,18 @@ void AgentLoop::Observe(){
     if(hooks_.cancelled&&hooks_.cancelled())throw std::runtime_error("agent cancelled");
     if(hooks_.observe)hooks_.observe();
 }
-void AgentLoop::Strict(){
+void AgentLoop::CheckHistory(){
     const auto s=runtime_.snapshot();
     ReadContract read;read.end=s.length;read.round=runtime_.max_depth();read.prefix_epoch=s.prefix_epoch;
+    if(runtime_.selected_history())read.mode=ReadMode::SELECTED_HISTORY;
     if(runtime_.EnsureRead(read,runtime_.policy().strict_escalation_ms).action!=BarrierAction::Pass)
-        throw std::runtime_error("agent Strict history unavailable");
+        throw std::runtime_error("agent history unavailable");
 }
 StepOutput AgentLoop::Step(int32_t token,bool protect,bool retain){
     Observe();RouterInput in;in.protect_output=protect;
     in.future_demand_probability=stage_!=AgentStage::FINAL_RESPONSE||retain?1:0;
     auto step=runtime_.AdvanceStep(token,in);
-    if(step.status==StepStatus::Blocked){Strict();step=runtime_.AdvanceStep(token,in);}
+    if(step.status==StepStatus::Blocked){CheckHistory();step=runtime_.AdvanceStep(token,in);}
     if(step.status!=StepStatus::Produced||(protect&&step.result.request.r_end!=runtime_.max_depth()))
         throw std::runtime_error("agent input step failed");
     return step;
@@ -249,15 +250,15 @@ AgentTurn AgentLoop::Run(const AgentTokens & prompt,const AgentOptions & options
                 if(options.retain_for_next_turn){
                     Observe();
                     const auto before=runtime_.snapshot();
-                    Strict();
+                    CheckHistory();
                     const auto after=runtime_.snapshot();
                     const auto full=[](const Snapshot & s){
                         return s.layout.segmented()?s.full_output_prefix:s.exact_prefix[kRounds-1];
                     };
                     if(before.prefix_epoch!=after.prefix_epoch||after.length+1!=out.transcript.size()||
-                       full(after)!=after.length)throw std::runtime_error("incomplete agent handoff");
+                       (!runtime_.selected_history()&&full(after)!=after.length))throw std::runtime_error("incomplete agent handoff");
                     Trace("agent_handoff",{{"length",int(after.length)},{"pending",int(before.length-full(before))},
-                        {"exact_prefix",int(full(after))},{"elapsed_ms",Now()-answered}});
+                        {"exact_prefix",int(full(after))},{"selected_history",runtime_.selected_history()},{"elapsed_ms",Now()-answered}});
                 }
                 Trace("agent_turn",{{"calls",int(out.calls)},{"prefilled",int(out.prefilled)},{"reused",int(out.reused)},
                     {"executions",int(out.calls-out.cache_hits)},{"tool_cache_hits",int(out.cache_hits)},
@@ -300,10 +301,11 @@ AgentTurn AgentLoop::Run(const AgentTokens & prompt,const AgentOptions & options
             out.result_tokens+=unsigned(result.size());
             out.transcript.insert(out.transcript.end(),result.begin(),result.end());
             const auto barrier=Now();
-            if(options.reuse_prefix)Strict();
+            if(options.reuse_prefix)CheckHistory();
             const auto ready=Now();
             Trace("agent_tool",{{"call_id",id},{"name",call.name},{"result_tokens",int(result.size())},
-                {"cache_hit",hit},{"wait_ms",wait},{"strict_ms",ready-barrier},{"history_rebuilt",!options.reuse_prefix}});
+                {"cache_hit",hit},{"wait_ms",wait},{"strict_ms",runtime_.selected_history()?0.0:ready-barrier},
+                {"history_check_ms",ready-barrier},{"history_rebuilt",!options.reuse_prefix}});
             step=prefill(true);
         }
     }catch(...){closed_=true;running_=false;runtime_.Cancel();throw;}

@@ -11,7 +11,8 @@ class PlaneResidency {
     std::vector<std::array<uint64_t,kRounds>> versions_;
     std::shared_ptr<KvTransaction> pending_;
     std::shared_ptr<KvTransaction> paired_;
-    unsigned paired_position_=0,paired_end_=0;
+    std::vector<unsigned> paired_rows_;
+    unsigned paired_depth_=0;
     unsigned begin_=0,end_=0,first_=0,last_=0;
     void Reconcile(const GraphRequest & r){
         const auto & s=r.snapshot;
@@ -27,8 +28,8 @@ class PlaneResidency {
             for(unsigned p=begin_;p<end_&&p<versions_.size();++p)
                 for(unsigned q=first_;q<last_;++q)versions_[p][q]=version;
             if(const auto recovered=PublishedRowVersion(paired_))
-                for(unsigned p=paired_position_;p<paired_end_;++p)
-                    for(unsigned q=2;q<4;++q)versions_.at(p)[q]=recovered;
+                for(unsigned p:paired_rows_)
+                    for(unsigned q=2;q<paired_depth_;++q)versions_.at(p)[q]=recovered;
         }
         paired_.reset();
         pending_.reset();
@@ -50,19 +51,24 @@ public:
     // Begin(previous) invalidated these planes before Begin(current).
     // Reuse them only if both sibling tickets subsequently committed.
     void RememberPaired(const GraphRequest & previous){
-        paired_position_=previous.begin;paired_end_=previous.end;paired_=previous.kv_transaction;
+        paired_rows_=previous.selected;
+        if(paired_rows_.empty())for(auto p=previous.begin;p<previous.end;++p)paired_rows_.push_back(p);
+        paired_depth_=previous.r_end;paired_=previous.kv_transaction;
     }
     std::vector<uint8_t> ResidentRows(const GraphRequest & r){
         Reconcile(r);
         std::vector<uint8_t> mask;mask.reserve(r.read_set.size());
-        for(const auto & s:r.read_set)mask.push_back((s.position<r.begin||s.round<=r.r_begin)&&Hit(s));
+        for(const auto & s:r.read_set)mask.push_back((!r.selected.empty()||s.position<r.begin||s.round<=r.r_begin)&&Hit(s));
         return mask;
     }
     void Begin(const GraphRequest & r){
         Reconcile(r);
         pending_=r.kv_transaction;begin_=r.begin;end_=r.end;first_=r.r_begin;last_=r.r_end;
         // Resuming from R3 writes R4 only. Its published R1..R3 remain usable.
-        for(unsigned p=r.begin;p<r.end&&p<versions_.size();++p)
+        if(!r.selected.empty()){
+            end_=begin_;
+            for(auto p:r.selected)for(unsigned q=r.r_begin;q<r.r_end;++q)versions_.at(p)[q]=0;
+        }else for(unsigned p=r.begin;p<r.end&&p<versions_.size();++p)
             for(unsigned q=r.r_begin;q<r.r_end;++q)versions_[p][q]=0;
     }
     bool Hit(const ReadStamp & s) const {
@@ -70,7 +76,7 @@ public:
     }
     void Forget(const ReadStamp & s){versions_.at(s.position).at(s.round-1)=0;}
     void Fenced(const GraphRequest & r){
-        for(const auto & s:r.read_set)if(s.position<r.begin||s.round<=r.r_begin)versions_.at(s.position).at(s.round-1)=s.version;
+        for(const auto & s:r.read_set)if(!r.selected.empty()||s.position<r.begin||s.round<=r.r_begin)versions_.at(s.position).at(s.round-1)=s.version;
     }
 };
 }

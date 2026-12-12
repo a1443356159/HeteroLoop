@@ -2,7 +2,7 @@ diff --git a/include/llama-heteroloop.h b/include/llama-heteroloop.h
 new file mode 100644
 --- /dev/null
 +++ b/include/llama-heteroloop.h
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,97 @@
 +#pragma once
 +// Internal C++ extension for the inspected llama.cpp fork; no HTP/OpenCL kernel changes.
 +#include "llama.h"
@@ -35,6 +35,9 @@ new file mode 100644
 +    bool wide_joint=false,native_joint=false;
 +    bool cuda_recovery=false; // preserve single-query attention dispatch for FP16 cache recovery
 +    unsigned previous_position=0,previous_count=1;
++    // Optional sorted gather/scatter coordinates for selected H2 checkpoints.
++    std::vector<unsigned> previous_positions;
++    unsigned previous_depth=4;
 +    bool preview_r3=false,partial_projection=false;
 +    // Optional CUDA host staging, [round][layer][K,V][round width][2048].
 +    // Caller owns storage through the synchronization below.
@@ -101,7 +104,7 @@ diff --git a/src/llama-heteroloop.cpp b/src/llama-heteroloop.cpp
 new file mode 100644
 --- /dev/null
 +++ b/src/llama-heteroloop.cpp
-@@ -0,0 +1,580 @@
+@@ -0,0 +1,612 @@
 +#include "llama-heteroloop.h"
 +#include "llama-model.h"
 +#include "ggml-alloc.h"
@@ -334,7 +337,11 @@ new file mode 100644
 +// At those boundaries preserve scalar attention while still sharing every
 +// linear projection and FFN. Never borrow the AR row's larger history.
 +static unsigned row_extent(unsigned p){return (p/32+1)*32;}
++static unsigned history_position(const llama_hl_request & r,unsigned i){
++    return r.previous_positions.empty()?r.previous_position+i:r.previous_positions.at(i);
++}
 +static bool separate_queries(const llama_hl_request & r){
++    if(!r.previous_positions.empty())return true;
 +    if(!r.pair_previous_r2&&!r.cuda_recovery)return false;
 +    const auto first=r.pair_previous_r2?r.previous_position:r.begin;
 +    const auto count=r.pair_previous_r2?r.previous_count:r.batch;
@@ -349,11 +356,12 @@ new file mode 100644
 +     <<".continuation"<<r.token_continuation<<".current"<<r.current_round_features<<".probe"<<r.export_attention_probe
 +     <<".paired"<<r.pair_previous_r2<<".partial"<<r.partial_prefill;
 +    if(r.pair_previous_r2)s<<".history"<<r.previous_count<<".wide"<<r.wide_joint<<".raw"<<r.native_joint;
++    if(!r.previous_positions.empty())s<<".selected"<<r.previous_depth;
 +    if(separate_queries(r)){
 +        const auto first=r.pair_previous_r2?r.previous_position:r.begin;
 +        const auto count=r.pair_previous_r2?r.previous_count:r.batch;
 +        s<<".scalar";
-+        for(unsigned i=0;i<count&&i<32;++i)s<<'.'<<row_extent(first+i);
++        for(unsigned i=0;i<count&&i<32;++i)s<<'.'<<row_extent(r.pair_previous_r2?history_position(r,i):first+i);
 +    }
 +    if(r.preview_r3)s<<".r3preview"<<r.partial_projection;
 +    return s.str();
@@ -390,10 +398,17 @@ new file mode 100644
 +    const bool paired=r.pair_previous_r2;
 +    if(r.preview_r3&&(r.batch!=1||r.r_begin||r.r_end!=2||r.prefill||r.skip_lm_head))return GGML_STATUS_FAILED;
 +    const unsigned history=paired?r.previous_count:0;
++    const bool selected=!r.previous_positions.empty();
++    if(selected){
++        if(!paired||!r.native_joint||r.previous_positions.size()!=history||
++           r.previous_position!=r.previous_positions.front()||r.previous_positions.back()>=r.begin||
++           (r.previous_depth!=3&&r.previous_depth!=4))return GGML_STATUS_FAILED;
++        for(unsigned i=1;i<history;++i)if(history_position(r,i-1)>=history_position(r,i))return GGML_STATUS_FAILED;
++    }else if(r.previous_depth!=4)return GGML_STATUS_FAILED;
 +    if((r.native_joint&&!r.wide_joint)||(r.wide_joint&&!paired))return GGML_STATUS_FAILED;
 +    if(paired&&(!history||history>(r.wide_joint?31u:3u)||history>r.begin||r.previous_position>r.begin-history||
 +       r.batch!=1||r.r_begin||r.r_end!=2||r.prefill||r.device_append||r.native_prefill||
-+       r.hidden.size()!=size_t(D)*history||!r.transfer||r.transfer_words!=size_t(1+history)*2*L*D*2))
++       r.hidden.size()!=size_t(D)*history||!r.transfer||r.transfer_words!=size_t(2+history*(r.previous_depth-2))*L*D*2))
 +        return GGML_STATUS_FAILED;
 +    const bool resume=r.r_begin!=0;
 +    if(resume!=r.skip_tok_embd||(resume?r.hidden.size()!=size_t(D)*r.batch:r.tokens.size()!=r.batch))return GGML_STATUS_FAILED;
@@ -407,7 +422,7 @@ new file mode 100644
 +        return GGML_STATUS_FAILED;
 +    if(!model.tok_embd||!model.output||!model.output_norm)return GGML_STATUS_FAILED;
 +    // Exact Ouro architecture, including post-attention and post-FFN RMS norms.
-+    const unsigned plane_end=paired?R:r.r_end;
++    const unsigned plane_end=paired?r.previous_depth:r.r_end;
 +    for(unsigned q=r.r_begin;q<plane_end;++q)for(int l=0;l<L;++l) {
 +        const auto & w=model.layers[l];
 +        if(!plane_ok(planes[q*L+l],r.begin+r.batch)||!w.attn_post_norm||!w.ffn_post_norm)return GGML_STATUS_FAILED;
@@ -447,7 +462,7 @@ new file mode 100644
 +                    built->t_tokens=built->make_input(GGML_TYPE_I32,n,1);
 +                    h=ggml_get_rows(c,model.tok_embd,built->t_tokens);
 +                }
-+                const int rows=n+int(history);
++                int rows=n+int(history);
 +                if(paired){
 +                    built->t_hidden_in=built->make_input(GGML_TYPE_F32,D,history);
 +                    h=ggml_concat(c,h,built->t_hidden_in,1);
@@ -474,11 +489,20 @@ new file mode 100644
 +                    return ggml_view_2d(c,y,y->ne[0],rows,y->nb[1],0);
 +                };
 +                for(unsigned q=r.r_begin;q<r.r_end;++q) {
++                    // H2 -> R3 needs only the first pass of the AR graph.
++                    // Remove all historical columns before the next loop.
++                    const bool together=paired&&q+2<r.previous_depth;
++                    auto * pos_ids=built->t_pos;
++                    if(paired&&!together){
++                        rows=n;
++                        h=ggml_view_2d(c,h,D,n,h->nb[1],0);
++                        pos_ids=ggml_view_1d(c,built->t_pos,n,0);
++                    }
 +                    if(r.current_round_features&&q+1==r.r_end){built->t_hidden_before=h;built->mark_output(h);}
 +                    for(int l=0;l<L;++l) {
 +                        const auto & w=model.layers[l];
 +                        auto * x=norm(c,h,w.attn_norm,eps);
-+                        auto rope=[&](T * t){return ggml_rope_ext(c,ggml_reshape_3d(c,t,HD,H,rows),built->t_pos,nullptr,HD,
++                        auto rope=[&](T * t){return ggml_rope_ext(c,ggml_reshape_3d(c,t,HD,H,rows),pos_ids,nullptr,HD,
 +                            GGML_ROPE_TYPE_NEOX,65536,1e6f,1.f,0.f,1.f,0.f,0.f);};
 +                        auto * query=rope(project(w.wq,x));
 +                        auto * key=rope(project(w.wk,x));
@@ -508,9 +532,9 @@ new file mode 100644
 +                            if(tiled||((previous||!paired)&&separate_queries(r))){
 +                                T * result=nullptr;
 +                                for(int i=0;i<width;){
-+                                    const int pos=int(previous?r.previous_position:r.begin)+i;
++                                    const int pos=previous?int(history_position(r,unsigned(i))):int(r.begin)+i;
 +                                    const int length=int(row_extent(pos));
-+                                    const int count=tiled&&length%256?std::min({4,width-i,length-pos}):1;
++                                    const int count=tiled&&!selected&&length%256?std::min({4,width-i,length-pos}):1;
 +                                    auto * qs=ggml_view_3d(c,queries,HD,H,count,queries->nb[1],queries->nb[2],i*queries->nb[2]);
 +                                    auto * causal=ggml_view_2d(c,mask,length,count,mask->nb[1],i*mask->nb[1]);
 +                                    if(length!=padded)causal=ggml_cont(c,causal);
@@ -523,7 +547,7 @@ new file mode 100644
 +                            return evaluate(queries,mask,padded,width);
 +                        };
 +                        auto * joined=attend(false);
-+                        if(paired)joined=ggml_concat(c,joined,attend(true),1);
++                        if(together)joined=ggml_concat(c,joined,attend(true),1);
 +                        x=project(w.wo,joined);
 +                        h=ggml_add(c,h,norm(c,x,w.attn_post_norm,eps));
 +                        x=norm(c,h,w.ffn_norm,eps);
@@ -589,7 +613,7 @@ new file mode 100644
 +        if(!resume)ggml_backend_tensor_set(g->t_tokens,r.tokens.data(),0,r.tokens.size()*sizeof(llama_token));
 +        std::vector<int32_t> positions(n);std::vector<int64_t> rows(n);
 +        for(int i=0;i<n;++i){positions[i]=int32_t(r.begin)+i;rows[i]=positions[i];}
-+        for(unsigned i=0;i<history;++i)positions.push_back(int32_t(r.previous_position+i));
++        for(unsigned i=0;i<history;++i)positions.push_back(int32_t(history_position(r,i)));
 +        ggml_backend_tensor_set(g->t_pos,positions.data(),0,positions.size()*sizeof(int32_t));
 +        ggml_backend_tensor_set(g->t_row_ids,rows.data(),0,rows.size()*sizeof(int64_t));
 +        std::vector<ggml_fp16_t> mask(size_t(padded)*n,ggml_fp32_to_fp16(-INFINITY));
@@ -599,7 +623,7 @@ new file mode 100644
 +            std::array<int64_t,31> previous{};
 +            mask.assign(size_t(padded)*history,ggml_fp32_to_fp16(-INFINITY));
 +            for(unsigned i=0;i<history;++i){
-+                previous[i]=r.previous_position+i;
++                previous[i]=history_position(r,i);
 +                std::fill_n(mask.begin()+size_t(i)*padded,previous[i]+1,ggml_fp32_to_fp16(0));
 +            }
 +            ggml_backend_tensor_set(g->previous_row,previous.data(),0,history*sizeof(int64_t));
@@ -644,6 +668,17 @@ new file mode 100644
 +                for(int l=0;l<L;++l){
 +                    const auto & plane=planes[q*L+l];
 +                    auto * dst=r.transfer+base[q]+size_t(l)*2*words;
++                    if(selected&&q>=2){
++                        // Gather only the selected rows, coalescing consecutive positions.
++                        for(unsigned i=0,j=0;i<history;i=j){
++                            j=i+1;
++                            while(j<history&&history_position(r,j)==history_position(r,i)+j-i)++j;
++                            const size_t off=size_t(history_position(r,i))*D*2,bytes=size_t(j-i)*D*2;
++                            ggml_backend_tensor_get_async(backend,plane.k,dst+i*D,off,bytes);
++                            ggml_backend_tensor_get_async(backend,plane.v,dst+words+i*D,off,bytes);
++                        }
++                        continue;
++                    }
 +                    const size_t offset=size_t(first(q))*D*2;
 +                    ggml_backend_tensor_get_async(backend,plane.k,dst,offset,words*2);
 +                    ggml_backend_tensor_get_async(backend,plane.v,dst+words,offset,words*2);
@@ -654,7 +689,7 @@ new file mode 100644
 +            // require ordinary slices for checkpoints, continuation and E1.
 +            if(!r.prefill)for(unsigned i=0;i<std::max(unsigned(n),history);++i)for(unsigned q=r.r_begin;q<plane_end;++q){
 +                if(i>=width(q))continue;
-+                llama_hl_slice s;s.position=first(q)+i;s.round=q+1;s.data.resize(L*D*2);
++                llama_hl_slice s;s.position=selected&&q>=2?history_position(r,i):first(q)+i;s.round=q+1;s.data.resize(L*D*2);
 +                for(int l=0;l<L*2;++l){
 +                    const auto * src=r.transfer+base[q]+(size_t(l)*width(q)+i)*D;
 +                    std::memcpy(s.data.data()+l*D,src,D*2);

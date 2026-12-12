@@ -414,6 +414,7 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
     const bool progressive=c.accuracy_kind=="progressive_prefix";
     const bool contract=c.accuracy_kind=="recovery_contract";
     const bool repaired=c.accuracy_kind=="repaired_prefix"||progressive||contract;
+    const bool matched=c.accuracy_kind=="selected_history";
     const auto candidate=c.Effective(c.ablation);auto reference=candidate;
     reference.htp_full=true;reference.fixed_output_depth=4;reference.adaptive_depth=false;reference.hetero_repair=false;
     reference.token_safety_guard=false;reference.profile_only=false;reference.Validate();
@@ -421,10 +422,12 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
     out.Emit("accuracy_config",MonotonicMs(),{{"dataset",c.dataset_file},{"examples",int(dataset.size())},
         {"reference_domain",ReferenceDomainName(domain(c))},{"reference_policy",reference.ToJson()},{"candidate_policy",candidate.ToJson()},
         {"tokenization","separate_prompt_completion_special_only_prompt"},{"teacher_forced",true},{"task_accuracy_claimed",false},
-        {"accuracy_kind",c.accuracy_kind},{"scope",repaired?"first_completion_token_after_strict_prefix_repair":"all_completion_tokens"}});
+        {"accuracy_kind",c.accuracy_kind},{"scope",matched?"full_prefill_then_first_64":repaired?"first_completion_token_after_strict_prefix_repair":"all_completion_tokens"}});
     for(const auto & row:dataset){
         const auto prompt=tokenize_text(c,row.prompt),completion=tokenize_text(c,row.completion,false);
-        if(prompt.size()+completion.size()-1>c.capacity)throw std::invalid_argument("accuracy example exceeds KV capacity: "+row.id);
+        const auto scored=matched?size_t(64):repaired?size_t(1):completion.size();
+        if(matched&&(prompt.size()<2||prompt.size()>129||completion.size()<scored))throw std::invalid_argument("need 2..129 prompt tokens and 64 targets");
+        if(prompt.size()+(matched?scored:completion.size())-1>c.capacity)throw std::invalid_argument("accuracy example exceeds KV capacity: "+row.id);
         auto memory=ledger(candidate);std::vector<std::vector<float>> reference_logits;std::vector<MemoryLease> leases;
         struct Release {std::shared_ptr<PhysicalMemoryLedger> memory;std::vector<MemoryLease> & leases;~Release(){for(auto l:leases)memory->Release(l,true);}} release{memory,leases};
         AccuracyMetrics example;GraphRequest reference_prefix;
@@ -441,8 +444,15 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
             bind_probes(c,config,inflation,foreground,out);
             HeteroLoopRuntime runtime(profile,std::move(pair.htp),std::move(pair.gpu),config);
             AgentEvent event;event.session_id="accuracy-"+row.id;event.turn_id=1;event.revision=1;
-            event.monotonic_us=uint64_t(MonotonicMs()*1000);event.stage=AgentStage::TOOL_CALL;event.kind=AgentEventKind::StartRequest;
+            event.monotonic_us=uint64_t(MonotonicMs()*1000);event.stage=matched?AgentStage::PLANNING:AgentStage::TOOL_CALL;event.kind=AgentEventKind::StartRequest;
             if(runtime.SubmitAgentEvent(event)!=EventDisposition::Accepted)throw std::runtime_error("accuracy start rejected");
+            if(matched){
+                if(runtime.Prefill(std::vector<int32_t>(prompt.begin(),prompt.end()-1)).status!=StepStatus::Produced)
+                    throw std::runtime_error("matched prompt prefill failed");
+                ++event.revision;event.stage=AgentStage::TOOL_CALL;event.kind=AgentEventKind::StageChanged;
+                event.monotonic_us=uint64_t(MonotonicMs()*1000);
+                if(runtime.SubmitAgentEvent(event)!=EventDisposition::Accepted)throw std::runtime_error("accuracy stage rejected");
+            }
             auto advance=[&](int32_t token){
                 observe_resources(c,runtime,foreground,thermal.get(),proc,inflation,out);
                 auto step=runtime.AdvanceStep(token,{});
@@ -520,8 +530,8 @@ void run_accuracy(const CliConfig & c,const Profile & profile,TelemetryEmitter &
                         {"fp16_words",double(words)},{"mismatched_words",double(mismatches)},{"fp16_bitwise_equal",mismatches==0},
                         {"kv_max_abs",max_abs},{"kv_rmse",words?std::sqrt(squared/words):0},{"probe_only",true}});
                 }
-            }else for(auto token:prompt)last=advance(token);
-            const auto scored=repaired?size_t(1):completion.size();
+            }else if(matched)last=advance(prompt.back());
+            else for(auto token:prompt)last=advance(token);
             for(size_t pos=0;pos<scored;++pos){
                 if(baseline){
                     auto lease=memory->Reserve("accuracy.logits."+std::to_string(pos),last.result.logits.size()*sizeof(float));
@@ -561,6 +571,15 @@ static std::string agent_scores(const std::vector<float> & logits){
 }
 static void verify_agent_prefix(HeteroLoopRuntime & rt,const AgentTokens & tokens,TelemetryEmitter & out,bool final=false){
     const auto before=rt.snapshot();
+    if(rt.selected_history()){
+        const auto mixed=rt.PreviewMixed(tokens.back(),before.prefix_epoch);
+        if(mixed.status!=BackendStatus::OK||mixed.logits.size()!=49152||before.length+1!=tokens.size()||
+           before.commit_seq!=rt.snapshot().commit_seq||before.exact_prefix[1]!=before.length)
+            throw std::runtime_error("invalid selected history probe");
+        out.Emit("selected_probe",MonotonicMs(),{{"final",final},{"length",int(before.length)},
+            {"exact_prefix",int(before.exact_prefix[3])},{"probe_hash",agent_scores(mixed.logits)}});
+        return;
+    }
     const auto probe=rt.ProbeReference(tokens.back());
     if(probe.status!=BackendStatus::OK||probe.logits.empty()||before.length+1!=tokens.size()||
        before.commit_seq!=rt.snapshot().commit_seq||probe.request.SnapshotSize()!=size_t(before.length)*kRounds)
@@ -663,7 +682,7 @@ static void run_agent(const CliConfig & c,const Profile & profile,const PolicyCo
         // force the remaining H3/H2 checkpoints through a final R4 verifier.
         if(c.agent_trials&&!trial&&c.agent_handoff){
             const auto s=runtime.snapshot();
-            if(!s.length||!runtime.EnsureTargets({{s.length-1,kRounds}},s.prefix_epoch))
+            if(!s.length||(!runtime.selected_history()&&!runtime.EnsureTargets({{s.length-1,kRounds}},s.prefix_epoch)))
                 throw std::runtime_error("final Agent verification barrier failed");
             verify_agent_prefix(runtime,history,out,true);
         }

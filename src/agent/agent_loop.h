@@ -76,7 +76,7 @@ private:
     void Event(AgentStage,AgentEventKind,const std::string & id={});
     void Observe();
     void Trace(const std::string &,Json::Object) const;
-    void Strict();
+    void CheckHistory();
     StepOutput Step(int32_t,bool protect,bool retain=false);
     Json Execute(const ToolCall &,const ToolSpec &,unsigned timeout_ms);
 };

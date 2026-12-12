@@ -42,7 +42,8 @@ class KvManager {
 public:
     explicit KvManager(unsigned capacity=2048, unsigned words_per_layer=4,
         std::shared_ptr<PhysicalMemoryLedger> capture_ledger={}, size_t max_pending=64,ReferenceDomain domain=ReferenceDomain::HEXAGON,
-        ModelLayout layout={},bool reuse_snapshot_rows=false);
+        ModelLayout layout={},bool reuse_snapshot_rows=false,bool selected_history=false);
+    bool SelectedHistory() const {return selected_history_;}
     void TrimSnapshotCache();
     bool HasNativeStorage() const {return bool(export_);}
     ModelLayout layout() const {return layout_;}
@@ -113,10 +114,12 @@ private:
     void PruneTransactions();
     bool CancelLocked(const std::shared_ptr<KvTransaction> &);
     CommitStatus CommitPayload(const StagedResult &,uint64_t generation,bool publish=true);
+    CommitStatus CommitSelected(const StagedResult &);
     mutable std::mutex mutex_;
     std::thread::id writer_{};
     Snapshot state_;
     const ModelLayout layout_;
+    const bool selected_history_;
     std::vector<std::optional<int32_t>> committed_inputs_;
     ContiguousKVPlaneManager planes_;
     std::atomic<uint64_t> published_{0};

@@ -30,6 +30,9 @@ struct llama_hl_request {
     bool wide_joint=false,native_joint=false;
     bool cuda_recovery=false; // preserve single-query attention dispatch for FP16 cache recovery
     unsigned previous_position=0,previous_count=1;
+    // Optional sorted gather/scatter coordinates for selected H2 checkpoints.
+    std::vector<unsigned> previous_positions;
+    unsigned previous_depth=4;
     bool preview_r3=false,partial_projection=false;
     // Optional CUDA host staging, [round][layer][K,V][round width][2048].
     // Caller owns storage through the synchronization below.

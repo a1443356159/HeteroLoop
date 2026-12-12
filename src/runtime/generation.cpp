@@ -27,6 +27,7 @@ GenerationResult Generate(HeteroLoopRuntime & runtime,const std::vector<int32_t>
     };
     auto strict=[&] {
         const auto s=runtime.snapshot();ReadContract read;read.end=s.length;read.round=runtime.max_depth();read.prefix_epoch=s.prefix_epoch;
+        if(runtime.selected_history())read.mode=ReadMode::SELECTED_HISTORY;
         if(runtime.EnsureRead(read,runtime.policy().strict_escalation_ms).action!=BarrierAction::Pass)
             throw std::runtime_error("generation Strict catch-up failed");
     };

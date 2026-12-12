@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "dependency": "selected",
+  "lookback": [0, 0, 0, 0],
+  "recent": 1,
+  "max_target_depth": 4,
+  "tool_wait_only": false,
+  "max_optional_rounds": 36,
+  "max_optional_ms": 250,
+  "max_wait_ms": 0,
+  "lookahead": {
+    "window": 512,
+    "min_observations": 6,
+    "stride": 6,
+    "alpha": 4,
+    "min_score": 0.01,
+    "projection": "native",
+    "max_paired_rows": 3
+  }
+}

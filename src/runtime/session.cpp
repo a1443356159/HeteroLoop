@@ -110,17 +110,19 @@ StepOutput InferenceSession::AdvanceAdaptiveStep(const StepKey & key,int32_t inp
         if(!lease)return {StepStatus::Blocked,0,0,{}};
         charge=std::shared_ptr<void>(new MemoryLease(*lease),[m=memory_](void * p){auto * l=static_cast<MemoryLease *>(p);m->Release(*l,true);delete l;});
     }
-    auto strict=policy_;strict.barrier_mode_override="strict";strict.allow_calibrated_gpu_strict=false;
+    auto strict=policy_;strict.allow_calibrated_gpu_strict=false;
+    if(!store_.SelectedHistory())strict.barrier_mode_override="strict";
     auto request=[&](unsigned begin,unsigned end){GraphRequest r;r.id=next_id_++;r.begin=key.position;r.end=key.position+1;
         r.r_begin=begin;r.r_end=end;r.tokens={input};r.device_generation=owner_.generation();ConfigureGraph(r,policy_);
         r.preview_r3=launch&&!begin&&end==2;
         r.export_features=true;r.current_round_features=true;r.export_attention_probe=exit_policy.max_far_attention.has_value();return r;};
     ReadContract contract;contract.end=key.position;contract.round=allow_early_exit?exit_policy.min_depth:4;contract.prefix_epoch=key.epoch;
+    if(store_.SelectedHistory())contract.mode=ReadMode::SELECTED_HISTORY;
     auto preparing=Timer::now();
     auto view=store_.AcquireRead(request(0,contract.round),contract,strict,true);
     double prepare_ms=Since(preparing);
     auto restore=[&](const KvReadView & blocked){
-        if(blocked.decision.action!=BarrierAction::Blocked||!repair_history||cancelled_||
+        if(store_.SelectedHistory()||blocked.decision.action!=BarrierAction::Blocked||!repair_history||cancelled_||
            exit_policy.history_repair=="restart_full"||(admitted&&!admitted()))return false;
         auto needed=contract;
         if(exit_policy.history_repair=="continue_full")needed.round=kRounds;

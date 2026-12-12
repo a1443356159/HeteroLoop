@@ -30,8 +30,11 @@ Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext
         best.action=Affinity::DROP_TO_REUSE;best.reason="no_demand";return best;
     }
     const auto & layout=profile_.layout();
-    if(c.joint_cuda&&(!c.strict||c.secondary_available||blocking||layout.segmented()||
-       !flags_.hetero_repair||j.current_depth!=2||j.target_depth!=4||!c.resumable_tokens))
+    if(c.selected_cuda&&(!c.joint_cuda||c.strict||c.joint_projection!=JointProjection::Native))
+        return hold("invalid_selected_recovery");
+    if(c.joint_cuda&&((!c.strict&&!c.selected_cuda)||c.secondary_available||blocking||layout.segmented()||
+       !flags_.hetero_repair||j.current_depth!=2||(j.target_depth!=4&&
+       !(j.target_depth==3&&c.selected_cuda))||!c.resumable_tokens))
         return hold("invalid_joint_recovery");
     if(j.begin>=j.end||j.end>kContextLimit||j.current_depth>=j.target_depth||j.target_depth>layout.loops||
        !c.words_per_layer||c.words_per_layer>4096||!std::isfinite(c.remaining_window_ms)||c.remaining_window_ms<0)
@@ -61,7 +64,7 @@ Admission Coordinator::PlanRecovery(const RecoveryJob & j,const AdmissionContext
         // Mirror KvManager::PrepareLocked's read set, including resume stamps.
         const auto fixed=resume?0:layout.prelude;
         const auto read_bytes=layout.segmented()?uint64_t(j.begin)*layer_bytes*(fixed+(layout.last()?1:rounds)*layout.core):
-            (uint64_t(j.begin)*j.target_depth+(resume?b:0))*slice_bytes;
+            (uint64_t(c.selected_cuda?query_len:j.begin)*j.target_depth+(resume?b:0))*slice_bytes;
         const auto snapshot=layout.segmented()?read_bytes+2*layout.checkpoint_words()*sizeof(float):c.capture_snapshot?read_bytes:0;
         const auto staged=b*(rounds*slice_bytes+fixed*layer_bytes);
         const auto traffic=read_bytes+staged;

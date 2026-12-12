@@ -94,6 +94,7 @@ public:
     QoS qos() const {return coordinator_.qos.tier();}
     const char * qos_reason() const {return coordinator_.qos.reason();}
     const PolicyConfig & policy() const {return config_.policy;}
+    bool selected_history() const {return config_.consumer&&config_.consumer->selected_history();}
     Features LatestFeatures() const;
     unsigned capacity() const {return config_.capacity;}
     KvRecoveryBudget remaining_budget() const {CheckCoordinator();return remaining_;}
@@ -124,6 +125,7 @@ private:
     void ReserveOptional(unsigned rounds,double ms,const char * lane);
     void SettleOptional(double predicted,const StagedResult &);
     StagedResult LaunchLookahead(const GraphRequest &,unsigned steps_to_strict);
+    StagedResult LaunchSelected(const GraphRequest &);
     ChunkEstimate EstimateChunk(const Snapshot &,const RouterInput &) const;
     void TraceChunk(const ChunkEstimate &,const RouterInput &,unsigned first,unsigned actual) const;
     void TrimCheckpoints(bool all);
