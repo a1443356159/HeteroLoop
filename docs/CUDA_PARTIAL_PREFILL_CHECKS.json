@@ -1,0 +1,2979 @@
+{
+  "source": "1121d1a66723fcabd5673056c215513604f705c0",
+  "label": "partial-1121d1a-a",
+  "model": "00eecef2dab71d8363fd627bd56dd34d61142eab94f233b45e5a054a2b52ed3a",
+  "device": "GPU-5230ed6b-99d1-5f7f-b746-707c95ab50ce",
+  "start": {
+    "uuid": "GPU-5230ed6b-99d1-5f7f-b746-707c95ab50ce",
+    "name": "NVIDIA GeForce RTX 4090",
+    "driver": "580.159.03",
+    "temperature_c": 30.0,
+    "used_mib": 1,
+    "total_mib": 24564,
+    "utilization": 0,
+    "timestamp": 1797074149.3592389
+  },
+  "end": {
+    "uuid": "GPU-5230ed6b-99d1-5f7f-b746-707c95ab50ce",
+    "name": "NVIDIA GeForce RTX 4090",
+    "driver": "580.159.03",
+    "temperature_c": 40.0,
+    "used_mib": 1,
+    "total_mib": 24564,
+    "utilization": 0,
+    "timestamp": 1797074297.1566193
+  },
+  "peak_c": 43.0,
+  "protocol": {
+    "capacity": 512,
+    "strict_batch_comparison": [
+      1,
+      32
+    ],
+    "max_span_len": 32,
+    "prefill_batch": 128,
+    "warmup_per_arm": 1,
+    "measured_conversations_per_arm": 5,
+    "handoff": "first turn only, except replay. Final prefix probe runs after the warmup timer",
+    "identity": "constraint-free FP32 logits per sampling step and row-wise FP16 KV plus next logits fingerprint in warmup, exact sample IDs and decisions in all trials",
+    "scope": "Functional Agent checks with fixed tool count. Not calibrated task accuracy."
+  },
+  "build_checks": {
+    "ctest_passed": 165,
+    "ctest_failed": 0,
+    "bridge_translation_units": 12,
+    "bridge_patch_applies": true
+  },
+  "arms": {
+    "explain-demand-1": {
+      "wall_ms": 2672.38246822357,
+      "generated": 133,
+      "free_tokens": 31,
+      "free_ms": 534.658504962921,
+      "handoff_ms": 186.289932966232,
+      "pending": 31,
+      "protected": 56,
+      "prefilled": 259,
+      "aligned": 0,
+      "continued": 4,
+      "result_prefill_ms": 40.3584024906158,
+      "wait_ms": 0.362465381622315,
+      "tool_strict_ms": 16.70810508728028,
+      "strict_rounds": 95,
+      "strict_ms": 323.0927019999999,
+      "strict_graph_ms": 162.45135499999998,
+      "gap374_ms": 148.81065011024475,
+      "catchup374_ms": 122.12359500000002,
+      "depths": [
+        74,
+        3,
+        56
+      ],
+      "pair_widths": [
+        0,
+        0,
+        0
+      ],
+      "first_free_and_handoff_ms": 720.5075161457061,
+      "e2e_tps": 49.76832529829083,
+      "wall_samples_ms": [
+        2717.60880112648,
+        2712.50497603416,
+        2639.63459396362,
+        2615.76420307159,
+        2672.38246822357
+      ],
+      "first_free_samples_ms": [
+        545.960727214813,
+        526.423585891724,
+        528.421710968018,
+        534.658504962921,
+        541.099857091904
+      ],
+      "handoff_samples_ms": [
+        193.079037904739,
+        186.068758964539,
+        186.289932966232,
+        185.849011182785,
+        186.627758026123
+      ],
+      "tools": [
+        [
+          "add",
+          {
+            "a": 7,
+            "b": 5
+          },
+          12
+        ],
+        [
+          "mul",
+          {
+            "a": 12,
+            "b": 3
+          },
+          36
+        ],
+        [
+          "add",
+          {
+            "a": 36,
+            "b": 4
+          },
+          40
+        ]
+      ],
+      "answers": [
+        "First, I added 7 and 5 to get 12. Then, I multiplied that result by 3 to get 36.",
+        "First, I added 7 and 5 to get 12. Then, I multiplied that result by 3 to get 36. Then, I added 4 to that result to get 40."
+      ],
+      "tool_values_correct": true,
+      "expected_numbers_at_end": true,
+      "events_sha256": "627613225441060d849889c46adfe523ceb2b31a8d76f2ce67b71299384a6d8b",
+      "work": {
+        "approximate_targets": 0,
+        "background_primary_rounds": 0,
+        "background_secondary_rounds": 0,
+        "budget_holds": 0,
+        "catchup_rounds": 631,
+        "committed_foreground_rounds": 8424,
+        "consumer_enabled": true,
+        "discarded_foreground_rounds": 0,
+        "discarded_repair_rounds": 0,
+        "event": "kv_work",
+        "event_seq": 6192,
+        "evicted_checkpoints": 184,
+        "exported_tokens": 310,
+        "fallback_copies": 0,
+        "fixed_replay_rounds": 0,
+        "foreground_rounds": 8424,
+        "history_pauses": 6,
+        "history_resumes": 6,
+        "host_kv_payload_bytes": 62914560,
+        "invalidated_computed": 0,
+        "invalidated_copies": 726,
+        "live_checkpoints": 0,
+        "monotonic_ms": 1148852743.15577,
+        "native_decode_tokens": 306,
+        "native_prefill_tokens": 1554,
+        "optional_backend_ms": 0,
+        "optional_predicted_ms": 0,
+        "optional_reserved_rounds": 0,
+        "optional_wait_ms": 0,
+        "preserved_replay_slots": 0,
+        "resident_misses": 24,
+        "resident_reads": 1240,
+        "schema_version": 1,
+        "session": "agent",
+        "snapshot_rows_copied": 1600,
+        "snapshot_rows_reused": 1156,
+        "stale_checkpoints": 0,
+        "strict_repair_rounds": 631,
+        "strict_wait_ms": 2269.56607,
+        "token_confidence": true,
+        "total_rounds": 9055,
+        "truncated_rounds": 0
+      },
+      "first_prefix_rows": 1148,
+      "probe_logits": 49152,
+      "paired_tokens": 0,
+      "same_sample_ids_vs_token_demand": true,
+      "warmup_final_kv_rows": 1560,
+      "warmup_sampling_logits": 6537216,
+      "strict_graphs": 63,
+      "strict_spans": [
+        [
+          216,
+          217,
+          3,
+          4
+        ],
+        [
+          243,
+          244,
+          2,
+          4
+        ],
+        [
+          256,
+          257,
+          3,
+          4
+        ],
+        [
+          257,
+          258,
+          2,
+          4
+        ],
+        [
+          258,
+          259,
+          2,
+          4
+        ],
+        [
+          259,
+          260,
+          2,
+          4
+        ],
+        [
+          260,
+          261,
+          2,
+          4
+        ],
+        [
+          261,
+          262,
+          2,
+          4
+        ],
+        [
+          262,
+          263,
+          2,
+          4
+        ],
+        [
+          263,
+          264,
+          2,
+          4
+        ],
+        [
+          264,
+          265,
+          2,
+          4
+        ],
+        [
+          265,
+          266,
+          2,
+          4
+        ],
+        [
+          266,
+          267,
+          2,
+          4
+        ],
+        [
+          267,
+          268,
+          2,
+          4
+        ],
+        [
+          268,
+          269,
+          2,
+          4
+        ],
+        [
+          269,
+          270,
+          2,
+          4
+        ],
+        [
+          270,
+          271,
+          2,
+          4
+        ],
+        [
+          271,
+          272,
+          2,
+          4
+        ],
+        [
+          272,
+          273,
+          2,
+          4
+        ],
+        [
+          273,
+          274,
+          2,
+          4
+        ],
+        [
+          274,
+          275,
+          2,
+          4
+        ],
+        [
+          275,
+          276,
+          2,
+          4
+        ],
+        [
+          276,
+          277,
+          2,
+          4
+        ],
+        [
+          277,
+          278,
+          2,
+          4
+        ],
+        [
+          278,
+          279,
+          2,
+          4
+        ],
+        [
+          279,
+          280,
+          2,
+          4
+        ],
+        [
+          280,
+          281,
+          2,
+          4
+        ],
+        [
+          281,
+          282,
+          2,
+          4
+        ],
+        [
+          282,
+          283,
+          2,
+          4
+        ],
+        [
+          283,
+          284,
+          2,
+          4
+        ],
+        [
+          284,
+          285,
+          2,
+          4
+        ],
+        [
+          285,
+          286,
+          2,
+          4
+        ],
+        [
+          286,
+          287,
+          2,
+          4
+        ],
+        [
+          331,
+          332,
+          2,
+          4
+        ],
+        [
+          345,
+          346,
+          2,
+          3
+        ],
+        [
+          346,
+          347,
+          2,
+          3
+        ],
+        [
+          347,
+          348,
+          2,
+          3
+        ],
+        [
+          348,
+          349,
+          2,
+          3
+        ],
+        [
+          349,
+          350,
+          2,
+          3
+        ],
+        [
+          350,
+          351,
+          2,
+          3
+        ],
+        [
+          351,
+          352,
+          2,
+          3
+        ],
+        [
+          352,
+          353,
+          2,
+          3
+        ],
+        [
+          353,
+          354,
+          2,
+          3
+        ],
+        [
+          354,
+          355,
+          2,
+          3
+        ],
+        [
+          355,
+          356,
+          2,
+          3
+        ],
+        [
+          356,
+          357,
+          2,
+          3
+        ],
+        [
+          357,
+          358,
+          2,
+          3
+        ],
+        [
+          358,
+          359,
+          2,
+          3
+        ],
+        [
+          359,
+          360,
+          2,
+          3
+        ],
+        [
+          360,
+          361,
+          2,
+          3
+        ],
+        [
+          361,
+          362,
+          2,
+          3
+        ],
+        [
+          362,
+          363,
+          2,
+          3
+        ],
+        [
+          363,
+          364,
+          2,
+          3
+        ],
+        [
+          364,
+          365,
+          2,
+          3
+        ],
+        [
+          365,
+          366,
+          2,
+          3
+        ],
+        [
+          366,
+          367,
+          2,
+          3
+        ],
+        [
+          367,
+          368,
+          2,
+          3
+        ],
+        [
+          368,
+          369,
+          2,
+          3
+        ],
+        [
+          369,
+          370,
+          2,
+          3
+        ],
+        [
+          370,
+          371,
+          2,
+          3
+        ],
+        [
+          371,
+          372,
+          2,
+          3
+        ],
+        [
+          372,
+          373,
+          2,
+          3
+        ],
+        [
+          373,
+          374,
+          2,
+          3
+        ]
+      ],
+      "gap374_samples_ms": [
+        149.2989900112152,
+        158.5542299747467,
+        148.69114995002747,
+        146.6082899570465,
+        148.81065011024475
+      ],
+      "catchup374_samples_ms": [
+        122.12359500000002,
+        131.76148600000002,
+        121.72846000000001,
+        121.38942499999999,
+        122.19154600000002
+      ],
+      "strict_ms_samples": [
+        339.05824800000005,
+        332.949955,
+        322.86023,
+        321.631117,
+        323.0927019999999
+      ],
+      "gpu_peak_c": 38.0,
+      "tool_calls": 3,
+      "actual_executions": 3,
+      "prefill_count": 36,
+      "warmup_equivalence_group": "explain-demand-1"
+    },
+    "explain-demand-32": {
+      "wall_ms": 2369.89812397957,
+      "generated": 133,
+      "free_tokens": 31,
+      "free_ms": 529.181429862976,
+      "handoff_ms": 25.0529820919037,
+      "pending": 31,
+      "protected": 56,
+      "prefilled": 259,
+      "aligned": 0,
+      "continued": 4,
+      "result_prefill_ms": 40.247318744659395,
+      "wait_ms": 0.46714782714843806,
+      "tool_strict_ms": 16.5624897480011,
+      "strict_rounds": 95,
+      "strict_ms": 52.60801000000001,
+      "strict_graph_ms": 32.020375,
+      "gap374_ms": 36.2695198059082,
+      "catchup374_ms": 11.891344,
+      "depths": [
+        74,
+        3,
+        56
+      ],
+      "pair_widths": [
+        0,
+        0,
+        0
+      ],
+      "first_free_and_handoff_ms": 554.6753339767457,
+      "e2e_tps": 56.120555839195454,
+      "wall_samples_ms": [
+        2410.83958888054,
+        2325.77313899994,
+        2369.89812397957,
+        2333.37546205521,
+        2427.33903503418
+      ],
+      "first_free_samples_ms": [
+        529.181429862976,
+        526.995848178864,
+        529.707400083542,
+        527.478887081146,
+        566.257156133652
+      ],
+      "handoff_samples_ms": [
+        27.8501400947571,
+        24.9196679592133,
+        24.9679338932037,
+        25.0529820919037,
+        27.371022939682
+      ],
+      "tools": [
+        [
+          "add",
+          {
+            "a": 7,
+            "b": 5
+          },
+          12
+        ],
+        [
+          "mul",
+          {
+            "a": 12,
+            "b": 3
+          },
+          36
+        ],
+        [
+          "add",
+          {
+            "a": 36,
+            "b": 4
+          },
+          40
+        ]
+      ],
+      "answers": [
+        "First, I added 7 and 5 to get 12. Then, I multiplied that result by 3 to get 36.",
+        "First, I added 7 and 5 to get 12. Then, I multiplied that result by 3 to get 36. Then, I added 4 to that result to get 40."
+      ],
+      "tool_values_correct": true,
+      "expected_numbers_at_end": true,
+      "events_sha256": "dff2310b5967dc8d58826c044aa19fdee25b27864a7b320108c11183b989d05f",
+      "work": {
+        "approximate_targets": 0,
+        "background_primary_rounds": 0,
+        "background_secondary_rounds": 0,
+        "budget_holds": 0,
+        "catchup_rounds": 631,
+        "committed_foreground_rounds": 8424,
+        "consumer_enabled": true,
+        "discarded_foreground_rounds": 0,
+        "discarded_repair_rounds": 0,
+        "event": "kv_work",
+        "event_seq": 5420,
+        "evicted_checkpoints": 184,
+        "exported_tokens": 310,
+        "fallback_copies": 0,
+        "fixed_replay_rounds": 0,
+        "foreground_rounds": 8424,
+        "history_pauses": 6,
+        "history_resumes": 6,
+        "host_kv_payload_bytes": 62914560,
+        "invalidated_computed": 0,
+        "invalidated_copies": 369,
+        "live_checkpoints": 0,
+        "monotonic_ms": 1148871567.01538,
+        "native_decode_tokens": 306,
+        "native_prefill_tokens": 1554,
+        "optional_backend_ms": 0,
+        "optional_predicted_ms": 0,
+        "optional_reserved_rounds": 0,
+        "optional_wait_ms": 0,
+        "preserved_replay_slots": 0,
+        "resident_misses": 24,
+        "resident_reads": 854,
+        "schema_version": 1,
+        "session": "agent",
+        "snapshot_rows_copied": 1600,
+        "snapshot_rows_reused": 1156,
+        "stale_checkpoints": 0,
+        "strict_repair_rounds": 631,
+        "strict_wait_ms": 413.082583,
+        "token_confidence": true,
+        "total_rounds": 9055,
+        "truncated_rounds": 0
+      },
+      "first_prefix_rows": 1148,
+      "probe_logits": 49152,
+      "paired_tokens": 0,
+      "same_sample_ids_vs_token_demand": true,
+      "warmup_final_kv_rows": 1560,
+      "warmup_sampling_logits": 6537216,
+      "strict_graphs": 6,
+      "strict_spans": [
+        [
+          216,
+          217,
+          3,
+          4
+        ],
+        [
+          243,
+          244,
+          2,
+          4
+        ],
+        [
+          256,
+          257,
+          3,
+          4
+        ],
+        [
+          257,
+          287,
+          2,
+          4
+        ],
+        [
+          331,
+          332,
+          2,
+          4
+        ],
+        [
+          345,
+          374,
+          2,
+          3
+        ]
+      ],
+      "gap374_samples_ms": [
+        38.61399984359741,
+        35.41349005699158,
+        34.61788010597229,
+        36.2695198059082,
+        43.05867004394531
+      ],
+      "catchup374_samples_ms": [
+        13.951607,
+        11.637889,
+        11.891344,
+        11.632037,
+        12.444407
+      ],
+      "strict_ms_samples": [
+        65.551175,
+        52.484233,
+        52.60801000000001,
+        52.269633,
+        55.737261999999994
+      ],
+      "gpu_peak_c": 40.0,
+      "tool_calls": 3,
+      "actual_executions": 3,
+      "prefill_count": 36,
+      "warmup_equivalence_group": "explain-demand-1"
+    },
+    "explain-two-1": {
+      "wall_ms": 2538.87731003761,
+      "generated": 133,
+      "free_tokens": 31,
+      "free_ms": 579.393160104752,
+      "handoff_ms": 14.4393339157104,
+      "pending": 2,
+      "protected": 56,
+      "prefilled": 259,
+      "aligned": 1,
+      "continued": 4,
+      "result_prefill_ms": 41.195191860199,
+      "wait_ms": 0.38568210601806596,
+      "tool_strict_ms": 17.01267099380493,
+      "strict_rounds": 38,
+      "strict_ms": 157.214906,
+      "strict_graph_ms": 65.93549999999998,
+      "gap374_ms": 153.574049949646,
+      "catchup374_ms": 126.534221,
+      "depths": [
+        74,
+        3,
+        56
+      ],
+      "pair_widths": [
+        6,
+        11,
+        0
+      ],
+      "first_free_and_handoff_ms": 598.3313241004947,
+      "e2e_tps": 52.38535925866768,
+      "wall_samples_ms": [
+        2558.28645610809,
+        2490.91711306572,
+        2583.17158913612,
+        2482.55864214897,
+        2538.87731003761
+      ],
+      "first_free_samples_ms": [
+        578.392206907272,
+        575.932986974716,
+        579.393160104752,
+        586.110061168671,
+        612.11994600296
+      ],
+      "handoff_samples_ms": [
+        14.4393339157104,
+        12.3954930305481,
+        31.6104900836945,
+        12.2212629318237,
+        18.2113211154938
+      ],
+      "tools": [
+        [
+          "add",
+          {
+            "a": 7,
+            "b": 5
+          },
+          12
+        ],
+        [
+          "mul",
+          {
+            "a": 12,
+            "b": 3
+          },
+          36
+        ],
+        [
+          "add",
+          {
+            "a": 36,
+            "b": 4
+          },
+          40
+        ]
+      ],
+      "answers": [
+        "First, I added 7 and 5 to get 12. Then, I multiplied that result by 3 to get 36.",
+        "First, I added 7 and 5 to get 12. Then, I multiplied that result by 3 to get 36. Then, I added 4 to that result to get 40."
+      ],
+      "tool_values_correct": true,
+      "expected_numbers_at_end": true,
+      "events_sha256": "6221000960a7a19713ff8277f9826e944f497c7e71467463b66d409c1ef4751f",
+      "work": {
+        "approximate_targets": 0,
+        "background_primary_rounds": 342,
+        "background_secondary_rounds": 0,
+        "budget_holds": 0,
+        "catchup_rounds": 289,
+        "committed_foreground_rounds": 8424,
+        "consumer_enabled": true,
+        "discarded_foreground_rounds": 0,
+        "discarded_repair_rounds": 0,
+        "event": "kv_work",
+        "event_seq": 6528,
+        "evicted_checkpoints": 184,
+        "exported_tokens": 310,
+        "fallback_copies": 0,
+        "fixed_replay_rounds": 0,
+        "foreground_rounds": 8424,
+        "history_pauses": 6,
+        "history_resumes": 6,
+        "host_kv_payload_bytes": 62914560,
+        "invalidated_computed": 0,
+        "invalidated_copies": 504,
+        "live_checkpoints": 0,
+        "monotonic_ms": 1148891271.38165,
+        "native_decode_tokens": 306,
+        "native_prefill_tokens": 1554,
+        "optional_backend_ms": 902.193187,
+        "optional_predicted_ms": 342,
+        "optional_reserved_rounds": 342,
+        "optional_wait_ms": 0,
+        "preserved_replay_slots": 0,
+        "resident_misses": 24,
+        "resident_reads": 1174,
+        "schema_version": 1,
+        "session": "agent",
+        "snapshot_rows_copied": 1600,
+        "snapshot_rows_reused": 1156,
+        "stale_checkpoints": 0,
+        "strict_repair_rounds": 289,
+        "strict_wait_ms": 1271.266818,
+        "token_confidence": true,
+        "total_rounds": 9055,
+        "truncated_rounds": 0
+      },
+      "first_prefix_rows": 1148,
+      "probe_logits": 49152,
+      "paired_tokens": 28,
+      "same_sample_ids_vs_token_demand": true,
+      "warmup_final_kv_rows": 1560,
+      "warmup_sampling_logits": 6537216,
+      "strict_graphs": 34,
+      "strict_spans": [
+        [
+          216,
+          217,
+          3,
+          4
+        ],
+        [
+          243,
+          244,
+          2,
+          4
+        ],
+        [
+          285,
+          286,
+          2,
+          4
+        ],
+        [
+          286,
+          287,
+          2,
+          4
+        ],
+        [
+          331,
+          332,
+          2,
+          4
+        ],
+        [
+          345,
+          346,
+          2,
+          3
+        ],
+        [
+          346,
+          347,
+          2,
+          3
+        ],
+        [
+          347,
+          348,
+          2,
+          3
+        ],
+        [
+          348,
+          349,
+          2,
+          3
+        ],
+        [
+          349,
+          350,
+          2,
+          3
+        ],
+        [
+          350,
+          351,
+          2,
+          3
+        ],
+        [
+          351,
+          352,
+          2,
+          3
+        ],
+        [
+          352,
+          353,
+          2,
+          3
+        ],
+        [
+          353,
+          354,
+          2,
+          3
+        ],
+        [
+          354,
+          355,
+          2,
+          3
+        ],
+        [
+          355,
+          356,
+          2,
+          3
+        ],
+        [
+          356,
+          357,
+          2,
+          3
+        ],
+        [
+          357,
+          358,
+          2,
+          3
+        ],
+        [
+          358,
+          359,
+          2,
+          3
+        ],
+        [
+          359,
+          360,
+          2,
+          3
+        ],
+        [
+          360,
+          361,
+          2,
+          3
+        ],
+        [
+          361,
+          362,
+          2,
+          3
+        ],
+        [
+          362,
+          363,
+          2,
+          3
+        ],
+        [
+          363,
+          364,
+          2,
+          3
+        ],
+        [
+          364,
+          365,
+          2,
+          3
+        ],
+        [
+          365,
+          366,
+          2,
+          3
+        ],
+        [
+          366,
+          367,
+          2,
+          3
+        ],
+        [
+          367,
+          368,
+          2,
+          3
+        ],
+        [
+          368,
+          369,
+          2,
+          3
+        ],
+        [
+          369,
+          370,
+          2,
+          3
+        ],
+        [
+          370,
+          371,
+          2,
+          3
+        ],
+        [
+          371,
+          372,
+          2,
+          3
+        ],
+        [
+          372,
+          373,
+          2,
+          3
+        ],
+        [
+          373,
+          374,
+          2,
+          3
+        ]
+      ],
+      "gap374_samples_ms": [
+        154.8533899784088,
+        153.574049949646,
+        161.56286001205444,
+        147.4938600063324,
+        145.56733012199402
+      ],
+      "catchup374_samples_ms": [
+        129.38939,
+        126.534221,
+        134.855273,
+        121.811814,
+        122.35535699999997
+      ],
+      "strict_ms_samples": [
+        166.640176,
+        155.34410900000003,
+        182.28837600000003,
+        150.510814,
+        157.214906
+      ],
+      "gpu_peak_c": 41.0,
+      "tool_calls": 3,
+      "actual_executions": 3,
+      "prefill_count": 36,
+      "warmup_equivalence_group": "explain-demand-1"
+    },
+    "explain-two-32": {
+      "wall_ms": 2400.03481006622,
+      "generated": 133,
+      "free_tokens": 31,
+      "free_ms": 583.190695047379,
+      "handoff_ms": 6.49469494819641,
+      "pending": 2,
+      "protected": 56,
+      "prefilled": 259,
+      "aligned": 1,
+      "continued": 4,
+      "result_prefill_ms": 40.4363648891449,
+      "wait_ms": 0.476276874542237,
+      "tool_strict_ms": 16.55580496788025,
+      "strict_rounds": 38,
+      "strict_ms": 35.026599,
+      "strict_graph_ms": 19.798958,
+      "gap374_ms": 37.79307007789612,
+      "catchup374_ms": 12.555437,
+      "depths": [
+        74,
+        3,
+        56
+      ],
+      "pair_widths": [
+        6,
+        11,
+        0
+      ],
+      "first_free_and_handoff_ms": 589.6320638656621,
+      "e2e_tps": 55.41586290422611,
+      "wall_samples_ms": [
+        2411.6513209343,
+        2419.23023295403,
+        2365.29334688187,
+        2400.03481006622,
+        2383.71745300293
+      ],
+      "first_free_samples_ms": [
+        579.422574043274,
+        591.461759090424,
+        571.349497079849,
+        589.60484790802,
+        583.190695047379
+      ],
+      "handoff_samples_ms": [
+        9.83658385276794,
+        6.59256792068481,
+        6.49469494819641,
+        6.48500204086304,
+        6.44136881828308
+      ],
+      "tools": [
+        [
+          "add",
+          {
+            "a": 7,
+            "b": 5
+          },
+          12
+        ],
+        [
+          "mul",
+          {
+            "a": 12,
+            "b": 3
+          },
+          36
+        ],
+        [
+          "add",
+          {
+            "a": 36,
+            "b": 4
+          },
+          40
+        ]
+      ],
+      "answers": [
+        "First, I added 7 and 5 to get 12. Then, I multiplied that result by 3 to get 36.",
+        "First, I added 7 and 5 to get 12. Then, I multiplied that result by 3 to get 36. Then, I added 4 to that result to get 40."
+      ],
+      "tool_values_correct": true,
+      "expected_numbers_at_end": true,
+      "events_sha256": "201920d1405753fde78b9b4941115d920fd888eee3b7a8dcdc91843061628e38",
+      "work": {
+        "approximate_targets": 0,
+        "background_primary_rounds": 342,
+        "background_secondary_rounds": 0,
+        "budget_holds": 0,
+        "catchup_rounds": 289,
+        "committed_foreground_rounds": 8424,
+        "consumer_enabled": true,
+        "discarded_foreground_rounds": 0,
+        "discarded_repair_rounds": 0,
+        "event": "kv_work",
+        "event_seq": 6092,
+        "evicted_checkpoints": 184,
+        "exported_tokens": 310,
+        "fallback_copies": 0,
+        "fixed_replay_rounds": 0,
+        "foreground_rounds": 8424,
+        "history_pauses": 6,
+        "history_resumes": 6,
+        "host_kv_payload_bytes": 62914560,
+        "invalidated_computed": 0,
+        "invalidated_copies": 309,
+        "live_checkpoints": 0,
+        "monotonic_ms": 1148908845.27569,
+        "native_decode_tokens": 306,
+        "native_prefill_tokens": 1554,
+        "optional_backend_ms": 894.502459,
+        "optional_predicted_ms": 342,
+        "optional_reserved_rounds": 342,
+        "optional_wait_ms": 0,
+        "preserved_replay_slots": 0,
+        "resident_misses": 24,
+        "resident_reads": 956,
+        "schema_version": 1,
+        "session": "agent",
+        "snapshot_rows_copied": 1600,
+        "snapshot_rows_reused": 1156,
+        "stale_checkpoints": 0,
+        "strict_repair_rounds": 289,
+        "strict_wait_ms": 287.027297,
+        "token_confidence": true,
+        "total_rounds": 9055,
+        "truncated_rounds": 0
+      },
+      "first_prefix_rows": 1148,
+      "probe_logits": 49152,
+      "paired_tokens": 28,
+      "same_sample_ids_vs_token_demand": true,
+      "warmup_final_kv_rows": 1560,
+      "warmup_sampling_logits": 6537216,
+      "strict_graphs": 5,
+      "strict_spans": [
+        [
+          216,
+          217,
+          3,
+          4
+        ],
+        [
+          243,
+          244,
+          2,
+          4
+        ],
+        [
+          285,
+          287,
+          2,
+          4
+        ],
+        [
+          331,
+          332,
+          2,
+          4
+        ],
+        [
+          345,
+          374,
+          2,
+          3
+        ]
+      ],
+      "gap374_samples_ms": [
+        40.63984990119934,
+        34.7783899307251,
+        36.12093997001648,
+        38.27085995674133,
+        37.79307007789612
+      ],
+      "catchup374_samples_ms": [
+        14.594578,
+        11.757511,
+        11.670575,
+        14.407598,
+        12.555437
+      ],
+      "strict_ms_samples": [
+        47.388842,
+        34.1815,
+        34.583185,
+        36.79138,
+        35.026599
+      ],
+      "gpu_peak_c": 43.0,
+      "tool_calls": 3,
+      "actual_executions": 3,
+      "prefill_count": 36,
+      "warmup_equivalence_group": "explain-demand-1"
+    },
+    "explain-r4-32": {
+      "wall_ms": 2471.81118702888,
+      "generated": 133,
+      "free_tokens": 31,
+      "free_ms": 621.283216953278,
+      "handoff_ms": 0.0564250946044922,
+      "pending": 0,
+      "protected": 56,
+      "prefilled": 259,
+      "aligned": 0,
+      "continued": 0,
+      "result_prefill_ms": 39.7232377529145,
+      "wait_ms": 0.353498458862305,
+      "tool_strict_ms": 0.1394996643066406,
+      "strict_rounds": 0,
+      "strict_ms": 0,
+      "strict_graph_ms": 0,
+      "depths": [
+        0,
+        0,
+        133
+      ],
+      "pair_widths": [
+        0,
+        0,
+        0
+      ],
+      "first_free_and_handoff_ms": 621.3361499309544,
+      "e2e_tps": 53.80669878748553,
+      "wall_samples_ms": [
+        2510.55029392242,
+        2471.81118702888,
+        2458.33817696571,
+        2492.77042102814,
+        2455.50878596306
+      ],
+      "first_free_samples_ms": [
+        633.029585838318,
+        623.193614959717,
+        621.283216953278,
+        616.359280824661,
+        621.191124916077
+      ],
+      "handoff_samples_ms": [
+        0.0564250946044922,
+        0.0624709129333496,
+        0.0529329776763916,
+        0.0588231086730957,
+        0.0541801452636719
+      ],
+      "tools": [
+        [
+          "add",
+          {
+            "a": 7,
+            "b": 5
+          },
+          12
+        ],
+        [
+          "mul",
+          {
+            "a": 12,
+            "b": 3
+          },
+          36
+        ],
+        [
+          "add",
+          {
+            "a": 36,
+            "b": 4
+          },
+          40
+        ]
+      ],
+      "answers": [
+        "First, I added 7 and 5 to get 12. Then, I multiplied that result by 3 to get 36.",
+        "First, I added 7 and 5 to get 12. Then, I multiplied that result by 3 to get 36. Then, I added 4 to that result to get 40."
+      ],
+      "tool_values_correct": true,
+      "expected_numbers_at_end": true,
+      "events_sha256": "cc3185d80cf5a57097b27147088bdd4c7976789ac2b4c1dcd30a1d9824902cbf",
+      "work": {
+        "approximate_targets": 0,
+        "background_primary_rounds": 0,
+        "background_secondary_rounds": 0,
+        "budget_holds": 0,
+        "catchup_rounds": 0,
+        "committed_foreground_rounds": 9360,
+        "consumer_enabled": false,
+        "discarded_foreground_rounds": 0,
+        "discarded_repair_rounds": 0,
+        "event": "kv_work",
+        "event_seq": 2887,
+        "evicted_checkpoints": 0,
+        "exported_tokens": 390,
+        "fallback_copies": 0,
+        "fixed_replay_rounds": 0,
+        "foreground_rounds": 9360,
+        "history_pauses": 0,
+        "history_resumes": 0,
+        "host_kv_payload_bytes": 0,
+        "invalidated_computed": 0,
+        "invalidated_copies": 0,
+        "live_checkpoints": 0,
+        "monotonic_ms": 1148927986.69905,
+        "native_decode_tokens": 786,
+        "native_prefill_tokens": 1554,
+        "optional_backend_ms": 0,
+        "optional_predicted_ms": 0,
+        "optional_reserved_rounds": 0,
+        "optional_wait_ms": 0,
+        "preserved_replay_slots": 0,
+        "resident_misses": 0,
+        "resident_reads": 816,
+        "schema_version": 1,
+        "session": "agent",
+        "snapshot_rows_copied": 1560,
+        "snapshot_rows_reused": 1148,
+        "stale_checkpoints": 0,
+        "strict_repair_rounds": 0,
+        "strict_wait_ms": 0,
+        "token_confidence": false,
+        "total_rounds": 9360,
+        "truncated_rounds": 0
+      },
+      "first_prefix_rows": 1148,
+      "probe_logits": 49152,
+      "paired_tokens": 0,
+      "same_sample_ids_vs_token_demand": true,
+      "warmup_final_kv_rows": 1560,
+      "warmup_sampling_logits": 6537216,
+      "strict_graphs": 0,
+      "strict_spans": [],
+      "gap374_samples_ms": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "catchup374_samples_ms": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "strict_ms_samples": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "gpu_peak_c": 42.0,
+      "tool_calls": 3,
+      "actual_executions": 3,
+      "prefill_count": 36,
+      "warmup_equivalence_group": null
+    },
+    "explain-replay-32": {
+      "wall_ms": 2372.0834851265,
+      "generated": 133,
+      "free_tokens": 31,
+      "free_ms": 543.944674968719,
+      "handoff_ms": 0,
+      "protected": 56,
+      "prefilled": 290,
+      "aligned": 0,
+      "continued": 4,
+      "result_prefill_ms": 40.6459901332855,
+      "wait_ms": 0.353528022766113,
+      "tool_strict_ms": 17.21930432319641,
+      "strict_rounds": 34,
+      "strict_ms": 31.570698,
+      "strict_graph_ms": 16.057104000000002,
+      "depths": [
+        74,
+        3,
+        56
+      ],
+      "pair_widths": [
+        0,
+        0,
+        0
+      ],
+      "pending": null,
+      "first_free_and_handoff_ms": 543.944674968719,
+      "e2e_tps": 56.068852902496936,
+      "wall_samples_ms": [
+        2482.48990607262,
+        2345.13263511658,
+        2372.0834851265,
+        2356.04588389397,
+        2381.91271018982
+      ],
+      "first_free_samples_ms": [
+        543.944674968719,
+        528.881169080734,
+        535.15278506279,
+        546.906223058701,
+        547.474822044373
+      ],
+      "handoff_samples_ms": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "tools": [
+        [
+          "add",
+          {
+            "a": 7,
+            "b": 5
+          },
+          12
+        ],
+        [
+          "mul",
+          {
+            "a": 12,
+            "b": 3
+          },
+          36
+        ],
+        [
+          "add",
+          {
+            "a": 36,
+            "b": 4
+          },
+          40
+        ]
+      ],
+      "answers": [
+        "First, I added 7 and 5 to get 12. Then, I multiplied that result by 3 to get 36.",
+        "First, I added 7 and 5 to get 12. Then, I multiplied that result by 3 to get 36. Then, I added 4 to that result to get 40."
+      ],
+      "tool_values_correct": true,
+      "expected_numbers_at_end": true,
+      "events_sha256": "6578d053df5e54c8d09b6ca023caec97f843ee78bb67033d7d61f8b0f4c1a6d9",
+      "work": {
+        "approximate_targets": 0,
+        "background_primary_rounds": 0,
+        "background_secondary_rounds": 0,
+        "budget_holds": 0,
+        "catchup_rounds": 204,
+        "committed_foreground_rounds": 9168,
+        "consumer_enabled": true,
+        "discarded_foreground_rounds": 0,
+        "discarded_repair_rounds": 0,
+        "event": "kv_work",
+        "event_seq": 5369,
+        "evicted_checkpoints": 416,
+        "exported_tokens": 0,
+        "fallback_copies": 0,
+        "fixed_replay_rounds": 0,
+        "foreground_rounds": 9168,
+        "history_pauses": 6,
+        "history_resumes": 6,
+        "host_kv_payload_bytes": 38535168,
+        "invalidated_computed": 0,
+        "invalidated_copies": 174,
+        "live_checkpoints": 0,
+        "monotonic_ms": 1148945219.96154,
+        "native_decode_tokens": 306,
+        "native_prefill_tokens": 1740,
+        "optional_backend_ms": 0,
+        "optional_predicted_ms": 0,
+        "optional_reserved_rounds": 0,
+        "optional_wait_ms": 0,
+        "preserved_replay_slots": 0,
+        "resident_misses": 24,
+        "resident_reads": 840,
+        "schema_version": 1,
+        "session": "agent",
+        "snapshot_rows_copied": 48,
+        "snapshot_rows_reused": 0,
+        "stale_checkpoints": 0,
+        "strict_repair_rounds": 204,
+        "strict_wait_ms": 229.63304,
+        "token_confidence": true,
+        "total_rounds": 9372,
+        "truncated_rounds": 0
+      },
+      "first_prefix_rows": null,
+      "probe_logits": null,
+      "paired_tokens": 0,
+      "same_sample_ids_vs_token_demand": true,
+      "warmup_final_kv_rows": null,
+      "warmup_sampling_logits": 0,
+      "strict_graphs": 4,
+      "strict_spans": [
+        [
+          216,
+          217,
+          3,
+          4
+        ],
+        [
+          243,
+          244,
+          2,
+          4
+        ],
+        [
+          331,
+          332,
+          2,
+          4
+        ],
+        [
+          345,
+          374,
+          2,
+          3
+        ]
+      ],
+      "gap374_samples_ms": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "catchup374_samples_ms": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "strict_ms_samples": [
+        46.597302,
+        33.001902,
+        30.781279,
+        30.771773,
+        31.570698
+      ],
+      "gpu_peak_c": 42.0,
+      "tool_calls": 3,
+      "actual_executions": 3,
+      "prefill_count": 36,
+      "warmup_equivalence_group": null
+    },
+    "formula-demand-1": {
+      "wall_ms": 2349.29850912094,
+      "generated": 126,
+      "free_tokens": 28,
+      "free_ms": 471.910844087601,
+      "handoff_ms": 167.915611028671,
+      "pending": 28,
+      "protected": 56,
+      "prefilled": 253,
+      "aligned": 0,
+      "continued": 1,
+      "result_prefill_ms": 41.3931779861449,
+      "wait_ms": 0.424836874008179,
+      "tool_strict_ms": 17.0275342464447,
+      "strict_rounds": 61,
+      "strict_ms": 182.86621300000002,
+      "strict_graph_ms": 101.74845299999998,
+      "depths": [
+        70,
+        0,
+        56
+      ],
+      "pair_widths": [
+        0,
+        0,
+        0
+      ],
+      "first_free_and_handoff_ms": 639.599085092545,
+      "e2e_tps": 53.63303109877964,
+      "wall_samples_ms": [
+        2364.48822188377,
+        2349.29850912094,
+        2346.59285902977,
+        2338.8490960598,
+        2355.35988903046
+      ],
+      "first_free_samples_ms": [
+        459.282824039459,
+        471.910844087601,
+        488.246627092361,
+        458.199243068695,
+        475.462757110596
+      ],
+      "handoff_samples_ms": [
+        176.345103979111,
+        167.688241004944,
+        167.915611028671,
+        166.746294975281,
+        185.126096963882
+      ],
+      "tools": [
+        [
+          "add",
+          {
+            "a": 7,
+            "b": 5
+          },
+          12
+        ],
+        [
+          "mul",
+          {
+            "a": 12,
+            "b": 3
+          },
+          36
+        ],
+        [
+          "add",
+          {
+            "a": 36,
+            "b": 4
+          },
+          40
+        ]
+      ],
+      "answers": [
+        "The sum of 7 and 5 is 12 and the product of 12 and 3 is 36.",
+        "The sum of 7 and 5 is 12 and the product of 12 and 3 is 36. The sum of 36 and 4 is 40."
+      ],
+      "tool_values_correct": true,
+      "expected_numbers_at_end": true,
+      "events_sha256": "62c73968b32bf39b38190b01187b68d52d91c728dd0f1a5e876c70a09dee509f",
+      "work": {
+        "approximate_targets": 0,
+        "background_primary_rounds": 0,
+        "background_secondary_rounds": 0,
+        "budget_holds": 0,
+        "catchup_rounds": 450,
+        "committed_foreground_rounds": 8178,
+        "consumer_enabled": true,
+        "discarded_foreground_rounds": 0,
+        "discarded_repair_rounds": 0,
+        "event": "kv_work",
+        "event_seq": 5493,
+        "evicted_checkpoints": 168,
+        "exported_tokens": 304,
+        "fallback_copies": 0,
+        "fixed_replay_rounds": 0,
+        "foreground_rounds": 8178,
+        "history_pauses": 0,
+        "history_resumes": 0,
+        "host_kv_payload_bytes": 57409536,
+        "invalidated_computed": 0,
+        "invalidated_copies": 406,
+        "live_checkpoints": 0,
+        "monotonic_ms": 1148962496.72696,
+        "native_decode_tokens": 306,
+        "native_prefill_tokens": 1518,
+        "optional_backend_ms": 0,
+        "optional_predicted_ms": 0,
+        "optional_reserved_rounds": 0,
+        "optional_wait_ms": 0,
+        "preserved_replay_slots": 0,
+        "resident_misses": 6,
+        "resident_reads": 1002,
+        "schema_version": 1,
+        "session": "agent",
+        "snapshot_rows_copied": 1518,
+        "snapshot_rows_reused": 1114,
+        "stale_checkpoints": 0,
+        "strict_repair_rounds": 450,
+        "strict_wait_ms": 1436.641241,
+        "token_confidence": true,
+        "total_rounds": 8628,
+        "truncated_rounds": 0
+      },
+      "first_prefix_rows": 1112,
+      "probe_logits": 49152,
+      "paired_tokens": 0,
+      "same_sample_ids_vs_token_demand": true,
+      "warmup_final_kv_rows": 1508,
+      "warmup_sampling_logits": 6193152,
+      "strict_graphs": 31,
+      "strict_spans": [
+        [
+          210,
+          211,
+          3,
+          4
+        ],
+        [
+          237,
+          238,
+          2,
+          4
+        ],
+        [
+          250,
+          251,
+          2,
+          4
+        ],
+        [
+          251,
+          252,
+          2,
+          4
+        ],
+        [
+          252,
+          253,
+          2,
+          4
+        ],
+        [
+          253,
+          254,
+          2,
+          4
+        ],
+        [
+          254,
+          255,
+          2,
+          4
+        ],
+        [
+          255,
+          256,
+          2,
+          4
+        ],
+        [
+          256,
+          257,
+          2,
+          4
+        ],
+        [
+          257,
+          258,
+          2,
+          4
+        ],
+        [
+          258,
+          259,
+          2,
+          4
+        ],
+        [
+          259,
+          260,
+          2,
+          4
+        ],
+        [
+          260,
+          261,
+          2,
+          4
+        ],
+        [
+          261,
+          262,
+          2,
+          4
+        ],
+        [
+          262,
+          263,
+          2,
+          4
+        ],
+        [
+          263,
+          264,
+          2,
+          4
+        ],
+        [
+          264,
+          265,
+          2,
+          4
+        ],
+        [
+          265,
+          266,
+          2,
+          4
+        ],
+        [
+          266,
+          267,
+          2,
+          4
+        ],
+        [
+          267,
+          268,
+          2,
+          4
+        ],
+        [
+          268,
+          269,
+          2,
+          4
+        ],
+        [
+          269,
+          270,
+          2,
+          4
+        ],
+        [
+          270,
+          271,
+          2,
+          4
+        ],
+        [
+          271,
+          272,
+          2,
+          4
+        ],
+        [
+          272,
+          273,
+          2,
+          4
+        ],
+        [
+          273,
+          274,
+          2,
+          4
+        ],
+        [
+          274,
+          275,
+          2,
+          4
+        ],
+        [
+          275,
+          276,
+          2,
+          4
+        ],
+        [
+          276,
+          277,
+          2,
+          4
+        ],
+        [
+          277,
+          278,
+          2,
+          4
+        ],
+        [
+          322,
+          323,
+          2,
+          4
+        ]
+      ],
+      "gap374_samples_ms": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "catchup374_samples_ms": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "strict_ms_samples": [
+        194.44156200000003,
+        182.86621300000002,
+        182.61611799999994,
+        182.68774900000005,
+        199.51955000000004
+      ],
+      "gpu_peak_c": 42.0,
+      "tool_calls": 3,
+      "actual_executions": 3,
+      "prefill_count": 36,
+      "warmup_equivalence_group": "formula-demand-1"
+    },
+    "formula-demand-32": {
+      "wall_ms": 2204.63364100456,
+      "generated": 126,
+      "free_tokens": 28,
+      "free_ms": 469.254317045212,
+      "handoff_ms": 19.7241439819336,
+      "pending": 28,
+      "protected": 56,
+      "prefilled": 253,
+      "aligned": 0,
+      "continued": 1,
+      "result_prefill_ms": 39.787523984909,
+      "wait_ms": 0.42081284523010204,
+      "tool_strict_ms": 17.491594314575188,
+      "strict_rounds": 61,
+      "strict_ms": 36.546523,
+      "strict_graph_ms": 22.550897000000003,
+      "depths": [
+        70,
+        0,
+        56
+      ],
+      "pair_widths": [
+        0,
+        0,
+        0
+      ],
+      "first_free_and_handoff_ms": 489.02348995208763,
+      "e2e_tps": 57.15235296082438,
+      "wall_samples_ms": [
+        2274.63088679314,
+        2204.63364100456,
+        2256.18709015846,
+        2175.70433306694,
+        2188.40380501747
+      ],
+      "first_free_samples_ms": [
+        509.147291898727,
+        469.254317045212,
+        471.65410900116,
+        468.552514076233,
+        465.510637998581
+      ],
+      "handoff_samples_ms": [
+        23.1901850700378,
+        19.7691729068756,
+        19.468337059021,
+        19.7241439819336,
+        19.455873966217
+      ],
+      "tools": [
+        [
+          "add",
+          {
+            "a": 7,
+            "b": 5
+          },
+          12
+        ],
+        [
+          "mul",
+          {
+            "a": 12,
+            "b": 3
+          },
+          36
+        ],
+        [
+          "add",
+          {
+            "a": 36,
+            "b": 4
+          },
+          40
+        ]
+      ],
+      "answers": [
+        "The sum of 7 and 5 is 12 and the product of 12 and 3 is 36.",
+        "The sum of 7 and 5 is 12 and the product of 12 and 3 is 36. The sum of 36 and 4 is 40."
+      ],
+      "tool_values_correct": true,
+      "expected_numbers_at_end": true,
+      "events_sha256": "b1c71a49bb8fab6b2230e515fb71483ae9bb1c6e70b47ac0a8f586d2cd553012",
+      "work": {
+        "approximate_targets": 0,
+        "background_primary_rounds": 0,
+        "background_secondary_rounds": 0,
+        "budget_holds": 0,
+        "catchup_rounds": 450,
+        "committed_foreground_rounds": 8178,
+        "consumer_enabled": true,
+        "discarded_foreground_rounds": 0,
+        "discarded_repair_rounds": 0,
+        "event": "kv_work",
+        "event_seq": 5089,
+        "evicted_checkpoints": 168,
+        "exported_tokens": 304,
+        "fallback_copies": 0,
+        "fixed_replay_rounds": 0,
+        "foreground_rounds": 8178,
+        "history_pauses": 0,
+        "history_resumes": 0,
+        "host_kv_payload_bytes": 57409536,
+        "invalidated_computed": 0,
+        "invalidated_copies": 20,
+        "live_checkpoints": 0,
+        "monotonic_ms": 1148980210.20922,
+        "native_decode_tokens": 306,
+        "native_prefill_tokens": 1518,
+        "optional_backend_ms": 0,
+        "optional_predicted_ms": 0,
+        "optional_reserved_rounds": 0,
+        "optional_wait_ms": 0,
+        "preserved_replay_slots": 0,
+        "resident_misses": 6,
+        "resident_reads": 800,
+        "schema_version": 1,
+        "session": "agent",
+        "snapshot_rows_copied": 1518,
+        "snapshot_rows_reused": 1114,
+        "stale_checkpoints": 0,
+        "strict_repair_rounds": 450,
+        "strict_wait_ms": 318.300313,
+        "token_confidence": true,
+        "total_rounds": 8628,
+        "truncated_rounds": 0
+      },
+      "first_prefix_rows": 1112,
+      "probe_logits": 49152,
+      "paired_tokens": 0,
+      "same_sample_ids_vs_token_demand": true,
+      "warmup_final_kv_rows": 1508,
+      "warmup_sampling_logits": 6193152,
+      "strict_graphs": 4,
+      "strict_spans": [
+        [
+          210,
+          211,
+          3,
+          4
+        ],
+        [
+          237,
+          238,
+          2,
+          4
+        ],
+        [
+          250,
+          278,
+          2,
+          4
+        ],
+        [
+          322,
+          323,
+          2,
+          4
+        ]
+      ],
+      "gap374_samples_ms": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "catchup374_samples_ms": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "strict_ms_samples": [
+        47.748310000000004,
+        35.393823000000005,
+        39.448057,
+        36.546523,
+        35.116062
+      ],
+      "gpu_peak_c": 42.0,
+      "tool_calls": 3,
+      "actual_executions": 3,
+      "prefill_count": 36,
+      "warmup_equivalence_group": "formula-demand-1"
+    }
+  },
+  "comparisons": {
+    "explain-demand-32_over_explain-demand-1": {
+      "e2e_tps_ratio": 1.1276360115159987,
+      "wall_reduction_pct": 11.318901685695925,
+      "gap_ratio": 4.1029120569168365,
+      "catchup_ratio": 10.269957289941324
+    },
+    "explain-two-32_over_explain-two-1": {
+      "e2e_tps_ratio": 1.0578502025841696,
+      "wall_reduction_pct": 5.468657324340476,
+      "gap_ratio": 4.063550530113356,
+      "catchup_ratio": 10.078041966998043
+    },
+    "formula-demand-32_over_formula-demand-1": {
+      "e2e_tps_ratio": 1.0656185524096702,
+      "wall_reduction_pct": 6.157789976656069
+    },
+    "explain-demand-32_over_explain-r4-32": {
+      "e2e_tps_ratio": 1.0430031409443778,
+      "wall_reduction_pct": 4.123011643612218
+    },
+    "explain-demand-32_over_explain-replay-32": {
+      "e2e_tps_ratio": 1.0009221329494369,
+      "wall_reduction_pct": 0.09212834036544937
+    },
+    "explain-demand-32_over_explain-two-32": {
+      "e2e_tps_ratio": 1.0127164479273245,
+      "wall_reduction_pct": 1.2556770410266926,
+      "gap_ratio": 1.042006353548131,
+      "catchup_ratio": 1.055846757103318
+    }
+  },
+  "packing_regression": {
+    "cases": [
+      "live-recovery"
+    ],
+    "peak_c": 43.0,
+    "end": {
+      "uuid": "GPU-5230ed6b-99d1-5f7f-b746-707c95ab50ce",
+      "name": "NVIDIA GeForce RTX 4090",
+      "driver": "580.159.03",
+      "temperature_c": 39.0,
+      "used_mib": 1,
+      "total_mib": 24564,
+      "utilization": 0,
+      "timestamp": 1797074324.3945885
+    }
+  },
+  "fixed_r2": {
+    "metrics": {
+      "0": {
+        "wall_samples_ms": [
+          260.835552930832,
+          239.782299995422,
+          233.16694688797,
+          272.69306397438,
+          241.589752912521,
+          240.957499980927
+        ],
+        "tps": 132.62949818125261,
+        "prefill_decode_tps": 120.69296411602998,
+        "widths": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "p95_output_ms": 9.53131604194641,
+        "drain_ms": 24.750209450721698,
+        "background": 0.0,
+        "catchup": 64.0,
+        "pending_at_last_output": 32.0
+      },
+      "1": {
+        "wall_samples_ms": [
+          271.508499145508,
+          271.019400119781,
+          272.724560022354,
+          265.291630983353,
+          264.61767911911,
+          271.871858119965
+        ],
+        "tps": 117.96628355273734,
+        "prefill_decode_tps": 108.42911721270309,
+        "widths": [
+          [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ]
+        ],
+        "p95_output_ms": 8.95617604255676,
+        "drain_ms": 6.8360890150070155,
+        "background": 58.0,
+        "catchup": 6.0,
+        "pending_at_last_output": 3.0
+      },
+      "2": {
+        "wall_samples_ms": [
+          281.902323961258,
+          249.771423101425,
+          252.155335903168,
+          257.890118122101,
+          253.909541130066,
+          247.682247877121
+        ],
+        "tps": 126.46599853994023,
+        "prefill_decode_tps": 115.92789585699002,
+        "widths": [
+          [
+            2,
+            2,
+            1,
+            1,
+            1,
+            2,
+            1,
+            2,
+            1,
+            2,
+            2,
+            1,
+            2,
+            2,
+            2,
+            1,
+            2,
+            1,
+            1,
+            2
+          ],
+          [
+            2,
+            2,
+            1,
+            1,
+            1,
+            2,
+            1,
+            2,
+            1,
+            2,
+            2,
+            1,
+            2,
+            2,
+            2,
+            1,
+            2,
+            1,
+            1,
+            2
+          ],
+          [
+            2,
+            2,
+            1,
+            1,
+            1,
+            2,
+            1,
+            2,
+            1,
+            2,
+            2,
+            1,
+            2,
+            2,
+            2,
+            1,
+            2,
+            1,
+            1,
+            2
+          ],
+          [
+            2,
+            2,
+            1,
+            1,
+            1,
+            2,
+            1,
+            2,
+            1,
+            2,
+            2,
+            1,
+            2,
+            2,
+            2,
+            1,
+            2,
+            1,
+            1,
+            2
+          ],
+          [
+            2,
+            2,
+            1,
+            1,
+            1,
+            2,
+            1,
+            2,
+            1,
+            2,
+            2,
+            1,
+            2,
+            2,
+            2,
+            1,
+            2,
+            1,
+            1,
+            2
+          ],
+          [
+            2,
+            2,
+            1,
+            1,
+            1,
+            2,
+            1,
+            2,
+            1,
+            2,
+            2,
+            1,
+            2,
+            2,
+            2,
+            1,
+            2,
+            1,
+            1,
+            2
+          ]
+        ],
+        "p95_output_ms": 9.25786900520325,
+        "drain_ms": 6.10466194152832,
+        "background": 62.0,
+        "catchup": 2.0,
+        "pending_at_last_output": 1.0
+      },
+      "3": {
+        "wall_samples_ms": [
+          248.183264970779,
+          244.359407186508,
+          275.274203062057,
+          240.918309926987,
+          249.626596927643,
+          239.724277019501
+        ],
+        "tps": 129.93798023567476,
+        "prefill_decode_tps": 118.17023772349563,
+        "widths": [
+          [
+            2,
+            3,
+            1,
+            3,
+            3,
+            1,
+            2,
+            3,
+            2,
+            2,
+            3,
+            1,
+            2,
+            1
+          ],
+          [
+            2,
+            3,
+            1,
+            3,
+            3,
+            1,
+            2,
+            3,
+            2,
+            2,
+            3,
+            1,
+            2,
+            1
+          ],
+          [
+            2,
+            3,
+            1,
+            3,
+            3,
+            1,
+            2,
+            3,
+            2,
+            2,
+            3,
+            1,
+            2,
+            1
+          ],
+          [
+            2,
+            3,
+            1,
+            3,
+            3,
+            1,
+            2,
+            3,
+            2,
+            2,
+            3,
+            1,
+            2,
+            1
+          ],
+          [
+            2,
+            3,
+            1,
+            3,
+            3,
+            1,
+            2,
+            3,
+            2,
+            2,
+            3,
+            1,
+            2,
+            1
+          ],
+          [
+            2,
+            3,
+            1,
+            3,
+            3,
+            1,
+            2,
+            3,
+            2,
+            2,
+            3,
+            1,
+            2,
+            1
+          ]
+        ],
+        "p95_output_ms": 9.54605984687805,
+        "drain_ms": 6.5551944971084595,
+        "background": 58.0,
+        "catchup": 6.0,
+        "pending_at_last_output": 3.0
+      }
+    },
+    "full_r4_control": {
+      "background": 0,
+      "cap": 4,
+      "catchup": 0,
+      "drain_ms": 0.117702007293701,
+      "event": "live_recovery",
+      "event_seq": 855,
+      "inputs": [
+        2205,
+        614,
+        288,
+        11591,
+        701,
+        28,
+        564,
+        805,
+        7522,
+        359,
+        1770,
+        30,
+        378,
+        808,
+        6094,
+        314,
+        253,
+        11992,
+        335,
+        1015,
+        260,
+        4971,
+        506,
+        725,
+        3182,
+        18464,
+        30,
+        657,
+        314,
+        13831,
+        288,
+        1956
+      ],
+      "kv_fp16": {
+        "changed": 0,
+        "max_abs": 0,
+        "values": 12582912
+      },
+      "monotonic_ms": 1148993919.0728,
+      "output_gaps_ms": [
+        13.0610558986664,
+        11.737282037735,
+        10.4921720027924,
+        9.62620401382446,
+        9.7884509563446,
+        10.4054441452026,
+        9.58031797409058,
+        9.60317397117615,
+        9.58883309364319,
+        9.57090497016907,
+        9.59298801422119,
+        9.58681583404541,
+        9.58445310592651,
+        9.53054809570312,
+        9.56865692138672,
+        9.56357407569885,
+        9.55652379989624,
+        9.58074903488159,
+        9.5645170211792,
+        9.58531999588013,
+        9.55470705032349,
+        9.58018088340759,
+        9.55904603004456,
+        9.59364819526672,
+        9.60559391975403,
+        9.60154986381531,
+        9.62368702888489,
+        9.55781507492065,
+        9.56033802032471,
+        9.57555508613586,
+        9.563227891922,
+        9.57791709899902
+      ],
+      "outputs": [
+        11591,
+        288,
+        11591,
+        701,
+        28,
+        564,
+        805,
+        7522,
+        29,
+        10394,
+        30,
+        378,
+        4971,
+        1128,
+        314,
+        563,
+        1863,
+        335,
+        2733,
+        260,
+        4971,
+        506,
+        3182,
+        3182,
+        15168,
+        30,
+        1385,
+        523,
+        13831,
+        327,
+        1120,
+        418
+      ],
+      "pending_at_last_output": 0,
+      "prefill_ms": 30.1070098876953,
+      "probe_fp32": {
+        "changed": 0,
+        "max_abs": 0,
+        "values": 49152
+      },
+      "r2_logits": {
+        "changed": 0,
+        "max_abs": 0,
+        "values": 0
+      },
+      "reference": true,
+      "schema_version": 1,
+      "steps": 32,
+      "trial": 0,
+      "wall_ms": 314.238953113556
+    },
+    "batches": [
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3
+    ]
+  },
+  "kv_regression": {
+    "cases": [
+      "kv-progressive",
+      "kv-gen-restart_full",
+      "kv-fixed-restart_full",
+      "kv-gen-continue_full",
+      "kv-fixed-continue_full",
+      "kv-gen-incremental",
+      "kv-fixed-incremental",
+      "kv-stale-r1",
+      "kv-stale-r2",
+      "kv-stale-r3"
+    ],
+    "peak_c": 40.0,
+    "end": {
+      "uuid": "GPU-5230ed6b-99d1-5f7f-b746-707c95ab50ce",
+      "name": "NVIDIA GeForce RTX 4090",
+      "driver": "580.159.03",
+      "temperature_c": 38.0,
+      "used_mib": 1,
+      "total_mib": 24564,
+      "utilization": 0,
+      "timestamp": 1797074419.3993423
+    }
+  },
+  "evidence_sha256": "85d11f34333938156880285a179da0ec90fdb8c4df37e4e2dc639ac7831b84ab"
+}

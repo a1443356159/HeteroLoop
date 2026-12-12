@@ -10,6 +10,8 @@ The [multi-turn Agent loop](docs/AGENT_LOOP.md) supports model-selected local to
 
 The [CUDA Agent packing checks](docs/CUDA_AGENT_PACKING.md) combine confidence-based token continuation, real tool execution and up to three historical recoveries per AR step. Use `--agent-handoff 1` for a known follow-up that requires exact history. The default keeps native suffix prefill available.
 
+[Partial-loop prefill](docs/CUDA_PARTIAL_PREFILL.md) batches contiguous CUDA checkpoints at a Strict read, including a confidence-triggered continuation of the current token. Use `--strict-batch 32 --max-span-len 32` to allow up to 32 rows or `--strict-batch 1` for the scalar control. Ordinary input prefill uses its own `--prefill-batch` setting.
+
 ## Host build
 
 Windows: CMake 3.21+, Ninja and either MinGW GCC 13+ or MSVC 2022. Run in a compiler-enabled terminal from this directory. Python 3 is optional; it adds three validation tests. MinGW executables link their runtime statically to avoid conflicting C++ DLLs on PATH. Unicode Windows paths are supported.
